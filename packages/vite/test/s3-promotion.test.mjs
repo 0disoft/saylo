@@ -43,7 +43,7 @@ function releases() {
   const catalogs = label => ['ko', 'en'].map(locale =>
     parseCatalog(JSON.stringify({ title: label + ' ' + locale }), { locale, namespace: 'home' }));
   const contract = createReleaseContract(new CatalogRegistry('fixture', 'ko', catalogs('A')).manifest(), 'en', undefined, false, false);
-  return { contract, a: buildReleaseAssets(catalogs('A'), contract), b: buildReleaseAssets(catalogs('B'), contract) };
+  return { contract, a: buildReleaseAssets(catalogs('A'), contract), b: buildReleaseAssets(catalogs('B'), contract, 'v2') };
 }
 
 for (const backend of backends) test(`conditional S3 promotion on ${backend.name} rejects races and keeps SSR releases pinned`, { timeout: 45_000 }, async t => {
@@ -73,11 +73,12 @@ for (const backend of backends) test(`conditional S3 promotion on ${backend.name
   const store = createS3CatalogPromotionStore({ baseUrl: base, fetch: handle });
   const peer = createS3CatalogPromotionStore({ baseUrl: base, fetch: handle });
   const options = { store, contract };
-  const assetUrl = (release, name) => new URL(`releases/${release.releaseId}/${name}`, base);
   const upload = async (release, skip) => {
-    for (const [name, body] of release.blobs) {
+    const objects = [...release.sharedBlobs, ...[...release.blobs].map(([name, body]) =>
+      [`releases/${release.releaseId}/${name}`, body])];
+    for (const [name, body] of objects) {
       if (name === skip) continue;
-      const response = await backend.fetch(assetUrl(release, name), { method: 'PUT', body });
+      const response = await backend.fetch(new URL(name, base), { method: 'PUT', body });
       assert.equal(response.ok, true, `upload ${name}: HTTP ${response.status}`);
     }
   };
@@ -99,7 +100,7 @@ for (const backend of backends) test(`conditional S3 promotion on ${backend.name
   assert.equal(requests.length, 2);
   assert.ok(requests.every(headers => headers.get('if-none-match') === '*' && !headers.has('if-match')));
 
-  await upload(b, [...b.blobs.keys()][0]);
+  await upload(b, [...b.sharedBlobs.keys()][0]);
   await assert.rejects(planCatalogPromotion(options, b.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
   assert.deepEqual(await store.readPointer(), first.current);
   await upload(b);

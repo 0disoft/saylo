@@ -29,9 +29,9 @@ async function fixture(t, extra = {}) {
   await save('ko', 'help', { label: 'A fallback' });
   const entry = path.join(root, 'entry.mjs');
   await writeFile(entry, "export const keys = ['demo:headline', 'help:label'];");
-  const config = emitCatalogRelease => build({ root, configFile: false, logLevel: 'silent',
+  const config = (emitCatalogRelease, catalogReleaseFormat) => build({ root, configFile: false, logLevel: 'silent',
     plugins: [saylo({ localesDir: 'locales', baseLocale: 'ko', initialLocale: 'en', emitCatalogRelease,
-      includeKeys: { from: ['entry.mjs'] }, ...extra })], build: { write: false, lib: { entry, formats: ['es'] } } });
+      catalogReleaseFormat, includeKeys: { from: ['entry.mjs'] }, ...extra })], build: { write: false, lib: { entry, formats: ['es'] } } });
   const assets = output => [output].flat().flatMap(result => result.output.filter(asset => asset.type === 'asset'));
   const emitted = assets(await config(true));
   const contract = JSON.parse(emitted.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
@@ -67,6 +67,99 @@ test('opt-in Vite assets and standalone releases enforce the resolved app key an
   await assert.rejects(f.publish(), /includeKeys contains keys absent/);
   await f.save('ko', 'demo', { headline: 'Uses {name, number}' });
   await assert.rejects(f.publish(), { code: 'CATALOG_CONTRACT' });
+});
+
+test('v2 shares byte-identical pair objects across releases and serves both boot encodings', async t => {
+  const f = await fixture(t);
+  const storage = path.join(f.root, 'publish');
+  const oldFormat = await f.publish();
+  const v2 = { releaseFormat: 'v2' };
+  const [a, repeated] = await Promise.all([f.publish(v2), f.publish(v2)]);
+  assert.deepEqual(a, repeated);
+  assert.equal(await f.add(oldFormat), f.a);
+  assert.equal(JSON.parse(f.blobs.get(f.a)).format, 'saylo-catalog-release-v1');
+  const emitted = f.assets(await f.config(true, 'v2'));
+  assert.equal(emitted.find(asset => asset.fileName === 'saylo-catalogs/' + a.manifestPath).source,
+    await readFile(path.join(storage, a.manifestPath), 'utf8'));
+  const descriptor = async release => JSON.parse(await readFile(path.join(storage, release.manifestPath), 'utf8'));
+  const first = await descriptor(a);
+  assert.equal(first.format, 'saylo-catalog-release-v2');
+  const blob = sha => 'blobs/' + sha + '.json';
+  const original = new Map();
+  for (const { sha256 } of first.assets) {
+    const file = blob(sha256);
+    const bytes = await readFile(path.join(storage, file), 'utf8');
+    assert.equal(hash(bytes), sha256);
+    assert.equal(JSON.parse(bytes).format, 'saylo-catalog-v1');
+    assert.equal(emitted.find(asset => asset.fileName === 'saylo-catalogs/' + file).source, bytes);
+    original.set(file, bytes);
+  }
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish(v2);
+  const second = await descriptor(b);
+  assert.notEqual(a.releaseId, b.releaseId);
+  assert.notEqual(first.manifest.sessionId, second.manifest.sessionId);
+  const updated = second.assets.find(asset => asset.key.locale === 'en');
+  assert.ok(!original.has(blob(updated.sha256)));
+  assert.deepEqual(second.assets.filter(asset => asset !== updated), first.assets.filter(asset => asset.key.locale !== 'en'));
+  assert.deepEqual((await readdir(path.join(storage, 'blobs'))).sort(),
+    [...original.keys(), blob(updated.sha256)].map(file => path.basename(file)).sort());
+  for (const [file, bytes] of original) assert.equal(await readFile(path.join(storage, file), 'utf8'), bytes);
+
+  const store = await createFileCatalogPromotionStore(storage);
+  const options = { store, contract: f.contract };
+  const urls = [];
+  const fetch = async url => {
+    urls.push(url.href);
+    const bytes = await store.readArtifact(url.pathname.slice('/tenant/'.length));
+    return bytes ? new Response(bytes) : new Response(null, { status: 404 });
+  };
+  const urlFor = release => new URL(release.manifestPath, origin + 'tenant/').href;
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch });
+  const previous = await deployment.activate(urlFor(a));
+  const server = await createServerI18n({ catalogSource: previous.catalogSource, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => server.dispose());
+  assert.equal(server.t('demo:headline', { name: 'Ada' }), 'A English Ada');
+
+  const receipt = await applyCatalogPromotion(options, await planCatalogPromotion(options, oldFormat.manifestPath));
+  const reused = blob(second.assets.find(asset => asset.key.namespace === 'help').sha256);
+  const file = path.join(storage, reused);
+  await rm(file);
+  await assert.rejects(planCatalogPromotion(options, b.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
+  await assert.rejects(deployment.activate(urlFor(b)), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(deployment.readActive(), previous);
+  await writeFile(file, original.get(reused));
+  const valid = await planCatalogPromotion(options, b.manifestPath);
+  await writeFile(file, '{}');
+  await assert.rejects(applyCatalogPromotion(options, valid), { code: 'CATALOG_INTEGRITY' });
+  await assert.rejects(f.publish(v2), /Existing immutable catalog blob/);
+  assert.equal(await readFile(file, 'utf8'), '{}');
+  assert.deepEqual(await store.readPointer(), receipt.current);
+  await writeFile(file, original.get(reused));
+  const next = await applyCatalogPromotion(options, valid);
+  const active = await deployment.activate(urlFor(b));
+  const loaded = await active.catalogSource.loadCatalog('ko', 'help');
+  assert.equal(loaded.sessionId, second.manifest.sessionId);
+  assert.equal(loaded.catalog.messages.label.source, 'A fallback');
+
+  for (const compact of [false, true]) {
+    const boot = decodeBootSnapshot(serializeBootSnapshot(server.getBootSnapshot(), { compact }));
+    await assert.rejects(openHttpCatalogRelease(urlFor(b), { fetch, initialSnapshot: boot }), { code: 'CATALOG_BOOT_RELEASE' });
+    const before = urls.length;
+    const pinned = await openHttpCatalogRelease(urlFor(a), { fetch, initialSnapshot: boot });
+    assert.deepEqual(urls.slice(before), [urlFor(a)]);
+    const client = createI18n({ catalogSource: pinned.catalogSource, initialSnapshot: boot });
+    try {
+      await client.setNamespaces(['demo', 'help']);
+      assert.equal(client.t('demo:headline', { name: 'Ada' }), 'A English Ada');
+      assert.equal(client.t('help:label'), 'A fallback');
+      assert.ok(urls.slice(before + 1).some(url => url === origin + 'tenant/' + reused));
+    } finally { client.dispose(); }
+  }
+  const restored = await applyCatalogPromotion(options, await planCatalogRollback(options, next));
+  assert.equal(restored.current.manifest, oldFormat.manifestPath);
+  const legacy = await deployment.activate(urlFor(oldFormat));
+  assert.equal((await legacy.catalogSource.loadCatalog('en', 'demo')).catalog.messages.headline.source, 'A English {name}');
 });
 
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {

@@ -20,6 +20,7 @@ import { readCheckLocales } from './complete-translations.js';
 import { validateBuildCatalogs } from './build-validation.js';
 import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
 import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
+import { readCatalogReleaseFormat } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
@@ -43,6 +44,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
   if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
+  const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat);
   const autoKeys = readAutoKeys(options.includeKeys);
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
   const richText = options.richText === undefined ? undefined : structuredClone(options.richText);
@@ -278,10 +280,11 @@ export default function saylo(options: SayloViteOptions): Plugin {
     },
     generateBundle() {
       if (!releaseContract || this.environment?.config.consumer === 'server') return;
-      const release = buildReleaseAssets(buildCatalogs!, releaseContract);
+      const release = buildReleaseAssets(buildCatalogs!, releaseContract, catalogReleaseFormat);
       this.emitFile({ type: 'asset', fileName: 'saylo-catalogs/contract.json', source: JSON.stringify(releaseContract) });
       for (const [file, source] of release.blobs) this.emitFile({ type: 'asset',
         fileName: `saylo-catalogs/releases/${release.releaseId}/${file}`, source });
+      for (const [file, source] of release.sharedBlobs) this.emitFile({ type: 'asset', fileName: `saylo-catalogs/${file}`, source });
     },
     async configureServer(devServer) {
       if (options.typegen) {
@@ -369,4 +372,4 @@ export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, K
 export { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 export { writeCatalogRelease } from './catalog-release-build.js';
 export type { WriteCatalogReleaseOptions } from './catalog-release-build.js';
-export type { CatalogReleaseContract } from './catalog-release.js';
+export type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';

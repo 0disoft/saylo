@@ -17,11 +17,13 @@ const help = [
   'Usage:',
   '  saylo migrate --from i18next --file namespace.json --locale en --namespace common [--escape-value false] [--out-file new.json] [--json]',
   '  saylo migrate --from i18next --from-dir <locales> --out-dir <root> [--escape-value false] [--apply | --dry-run] [--json]',
+  '      [--include-namespace <name>]...',
   '      [--rewrite-calls --source-dir <src> --namespace <namespace>]',
   'Read-only by default. Converts JSON-v4 nested keys, simple interpolation and cardinal plurals.',
   '--escape-value false confirms the source app disables HTML escaping; otherwise escaped interpolation blocks conversion.',
   'The single-file form preserves --file/--locale/--namespace and uses --out-file for one exclusive write.',
   'Directory mode reads <from-dir>/<locale>/<namespace>.json, preflights every target, and never overwrites output.',
+  'Repeat --include-namespace to convert only those namespaces. Each must have compatible catalogs in every locale.',
   '--rewrite-calls only rewrites literal t() keys on i18next or direct useTranslation bindings; imports, hooks and providers stay manual.',
   'Context selection, ordinal/legacy plurals, nesting, arrays and custom formatters require manual migration.',
   'Migration is included in stable 0.1.0; install @0disoft/saylo-typegen@latest.',
@@ -44,6 +46,7 @@ function callPlanReport(plan: CallRewritePlan, writtenFiles: readonly string[] =
 interface DirectoryCliReport {
   readonly dryRun: boolean;
   readonly blocked: boolean;
+  readonly namespaces?: readonly string[];
   readonly files: readonly DirectoryMigrationFile[];
   readonly issues: readonly DirectoryMigrationIssue[];
   readonly checkpoint: { readonly entries: readonly { readonly status: string }[] };
@@ -56,6 +59,7 @@ function printDirectoryReport(report: DirectoryCliReport): void {
     '[saylo:migrate] ' + (report.dryRun ? 'dry-run' : 'applied') + '; ' + report.files.length +
       ' catalog(s); blocked=' + report.blocked + '.',
   ];
+  if (report.namespaces) lines.push('Selected namespaces: ' + report.namespaces.join(', '));
   for (const issue of report.issues)
     lines.push('issue ' + issue.code + (issue.file ? ' ' + issue.file : '') + ': ' + issue.message);
   for (const file of report.files) {
@@ -83,12 +87,14 @@ export async function runMigration(args: readonly string[]): Promise<void> {
     from: { type: 'string' }, file: { type: 'string' }, locale: { type: 'string' }, namespace: { type: 'string' },
     'base-file': { type: 'string' }, 'base-locale': { type: 'string' }, 'escape-value': { type: 'string' },
     'out-file': { type: 'string' }, 'from-dir': { type: 'string' }, 'out-dir': { type: 'string' },
+    'include-namespace': { type: 'string', multiple: true },
     'source-dir': { type: 'string' }, 'rewrite-calls': { type: 'boolean' }, apply: { type: 'boolean' },
     'dry-run': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
   const directoryMode = values['from-dir'] !== undefined || values['out-dir'] !== undefined ||
-    values['source-dir'] !== undefined || values['rewrite-calls'] || values.apply || values['dry-run'];
+    values['include-namespace'] !== undefined || values['source-dir'] !== undefined ||
+    values['rewrite-calls'] || values.apply || values['dry-run'];
   if (directoryMode) {
     if (values.from !== 'i18next' || !values['from-dir'] || !values['out-dir'])
       throw new CatalogUsageError('Directory migration requires --from i18next --from-dir <locales> --out-dir <root>.');
@@ -100,6 +106,8 @@ export async function runMigration(args: readonly string[]): Promise<void> {
     if (values['rewrite-calls']) {
       if (!values['source-dir'] || !values.namespace)
         throw new CatalogUsageError('--rewrite-calls requires --source-dir <src> and --namespace <namespace>.');
+      if (values['include-namespace'] && !values['include-namespace'].includes(values.namespace))
+        throw new CatalogUsageError('The --rewrite-calls namespace must be included in --include-namespace.');
     } else {
       if (values['source-dir']) throw new CatalogUsageError('--source-dir requires --rewrite-calls.');
       if (values.namespace) throw new CatalogUsageError('Directory --namespace is only used with --rewrite-calls.');
@@ -113,6 +121,7 @@ export async function runMigration(args: readonly string[]): Promise<void> {
     try {
       const plan = await planDirectoryMigration({
         fromDir: values['from-dir'], outDir: values['out-dir'],
+        ...(values['include-namespace'] === undefined ? {} : { namespaces: values['include-namespace'] }),
         ...(values['escape-value'] === 'false' ? { escapeValue: false as const } : {}),
         ...(cancellation === undefined ? {} : { signal: cancellation.signal }),
       });

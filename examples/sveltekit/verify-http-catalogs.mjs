@@ -5,12 +5,15 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
 import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback } from '@0disoft/saylo-vite/catalog-promotion';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+const { values } = parseArgs({ options: { 'release-format': { type: 'string', default: 'v1' } } });
+const releaseFormat = values['release-format'];
+assert.ok(releaseFormat === 'v1' || releaseFormat === 'v2', 'Choose --release-format v1 or v2.');
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
 const browserFile = await readFile(new URL('./test/http-catalogs-browser.mjs', import.meta.url));
 const catalogDir = path.join(scratch, 'cdn');
@@ -49,19 +52,21 @@ try {
       if (namespace === 'about' && locale === 'en') delete messages.body;
       await writeFile(file, JSON.stringify(messages));
     }
-    return writeCatalogRelease({ root: scratch, localesDir: 'locales', outDir: 'cdn', contract });
+    return writeCatalogRelease({ root: scratch, localesDir: 'locales', outDir: 'cdn', contract, releaseFormat });
   }
   const a = await makeRelease('A');
   const b = await makeRelease('B');
   const promotion = { store: await createFileCatalogPromotionStore(catalogDir), contract };
   assert.notEqual(a.releaseId, b.releaseId);
-  async function pair(release, locale, namespace) {
+  async function artifactUrls(release) {
     const manifest = JSON.parse(await readFile(path.join(catalogDir, release.manifestPath), 'utf8'));
-    const asset = manifest.assets.find(item => item.key.locale === locale && item.key.namespace === namespace);
-    return `/${path.posix.dirname(release.manifestPath)}/${asset.sha256}.json`;
+    const prefix = releaseFormat === 'v2' ? '/blobs/' : `/${path.posix.dirname(release.manifestPath)}/`;
+    return new Map(manifest.assets.map(({ key, sha256 }) => [`${key.locale}/${key.namespace}`, prefix + sha256 + '.json']));
   }
-  const aEn = await pair(a, 'en', 'demo');
-  const bEn = await pair(b, 'en', 'demo');
+  const aUrls = await artifactUrls(a);
+  const aEn = aUrls.get('en/demo');
+  const bEn = (await artifactUrls(b)).get('en/demo');
+  const pinnedUrls = new Set([`/${a.manifestPath}`, ...aUrls.values()]);
   let pointer = a;
   let browserPromotion;
   let missing;
@@ -79,7 +84,8 @@ try {
       if (req.headers.origin === appOrigin) res.once('close', () => { browserTimedOut = true; });
       return;
     }
-    if (req.url === missing || (req.url !== '/current.json' && !/^\/releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})\.json$/.test(req.url))) {
+    if (req.url === missing || (req.url !== '/current.json' &&
+        !/^\/(?:releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})|blobs\/[a-f0-9]{64})\.json$/.test(req.url))) {
       res.writeHead(404).end(); return;
     }
     void readFile(path.join(catalogDir, req.url.slice(1))).then(bytes => res.end(bytes), () => res.writeHead(404).end());
@@ -184,8 +190,8 @@ try {
   assert.deepEqual(result.checks, ['hydration-pinned', 'last-good-on-missing-pair', 'last-good-on-timeout', 'pinned-route-and-fallback']);
   assert.equal(browserTimedOut, true, 'The expired browser request did not cancel its HTTP read');
   assert.ok(browserReads.includes(`/${a.manifestPath}`) && browserReads.includes(aEn));
-  assert.ok(browserReads.every(url => url.startsWith(`/${path.posix.dirname(a.manifestPath)}/`)));
-  console.log('[sveltekit:http] Chromium pinned hydration and route loading, fallback, and last-good snapshot passed.');
+  assert.ok(browserReads.every(url => pinnedUrls.has(url)));
+  console.log(`[sveltekit:http] Chromium ${releaseFormat} pinned hydration and route loading, fallback, and last-good snapshot passed.`);
 } finally {
   clearTimeout(timeout);
   await stopBrowser();

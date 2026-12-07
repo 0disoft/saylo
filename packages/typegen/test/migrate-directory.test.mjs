@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { createStore, parseCatalog } from '@0disoft/saylo-core';
 import { writeCatalogOutput } from '../dist/catalog-output.js';
 import { planCallRewrite } from '../dist/migrate-calls.js';
 import {
@@ -100,6 +101,86 @@ const directoryArgs = [
   '--from', 'i18next', '--from-dir', 'locales', '--out-dir', 'output',
   '--escape-value', 'false', '--json',
 ];
+
+test('selected namespaces migrate across locales without reading or writing an unsupported neighboring namespace', async t => {
+  const { root, run } = await fixture(t);
+  const source = path.join(root, 'locales'), output = path.join(root, 'output');
+  const unsupported = JSON.stringify({ items: ['unconverted'], title: '{{person.name}}' });
+  for (const [locale, name] of [['en', 'Hello'], ['ko', '안녕']]) {
+    await writeFile(path.join(source, locale, 'legacy.json'), unsupported);
+    await writeFile(path.join(source, locale, 'common.json'), JSON.stringify({ greeting: name + ' {{name}}' }));
+  }
+  const held = path.join(output, 'en', 'legacy.json');
+  await mkdir(path.dirname(held));
+  await writeFile(held, '{"old":"keep this"}');
+  const legacy = run(directoryArgs);
+  assert.equal(legacy.status, 1, legacy.stderr);
+  const legacyReport = JSON.parse(legacy.stdout);
+  assert.equal('namespaces' in legacyReport, false);
+  assert.ok(legacyReport.files.some(file => file.namespace === 'legacy' && file.blocked));
+
+  const selection = ['--include-namespace', 'shop', '--include-namespace', 'common'];
+  const before = await planDirectoryMigration({ fromDir: source, outDir: output, namespaces: ['shop', 'common'], escapeValue: false,
+    readSource(file) {
+      assert.notEqual(path.basename(file), 'legacy.json');
+      return readFile(file, 'utf8');
+    },
+  });
+  const preview = run([...directoryArgs, ...selection]);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  assert.equal(preview.stdout.trim(), JSON.stringify(before));
+  assert.deepEqual(before.namespaces, ['shop', 'common']);
+  assert.equal(before.files.length, 4);
+  assert.ok(before.checkpoint.entries.every(entry => entry.status === 'ready'));
+  assert.deepEqual(await filesBelow(output), [path.join('en', 'legacy.json')]);
+  const apply = run([...directoryArgs, ...selection, '--apply']);
+  assert.equal(apply.status, 0, apply.stderr || apply.stdout);
+  const report = JSON.parse(apply.stdout);
+  assert.equal(report.writtenFiles.length, 4);
+  assert.equal(await readFile(held, 'utf8'), '{"old":"keep this"}');
+  assert.equal(await readFile(path.join(source, 'ko', 'legacy.json'), 'utf8'), unsupported);
+  const catalogs = await Promise.all(report.files.map(async file =>
+    parseCatalog(await readFile(file.targetFile, 'utf8'), { locale: file.locale, namespace: file.namespace })));
+  const store = createStore({ catalogs, baseLocale: 'en', locale: 'en' });
+  const en = store.getSnapshot();
+  assert.equal(en.t('shop:count', { count: 1 }), '1 item');
+  assert.equal(en.t('shop:count', { count: 3 }), '3 items');
+  assert.equal(en.t('common:greeting', { name: 'Ada' }), 'Hello Ada');
+  store.setLocale('ko');
+  const ko = store.getSnapshot();
+  assert.equal(ko.t('shop:count', { count: 3 }), '3개');
+  assert.equal(ko.t('common:greeting', { name: 'Ada' }), '안녕 Ada');
+});
+
+test('selected namespace preflight blocks missing locales, incompatible contracts, and dynamic source rewrites', async t => {
+  const { root, run } = await fixture(t);
+  const pathFor = (locale, name) => path.join(root, 'locales', locale, name + '.json');
+  const args = [...directoryArgs, '--include-namespace', 'shop', '--include-namespace', 'common', '--apply'];
+  const catalogs = { title: 'Hi {{name}}' };
+  await writeFile(pathFor('en', 'common'), JSON.stringify(catalogs));
+  const missing = run(args);
+  assert.equal(missing.status, 1, missing.stderr || missing.stdout);
+  assert.deepEqual(JSON.parse(missing.stdout).issues.map(({ code, file }) => [code, file]),
+    [['SELECTED_NAMESPACE_MISSING', pathFor('ko', 'common')]]);
+
+  await writeFile(pathFor('ko', 'common'), JSON.stringify({ title: 'Hi {{customer}}' }));
+  const incompatible = run(args);
+  assert.equal(incompatible.status, 1, incompatible.stderr || incompatible.stdout);
+  const blocked = JSON.parse(incompatible.stdout).files.find(file => file.locale === 'ko' && file.namespace === 'common');
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.sourceFile, pathFor('ko', 'common'));
+  assert.equal(blocked.issues[0].code, 'SELECTED_NAMESPACE_CONTRACT');
+  await writeFile(pathFor('ko', 'common'), JSON.stringify(catalogs));
+  const file = path.join(root, 'src', 'shop.ts');
+  const dynamic = "import { t } from 'i18next';\nt(process.env.TITLE);\n";
+  await writeFile(file, dynamic);
+  const rewrite = run([...args, '--rewrite-calls', '--source-dir', 'src', '--namespace', 'shop']);
+  assert.equal(rewrite.status, 1, rewrite.stderr || rewrite.stdout);
+  const issue = JSON.parse(rewrite.stdout).calls.issues[0];
+  assert.deepEqual([issue.code, issue.file, issue.line], ['CALL_KEY_DYNAMIC', file, 2]);
+  assert.equal(await readFile(file, 'utf8'), dynamic);
+  assert.deepEqual(await filesBelow(path.join(root, 'output')), []);
+});
 
 test('directory planning stops enumeration at the cancellation boundary', async t => {
   for (const phase of ['before root listing', 'after root listing']) await t.test(phase, async t => {

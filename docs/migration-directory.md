@@ -37,6 +37,17 @@ Apply acquires `.saylo-migrate.lock` in the output root, rechecks every input ha
 
 SIGINT and SIGTERM stop further work, clean staged files and the lock, and report catalogs already written. A lock left by forced termination requires checking the recorded process before manual removal. There is no overwrite or rollback option.
 
+## Select namespaces
+
+Repeat `--include-namespace` with the namespace filenames without `.json` to migrate one part of an app at a time.
+
+```sh
+saylo migrate --from i18next --from-dir i18next --out-dir locales \
+  --include-namespace common --include-namespace shop --escape-value false --json
+```
+
+Every input locale directory must contain each selected file. The converted message IDs and interpolation contracts must match across those locales. The preview lists the selected namespaces, ready and blocked files, source and target paths, and conversion issues for manual work. Add `--apply` to write the ready plan. Catalogs outside the selection are left untouched. With no selection, the existing whole-directory workflow applies.
+
 ## Optional literal call rewrite
 
 Call rewriting is a separate opt-in step:
@@ -49,6 +60,8 @@ node packages/typegen/dist/catalog-cli.js migrate \
 ```
 
 Omit `--apply` to preview both catalogs and source changes. The namespace must exist in every locale represented in the directory plan, and its catalog files must have identical message-ID sets. Source edits are planned together with catalogs, and any call issue blocks catalog output as well.
+
+When combined with `--include-namespace`, the single `--namespace` for call rewriting must be in the selected list. The existing source safety checks still apply throughout `--source-dir`. Point it at the relevant source subtree when only that subtree is ready to migrate.
 
 Only direct literal keys on these bindings are rewritten:
 

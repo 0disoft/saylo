@@ -2,6 +2,7 @@ import type { CatalogDiagnostic, CatalogKey, CatalogManifest, CatalogMetadata, C
 import type { CatalogStamp } from './catalog-patch.js';
 import type { CatalogWireResult } from './catalog-wire.js';
 import type { AutoIncludeKeys } from './auto-keys.js';
+import type { CatalogReleaseFormat } from './catalog-release.js';
 
 export interface RouteCatalogScopesOptions {
   readonly shared?: readonly string[];
@@ -28,6 +29,8 @@ export interface SayloViteOptions {
   readonly maxCachedCatalogs?: number;
   /** Emit an app contract and a seed HTTP release in production client output. Defaults to false. */
   readonly emitCatalogRelease?: boolean;
+  /** Format for emitted HTTP releases. Defaults to v1. */
+  readonly catalogReleaseFormat?: CatalogReleaseFormat;
   /** Build-only exact namespace:messageId list. Undefined keeps all messages; [] keeps none. */
   readonly includeKeys?: readonly string[] | AutoIncludeKeys;
   /** Completeness targets shared with the CLI; omitted means discovered locales. */

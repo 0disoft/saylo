@@ -27,6 +27,14 @@ console.log(manifestPath);
 
 This job writes `catalog-output/releases/<sha256>/manifest.json` and the matching SHA-256 named catalog JSON files. It verifies the app contract before writing and can repeat an identical publication. Upload the whole release directory to a public HTTPS origin, allow CORS for the app origin when it differs, and serve successful release files as immutable. Preserve previous releases for open browsers and rollback. A mutable deployment pointer should use a separate uncached URL. Change that pointer after upload, and point it at the prior manifest to roll back. The pointer is a trusted deployment input and controls which schema-compatible text the app presents.
 
+### Share unchanged catalog data across releases
+
+Add `catalogReleaseFormat: 'v2'` alongside `emitCatalogRelease: true` for a v2 seed. Pass `releaseFormat: 'v2'` to `writeCatalogRelease` for standalone v2 revisions. Both writers default to v1. The app contract and pointer formats are the same for both.
+
+A v2 manifest under `releases/<sha256>/manifest.json` pins the release session, pair stamps, and SHA-256 of each compact locale/namespace payload. The payload lives at `blobs/<sha256>.json` beside `releases/`. Unchanged payload bytes keep the same URL across releases. The standalone writer publishes shared objects before the manifest and rejects a conflicting file at an existing digest.
+
+Upload missing shared objects and the new release manifest under the same origin and path prefix before planning a promotion. Plan and apply read and verify every referenced blob, including reused objects. Keep shared blobs reachable for every retained manifest so older sessions and rollback can still load them. The current runtime reads both formats. Keep serving v1 on the existing pointer until all consumers can read v2, or use a separate pointer and prefix for v2 consumers.
+
 ## Plan and apply a promotion
 
 For a catalog origin backed by a local directory, use `saylo-catalog-release` from `@0disoft/saylo-vite`. The store contains `releases/` and the optional `current.json` pointer. Set `MANIFEST` to the relative `manifestPath` returned by `writeCatalogRelease`.

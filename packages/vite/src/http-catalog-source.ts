@@ -1,7 +1,7 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
 import type { BootSnapshot, CatalogKey, CatalogManifest, CatalogOutcome, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogId, catalogMetadata, matches } from './catalog-outcome.js';
-import { assertReleaseCompatibility, RELEASE_FORMAT, SHA256 } from './catalog-release.js';
+import { assertReleaseCompatibility, RELEASE_FORMAT, SHA256, sharedCatalogPath, SHARED_RELEASE_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { verifyCatalogPairs } from './catalog-release-preflight.js';
 import { timeoutDuration } from './scheduling.js';
@@ -30,7 +30,7 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
 }
 
 interface ReleaseDocument {
-  readonly format: typeof RELEASE_FORMAT;
+  readonly format: typeof RELEASE_FORMAT | typeof SHARED_RELEASE_FORMAT;
   readonly manifest: CatalogManifest;
   readonly assets: readonly { readonly key: CatalogKey; readonly sha256: string }[];
 }
@@ -69,8 +69,11 @@ export async function openHttpCatalogRelease(manifestUrl: string | URL, options:
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const document = await readArtifact(url, digest, request, signal) as ReleaseDocument;
-  if (document?.format !== RELEASE_FORMAT || !Array.isArray(document.assets))
+  if ((document?.format !== RELEASE_FORMAT && document?.format !== SHARED_RELEASE_FORMAT) || !Array.isArray(document.assets))
     throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'Invalid catalog release manifest format.');
+  const shared = document.format === SHARED_RELEASE_FORMAT;
+  if (shared && !url.pathname.endsWith(`/releases/${digest}/manifest.json`))
+    throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A v2 catalog release must be under /releases/<sha256>/manifest.json.');
   const manifest = validateCatalogManifest(document.manifest);
   if (options.contract) assertReleaseCompatibility(options.contract, manifest);
   const boot = options.initialSnapshot;
@@ -85,13 +88,19 @@ export async function openHttpCatalogRelease(manifestUrl: string | URL, options:
     if (!pair || seen.has(pair) || typeof sha256 !== 'string' || !SHA256.test(sha256) || !meta || meta.status !== 'present')
       throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'Invalid or duplicate catalog release asset.');
     seen.add(pair);
-    const assetUrl = new URL(`${sha256}.json`, url);
+    const assetUrl = new URL(shared ? `../../${sharedCatalogPath(sha256)}` : `${sha256}.json`, url);
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
-      const wire = await readArtifact(assetUrl, sha256, request, loadSignal) as Extract<CatalogOutcome, { status: 'present' }>;
-      if (wire?.status !== 'present' || !wire.key || catalogId(wire.key) !== pair || !matches(manifest, wire))
-        throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog outcome does not match its manifest pair.');
-      const catalog = decodeCatalog(wire.catalog as unknown as CompactCatalog);
+      const artifact = await readArtifact(assetUrl, sha256, request, loadSignal);
+      let compact = artifact as CompactCatalog;
+      if (!shared) {
+        const wire = artifact as Extract<CatalogOutcome, { status: 'present' }>;
+        if (wire?.status !== 'present' || !wire.key || catalogId(wire.key) !== pair || !matches(manifest, wire))
+          throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog outcome does not match its manifest pair.');
+        compact = wire.catalog as unknown as CompactCatalog;
+      }
+      // Shared bytes carry no release stamps. The verified manifest supplies those stamps.
+      const catalog = decodeCatalog(compact);
       if (catalog.locale !== key.locale || catalog.namespace !== key.namespace ||
           (key.locale === manifest.baseLocale && createBaseSchema(catalog).fingerprint !== meta.namespaceSchemaFingerprint))
         throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog payload does not match its manifest pair or schema.');

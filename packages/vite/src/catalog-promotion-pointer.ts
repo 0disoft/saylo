@@ -6,7 +6,7 @@ export interface CatalogPointer {
 }
 
 const manifestPath = /^releases\/[a-f0-9]{64}\/manifest\.json(?![\s\S])/;
-const artifactPath = /^releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})\.json(?![\s\S])/;
+const artifactPath = /^(?:releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})|blobs\/[a-f0-9]{64})\.json(?![\s\S])/;
 
 export const samePointer = (a: CatalogPointer, b: CatalogPointer) => a.manifest === b.manifest && a.revision === b.revision;
 export const stalePointer = () => new CatalogLoadError('CATALOG_POINTER_CHANGED', 'Catalog pointer changed. Create a new plan.');

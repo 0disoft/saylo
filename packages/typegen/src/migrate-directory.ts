@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
+import { createBaseSchema, parseCatalog } from '@0disoft/saylo-core';
 import { assertSafePath } from './catalog-io.js';
 import { CatalogOutputError, writeCatalogOutput } from './catalog-output.js';
 import { migrateI18next } from './migrate-i18next.js';
@@ -46,6 +47,7 @@ export interface DirectoryMigrationPlan {
   readonly fromDir: string;
   readonly outDir: string;
   readonly dryRun: true;
+  readonly namespaces?: readonly string[];
   readonly blocked: boolean;
   readonly files: readonly DirectoryMigrationFile[];
   readonly issues: readonly DirectoryMigrationIssue[];
@@ -63,6 +65,8 @@ export interface DirectoryMigrationOptions {
   readonly fromDir: string;
   readonly outDir: string;
   readonly escapeValue?: false;
+  /** Optional exact namespace names. Each is required in every input locale directory. */
+  readonly namespaces?: readonly string[];
   readonly signal?: AbortSignal;
   readonly readDirectory?: (directory: string) => Promise<readonly Dirent[]>;
   readonly readSource?: (file: string, signal?: AbortSignal) => Promise<string>;
@@ -109,6 +113,14 @@ function catalogText(catalog: Readonly<Record<string, string>>): string {
   return JSON.stringify(catalog, null, 2) + '\n';
 }
 
+function selectedNamespaces(input: readonly string[] | undefined): readonly string[] | undefined {
+  if (input === undefined) return undefined;
+  if (!Array.isArray(input) || !input.length || input.some(name =>
+    typeof name !== 'string' || !name || name.trim() !== name || name === '.' || name === '..' || /[:/\\\x00-\x1f]/.test(name)))
+    throw new TypeError('--include-namespace expects a namespace name without a path or colon.');
+  return [...new Set(input)];
+}
+
 async function outputIssue(outDir: string, targetFile: string): Promise<DirectoryMigrationIssue | undefined> {
   if (!inside(outDir, targetFile)) return fileIssue('TARGET_OUTSIDE_ROOT', targetFile, 'Target path escapes --out-dir.');
   const directory = path.dirname(targetFile);
@@ -143,11 +155,13 @@ function emptyFile(locale: string, localeDirectory: string, namespace: string, s
   };
 }
 
-/** Read and validate every directory input before any output path is written. */
+/** Preflight every catalog in scope before any output path is written. */
 export async function planDirectoryMigration(options: DirectoryMigrationOptions): Promise<DirectoryMigrationPlan> {
   const { signal, readDirectory = (directory) => readdir(directory, { withFileTypes: true }),
     readSource = (file, activeSignal) => readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
   signal?.throwIfAborted();
+  const namespaces = selectedNamespaces(options.namespaces);
+  const selectedFiles = namespaces && new Set(namespaces.map(namespace => namespace + '.json'));
   const fromDir = await assertRootDirectory(options.fromDir, '--from-dir');
   signal?.throwIfAborted();
   const outDir = await assertRootDirectory(options.outDir, '--out-dir');
@@ -180,7 +194,14 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
       issues.push(fileIssue('INVALID_LAYOUT', localePath, 'Expected <from-dir>/<locale>/<namespace>.json.'));
       continue;
     }
-    const namespaceEntries = [...await list(localePath)].sort((a, b) => a.name.localeCompare(b.name));
+    const namespaceEntries = (await list(localePath)).filter(entry => !selectedFiles || selectedFiles.has(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (selectedFiles) {
+      const existing = new Set(namespaceEntries.map(entry => entry.name));
+      for (const name of selectedFiles) if (!existing.has(name))
+        issues.push(fileIssue('SELECTED_NAMESPACE_MISSING', path.join(localePath, name),
+          'The selected namespace is required in every input locale directory.'));
+    }
     for (const namespaceEntry of namespaceEntries) {
       const sourceFile = path.join(localePath, namespaceEntry.name);
       if (namespaceEntry.isSymbolicLink()) {
@@ -203,6 +224,7 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
   if (!sources.length) issues.push({ code: 'NO_INPUT_FILES', message: 'No <locale>/<namespace>.json inputs were found.' });
 
   const files: DirectoryMigrationFile[] = [];
+  const contracts = new Map<string, { sourceFile: string; fingerprint: string }>();
   for (const source of sources) {
     signal?.throwIfAborted();
     let sourceText = '';
@@ -244,12 +266,24 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
         ...(options.escapeValue === false ? { escapeValue: false } : {}),
       });
       const catalog = result.catalog as Readonly<Record<string, string>> | null;
+      let incompatible: MigrationIssue | undefined;
+      if (namespaces && catalog) {
+        const fingerprint = createBaseSchema(parseCatalog(catalogText(catalog), {
+          locale: canonicalLocale, namespace: source.namespace, sourceName: source.sourceFile,
+        })).fingerprint;
+        const reference = contracts.get(source.namespace);
+        if (!reference) contracts.set(source.namespace, { sourceFile: source.sourceFile, fingerprint });
+        else if (reference.fingerprint !== fingerprint) incompatible = {
+          code: 'SELECTED_NAMESPACE_CONTRACT', key: '',
+          message: 'Converted message IDs and interpolation contracts must match ' + reference.sourceFile + '.',
+        };
+      }
       files.push({
         locale: result.locale, localeDirectory: source.localeDirectory, namespace: result.namespace,
         sourceFile: source.sourceFile, targetFile, sourceHash: hash(sourceText),
         catalogHash: catalog ? hash(catalogText(catalog)) : null,
-        blocked: result.blocked || Boolean(targetProblem), catalog,
-        issues: result.issues, mappings: result.mappings,
+        blocked: result.blocked || Boolean(targetProblem) || Boolean(incompatible), catalog,
+        issues: incompatible ? [...result.issues, incompatible] : result.issues, mappings: result.mappings,
       });
     } catch (error) {
       files.push(emptyFile(canonicalLocale, source.localeDirectory, source.namespace, source.sourceFile, targetFile,
@@ -260,6 +294,7 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
   const blocked = issues.length > 0 || files.some(file => file.blocked);
   return {
     format: 'saylo-directory-migration/v1', from: 'i18next-json-v4', fromDir, outDir,
+    ...(namespaces ? { namespaces } : {}),
     dryRun: true, blocked, files, issues,
     checkpoint: { format: 'saylo-directory-checkpoint/v1', entries: files.map(file => ({
       sourceFile: file.sourceFile, targetFile: file.targetFile, sourceHash: file.sourceHash,

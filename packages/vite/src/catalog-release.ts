@@ -3,7 +3,18 @@ import type { CatalogManifest } from '@0disoft/saylo-core';
 
 export const CONTRACT_FORMAT = 'saylo-catalog-contract-v1';
 export const RELEASE_FORMAT = 'saylo-catalog-release-v1';
+export const SHARED_RELEASE_FORMAT = 'saylo-catalog-release-v2';
 export const SHA256 = /^[a-f0-9]{64}$/;
+
+export type CatalogReleaseFormat = 'v1' | 'v2';
+
+export function readCatalogReleaseFormat(value: CatalogReleaseFormat | undefined): CatalogReleaseFormat {
+  if (value === undefined) return 'v1';
+  if (value !== 'v1' && value !== 'v2') throw new TypeError('Catalog release format must be v1 or v2.');
+  return value;
+}
+
+export const sharedCatalogPath = (sha256: string) => `blobs/${sha256}.json`;
 
 export interface CatalogReleaseContract {
   readonly format: typeof CONTRACT_FORMAT;

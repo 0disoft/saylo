@@ -1,11 +1,12 @@
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
 import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
-import { assertReleaseCompatibility, CONTRACT_FORMAT, RELEASE_FORMAT, releaseSchemas } from './catalog-release.js';
-import type { CatalogReleaseContract } from './catalog-release.js';
+import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, RELEASE_FORMAT, releaseSchemas,
+  sharedCatalogPath, SHARED_RELEASE_FORMAT } from './catalog-release.js';
+import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
 import { CatalogRegistry } from './catalog-registry.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { validateBuildCatalogs } from './build-validation.js';
@@ -24,7 +25,7 @@ export function createReleaseContract(manifest: CatalogManifest, initialLocale: 
 }
 
 /** Content-addressed output. The manifest pins pair bytes as well as Saylo's pair stamps. */
-export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract) {
+export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract, format: CatalogReleaseFormat = 'v1') {
   const packed = [...catalogs].sort((a, b) => a.locale.localeCompare(b.locale) || a.namespace.localeCompare(b.namespace))
     .map(catalog => encodeCatalog(catalog));
   const session = createHash('sha256');
@@ -34,18 +35,53 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
   const manifest = validateCatalogManifest(registry.manifest());
   assertReleaseCompatibility(contract, manifest);
   const blobs = new Map<string, string>();
+  const sharedBlobs = new Map<string, string>();
   const assets = packed.map(catalog => {
     const outcome = registry.load(catalog.locale, catalog.namespace);
     if (outcome.status !== 'present') throw new Error('Release asset has no present catalog.');
-    const body = encode({ ...outcome, catalog });
+    const body = format === 'v2' ? encode(catalog) : encode({ ...outcome, catalog });
     const sha256 = digest(body);
-    blobs.set(`${sha256}.json`, body);
+    if (format === 'v2') sharedBlobs.set(sharedCatalogPath(sha256), body);
+    else blobs.set(`${sha256}.json`, body);
     return { key: outcome.key, sha256 };
   });
-  const descriptor = encode({ format: RELEASE_FORMAT, manifest, assets });
+  const descriptor = encode({ format: format === 'v2' ? SHARED_RELEASE_FORMAT : RELEASE_FORMAT, manifest, assets });
   const releaseId = digest(descriptor);
   blobs.set('manifest.json', descriptor);
-  return { releaseId, blobs, manifestPath: `releases/${releaseId}/manifest.json` };
+  return { releaseId, blobs, sharedBlobs, manifestPath: `releases/${releaseId}/manifest.json` };
+}
+
+async function writeSharedCatalogBlobs(root: string, blobs: ReadonlyMap<string, string>): Promise<void> {
+  const directory = path.join(root, 'blobs');
+  await mkdir(directory, { recursive: true });
+  if (!(await lstat(directory)).isDirectory()) throw new TypeError('Catalog blob directory must not be a symlink.');
+  for (const [file, contents] of blobs) {
+    const destination = path.join(root, file);
+    const bytes = Buffer.from(contents);
+    const matchesExisting = async () => {
+      const info = await lstat(destination).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!info) return false;
+      if (!info.isFile() || info.size !== bytes.length || !bytes.equals(await readFile(destination)))
+        throw new Error(`Existing immutable catalog blob does not match ${file}.`);
+      return true;
+    };
+    if (await matchesExisting()) continue;
+    const temporary = path.join(directory, `.saylo-${randomUUID()}.tmp`);
+    const handle = await open(temporary, 'wx');
+    try {
+      try { await handle.writeFile(bytes); }
+      finally { await handle.close(); }
+      try { await link(temporary, destination); }
+      catch (error) {
+        // A concurrent writer may already have published these same immutable bytes.
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !await matchesExisting()) throw error;
+      }
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
 }
 
 export interface WriteCatalogReleaseOptions {
@@ -53,6 +89,8 @@ export interface WriteCatalogReleaseOptions {
   readonly localesDir: string;
   readonly outDir: string;
   readonly contract: CatalogReleaseContract;
+  /** Use v2 to share immutable pair contents across releases. Defaults to v1. */
+  readonly releaseFormat?: CatalogReleaseFormat;
   readonly richText?: SayloViteOptions['richText'];
   /** Required if the app contract requires review. Relative to root. */
   readonly reviews?: string;
@@ -61,6 +99,7 @@ export interface WriteCatalogReleaseOptions {
 /** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
 export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   const { root = process.cwd(), localesDir, outDir, reviews } = options;
+  const format = readCatalogReleaseFormat(options.releaseFormat);
   const contract = structuredClone(options.contract);
   const richText = structuredClone(options.richText);
   if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
@@ -77,8 +116,10 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   });
   const catalogs = scanned.files.map(file => file.catalog);
   assertRichTextKeys(catalogs, contract.baseLocale, richText);
-  const release = buildReleaseAssets(selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys), contract);
-  const parent = path.resolve(root, outDir, 'releases');
+  const release = buildReleaseAssets(selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys), contract, format);
+  const output = path.resolve(root, outDir);
+  if (release.sharedBlobs.size) await writeSharedCatalogBlobs(output, release.sharedBlobs);
+  const parent = path.join(output, 'releases');
   const destination = path.join(parent, release.releaseId);
   await mkdir(parent, { recursive: true });
   const stage = await mkdtemp(path.join(parent, '.saylo-'));
