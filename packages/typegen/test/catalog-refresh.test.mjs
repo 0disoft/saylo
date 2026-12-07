@@ -244,3 +244,46 @@ test('refresh validates usage/workfile errors and bootstraps missing approvals w
   assert.equal(f.run(['refresh', '--file', 'bad.json']).status, 2);
   assert.equal(f.run(['refresh', '--config', 'absent.json', '--help']).status, 0);
 });
+
+test('refresh workfile-only hands off a scoped draft and never saves a blocked refresh', async t => {
+  const f = await fixture(t);
+  const writeJson = (name, value) => writeFile(path.join(f.root, name), JSON.stringify(value));
+  const read = name => readFile(path.join(f.root, name), 'utf8');
+  const assigned = { locale: 'en', namespace: 'common', id: 'title' };
+  const draft = { ...find(f.work, 'en', 'title'), translation: 'Ready for import' };
+  await writeJson('work.json', { ...f.work, entries: [draft] });
+  await writeJson('team.json', { format: 'saylo-translation-selection/v1', baseLocale: 'ko', entries: [assigned] });
+  await writeJson('metadata.json', { format: 'saylo-translation-metadata/v1', messages: { 'common:title': { description: 'Selected task' } } });
+  await f.write('ko', { title: '원문', empty: '빈 값', pending: '진행 중', unassigned: 'Not on the team' });
+  const args = ['refresh', '--file', 'work.json', '--selection', 'team.json', '--metadata', 'metadata.json'];
+  const report = f.run(args);
+  const stdout = f.run([...args, '--workfile-only']);
+  assert.equal(stdout.status, 0, stdout.stderr || stdout.stdout);
+  const ready = parseTranslationWorkfile(stdout.stdout, 'ko');
+  assert.deepEqual(ready, JSON.parse(report.stdout).workfile);
+  assert.equal(ready.format, 'saylo-translation-work/v3');
+  assert.deepEqual(ready.entries.map(key), ['en/common/title']);
+  assert.equal(ready.entries[0].translation, draft.translation);
+  assert.equal(ready.entries[0].context.metadata.description, 'Selected task');
+
+  const saved = f.run([...args, '--workfile-only', '--out-file', 'ready.json']);
+  assert.equal(saved.status, 0, saved.stderr || saved.stdout);
+  assert.equal(JSON.parse(saved.stdout).writtenFiles.length, 1);
+  const file = await read('ready.json');
+  assert.deepEqual(JSON.parse(file), ready);
+  const preview = f.run(['import', '--file', 'ready.json', '--selection', 'team.json', '--dry-run', '--json']);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  assert.deepEqual(JSON.parse(preview.stdout).changes.map(item => [key(item), item.translation]), [['en/common/title', draft.translation]]);
+  assert.equal(f.run([...args, '--workfile-only', '--out-file', 'ready.json']).status, 2);
+  assert.equal(await read('ready.json'), file);
+
+  await f.write('ko', { title: 'Changed source', empty: '빈 값', pending: '진행 중' });
+  const blocked = f.run([...args, '--workfile-only', '--out-file', 'blocked.json']);
+  assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout);
+  assert.equal(blocked.stdout, f.run(args).stdout);
+  assert.equal(JSON.parse(blocked.stdout).conflicts[0].code, 'SOURCE_CONFLICT');
+  await assert.rejects(read('blocked.json'), { code: 'ENOENT' });
+  const usage = f.run(['export', '--workfile-only', '--config', 'absent.json', '--json']);
+  assert.equal(usage.status, 2);
+  assert.match(JSON.parse(usage.stdout).error.message, /only supported with refresh/);
+});

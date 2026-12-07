@@ -6,7 +6,8 @@ import { inspectProject } from './catalog-audit.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import { compareReviewBaseline, createReviewBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
-import { createTranslationWorkfile, readTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-workfile.js';
+import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { readTranslationSelection } from './catalog-work-selection.js';
 import { planTranslationImport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
@@ -57,10 +58,11 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       throw new CatalogUsageError('XLIFF export requires a target locale different from the base locale.');
     const baseline = !['snapshot', 'import', 'approve'].includes(command) && config.baseline ? await readReviewBaseline(config.baseline, config.baseLocale) : undefined;
     const inspected = await inspectProject(config);
-    const compared = baseline ? compareReviewBaseline(inspected.inspection, inspected.report, baseline) : inspected.report;
+    const index = createCatalogWorkIndex(inspected.inspection.files, config.baseLocale);
+    const compared = baseline ? compareReviewBaseline(inspected.inspection, inspected.report, baseline, index) : inspected.report;
     const approvals = ['check', 'sync', 'export', 'approve', 'refresh', 'review-report'].includes(command) && config.reviews
       ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command)) : undefined;
-    const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals) : compared;
+    const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals, index) : compared;
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
     const selection = values.selection === undefined ? undefined : await readTranslationSelection(values.selection, config.baseLocale,
       command === 'export' ? report.locales : undefined);
@@ -94,14 +96,17 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ]);
       const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
         ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
-      });
+      }, index);
       if (values['select-work']) await emitJson(result.blocked ? result : selectReviewWork(result), result.blocked, !result.blocked);
       else console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'refresh') {
       const work = await readTranslationWorkfile(values.file!, config.baseLocale);
-      const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions);
-      await emitJson(result, result.blocked, result.workfile !== null);
+      const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions, index);
+      if (values['workfile-only']) {
+        const ready = result.blocked ? null : result.workfile;
+        await emitJson(ready ?? result, result.blocked, ready !== null);
+      } else await emitJson(result, result.blocked, result.workfile !== null);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'approve') {
       const work = await readTranslationWorkfile(values.file!, config.baseLocale);
@@ -124,15 +129,15 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       else console.log(`${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:import] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'applied'}; ${result.changes.length} message(s); ${result.writtenFiles.length} file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'export') {
-      const plan = planCatalogSync(inspected.inspection, report);
-      await emitJson(plan.blocked ? report : createTranslationWorkfile(inspected.inspection, report, workOptions), plan.blocked, !plan.blocked);
+      const plan = planCatalogSync(inspected.inspection, report, index);
+      await emitJson(plan.blocked ? report : renderTranslationWorkfile(plan, index, workOptions), plan.blocked, !plan.blocked);
       process.exitCode = plan.blocked ? 1 : 0;
     } else if (command === 'snapshot') {
       const blocked = report.diagnostics.some(issue => issue.severity === 'error' && isBlockingIssue(issue.code));
-      await emitJson(blocked ? report : createReviewBaseline(inspected.inspection, config.baseLocale), blocked, !blocked);
+      await emitJson(blocked ? report : createReviewBaseline(inspected.inspection, config.baseLocale, index), blocked, !blocked);
       process.exitCode = blocked ? 1 : 0;
     } else if (command === 'sync') {
-      const plan = planCatalogSync(inspected.inspection, report);
+      const plan = planCatalogSync(inspected.inspection, report, index);
       console.log(json ? JSON.stringify(plan) : `${printCheckReport(report)}\n${plan.changes.map(change =>
         `${change.action} ${change.sourceName} [${change.id}]: ${change.reason}`).join('\n')}\n[saylo:sync] dry-run; ${plan.changes.length} planned item(s); blocked=${plan.blocked}.`);
       process.exitCode = plan.blocked ? 1 : 0;

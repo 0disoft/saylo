@@ -23,10 +23,12 @@ Use `--select-work` to save the review's pending add and review tasks as a `sayl
 ```sh
 saylo review-report --baseline baseline.json --locales fr --select-work --out-file fr-team.json
 saylo export --selection fr-team.json --out-file fr-work.json
-saylo refresh --selection fr-team.json --file fr-work.json --out-file fr-refresh.json
+saylo refresh --selection fr-team.json --file fr-work.json --workfile-only --out-file fr-ready.json
 saylo import --selection fr-team.json --file fr-ready.json --dry-run
 ```
 
-The refresh output is a report. Save its `workfile` field as the next workfile after resolving any conflicts. Export and refresh admit current tasks only for the selected identities. Refresh and import both reject workfiles containing an entry outside the selection, even if that entry has an empty draft. Import still checks each edited entry's source and translation checkpoints before `--apply`. Pass the same selection on each command to carry the assignment through the exchange.
+By default, refresh outputs a report containing the new `workfile`. With `--workfile-only`, a successful refresh emits the JSON workfile itself. Use `--out-file` to save it to a new file and pass that file directly to import. If refresh is blocked, `--workfile-only` prints the full report, exits with status 1, and leaves the output path unwritten.
+
+Export and refresh admit current tasks only for the selected identities. Refresh and import both reject workfiles containing an entry outside the selection, even if that entry has an empty draft. Import still checks each edited entry's source and translation checkpoints before `--apply`. Pass the same selection on each command to carry the assignment through the exchange.
 
 The selection works with JSON v1–v3, PO, and XLIFF. For XLIFF export, keep the existing single target option, for example `--locales fr --format xliff`, and use a selection for that locale. Catalog validation still runs with the configured project scope. Omit `--selection` to use the existing whole-workfile workflow.

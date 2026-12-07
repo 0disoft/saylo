@@ -1,7 +1,7 @@
-import type { ParsedMessage } from '@0disoft/saylo-core';
-import { reviewSourceHash } from './catalog-review.js';
 import { planCatalogSync } from './catalog-sync.js';
-import { createTranslationWorkfile } from './catalog-workfile.js';
+import type { CatalogSyncPlan } from './catalog-sync.js';
+import { catalogPairKey, createCatalogWorkIndex } from './catalog-work-index.js';
+import { renderTranslationWorkfile } from './catalog-workfile.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { TranslationWorkEntry, TranslationWorkfile, TranslationWorkOptions } from './catalog-workfile.js';
@@ -22,7 +22,6 @@ export interface TranslationRefreshReport {
   readonly alreadyApplied: readonly TranslationWorkEntry[];
   readonly report: CatalogCheckReport;
 }
-const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
 const REMOVAL_DIAGNOSTICS = new Set(['UNKNOWN_MESSAGE', 'NAMESPACE_MISMATCH']);
 type Keyed<T> = readonly [key: string, value: T];
 
@@ -40,7 +39,8 @@ function checkpointConflict(previous: TranslationWorkEntry, current: Translation
 
 /** Preserve drafts only across matching checkpoints; unresolved conflicts never enter the candidate. */
 export function refreshTranslationWorkfile(input: CatalogInspection, report: CatalogCheckReport,
-  previous: TranslationWorkfile, options: TranslationWorkOptions = {}): TranslationRefreshReport {
+  previous: TranslationWorkfile, options: TranslationWorkOptions = {},
+  index = createCatalogWorkIndex(input.files, report.baseLocale), reviewPlan?: CatalogSyncPlan): TranslationRefreshReport {
   const result = { format: 'saylo-translation-refresh/v1' as const, report };
   if (options.selection !== undefined) {
     const conflicts: Keyed<TranslationRefreshConflict>[] = [];
@@ -52,22 +52,23 @@ export function refreshTranslationWorkfile(input: CatalogInspection, report: Cat
   }
   // Removed source keys/namespaces commonly leave orphan translations. Retain their diagnostics
   // in the report, but let refresh describe the removal instead of blocking before draft comparison.
-  const planningReport = { ...report, diagnostics: report.diagnostics.filter(issue =>
-    !REMOVAL_DIAGNOSTICS.has(issue.code)) };
-  if (planCatalogSync(input, planningReport).blocked)
+  const diagnostics = report.diagnostics.filter(issue =>
+    !REMOVAL_DIAGNOSTICS.has(issue.code));
+  const plan = diagnostics.length === report.diagnostics.length
+    ? reviewPlan ?? planCatalogSync(input, report, index)
+    : planCatalogSync(input, { ...report, diagnostics }, index);
+  if (plan.blocked)
     return { ...result, blocked: true, workfile: null, conflicts: [], alreadyApplied: [] };
-  const withContext = options.withContext === true || previous.format !== 'saylo-translation-work/v1';
   const withMetadata = options.metadata !== undefined || previous.format === 'saylo-translation-work/v3';
-  const fresh = createTranslationWorkfile(input, planningReport, { ...options, withContext, withMetadata });
+  const withContext = withMetadata || options.withContext === true || previous.format !== 'saylo-translation-work/v1';
+  const fresh = renderTranslationWorkfile(plan, index, { ...options, withContext, withMetadata });
   const entries = new Map(fresh.entries.map(entry => [workIdentity(entry), entry]));
-  const bases = new Map(input.files.filter(file => file.catalog.locale === report.baseLocale).map(file => [file.catalog.namespace, file.catalog]));
-  const translations = new Map(input.files.map(file => [pair(file.catalog.locale, file.catalog.namespace), file.catalog]));
+  const hashes = index.sourceHashes();
+  const { bases, pairs } = index;
   const targets = new Set(report.locales.filter(locale => locale !== report.baseLocale));
-  const fallbackHashes = new Map<ParsedMessage, string>();
   const conflicts: Keyed<TranslationRefreshConflict>[] = [], alreadyApplied: Keyed<TranslationWorkEntry>[] = [];
   for (const entry of previous.entries) {
     const key = workIdentity(entry);
-    const freshHash = entries.get(key)?.sourceHash;
     entries.delete(key); // A fresh export must not silently replace a conflicting draft.
     const targetExists = targets.has(entry.locale);
     const source = targetExists ? bases.get(entry.namespace)?.messages[entry.id] : undefined;
@@ -75,13 +76,8 @@ export function refreshTranslationWorkfile(input: CatalogInspection, report: Cat
       conflicts.push([key, { code: targetExists ? 'SOURCE_REMOVED' : 'UNKNOWN_TARGET', previous: structuredClone(entry), current: null }]);
       continue;
     }
-    // Fresh tasks already carry a hash of the current source. Memoize only fallback hashes.
-    let sourceHash = freshHash ?? fallbackHashes.get(source);
-    if (sourceHash === undefined) {
-      sourceHash = reviewSourceHash(source);
-      fallbackHashes.set(source, sourceHash);
-    }
-    const translation = translations.get(pair(entry.locale, entry.namespace))?.messages[entry.id]?.source ?? null;
+    const sourceHash = hashes[`${entry.namespace}:${entry.id}`]!;
+    const translation = pairs.get(catalogPairKey(entry.locale, entry.namespace))?.messages[entry.id]?.source ?? null;
     const current: TranslationWorkEntry = {
       locale: entry.locale, namespace: entry.namespace, id: entry.id, reason: translation === null ? 'add' : 'review',
       source: source.source, sourceHash,

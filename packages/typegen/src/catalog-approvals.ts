@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import type { ParsedMessage } from '@0disoft/saylo-core';
-import { createReviewBaseline } from './catalog-review.js';
+import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { reportIssues } from './catalog-audit.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
@@ -81,12 +81,13 @@ export async function readReviewApprovals(file: string, baseLocale: string, allo
 }
 
 /** Opt-in approval tracking is per locale/key and cannot be reset by replacing a global baseline. */
-export function applyReviewApprovals(input: Pick<CatalogInspection, 'files'>, report: CatalogCheckReport, approvals: ReviewApprovals): CatalogCheckReport {
+export function applyReviewApprovals(input: Pick<CatalogInspection, 'files'>, report: CatalogCheckReport, approvals: ReviewApprovals,
+  index = createCatalogWorkIndex(input.files, report.baseLocale)): CatalogCheckReport {
   const sourceIssues = new Map(report.diagnostics.filter(issue => ['SOURCE_CHANGED', 'SOURCE_ADDED'].includes(issue.code))
     .map(issue => [approvalIdentity({ ...issue, id: issue.id! }), issue]));
   const diagnostics: CatalogIssue[] = report.diagnostics.filter(issue => !['SOURCE_CHANGED', 'SOURCE_ADDED'].includes(issue.code));
   const records = new Map(approvals.entries.map(entry => [approvalIdentity(entry), entry]));
-  const hashes = createReviewBaseline(input, report.baseLocale).messages;
+  const hashes = index.sourceHashes();
   const targets = new Set(report.locales.filter(locale => locale !== report.baseLocale));
   for (const { catalog } of input.files) {
     if (!targets.has(catalog.locale)) continue;

@@ -1,5 +1,7 @@
-import { createReviewBaseline } from './catalog-review.js';
 import { planCatalogSync } from './catalog-sync.js';
+import type { CatalogSyncPlan } from './catalog-sync.js';
+import { createCatalogWorkIndex } from './catalog-work-index.js';
+import type { CatalogWorkIndex } from './catalog-work-index.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import { readFile } from 'node:fs/promises';
@@ -32,15 +34,19 @@ export interface TranslationWorkOptions {
 
 /** A separate translator document; null is a pending task, never a runtime catalog value. */
 export function createTranslationWorkfile(input: CatalogInspection, report: CatalogCheckReport, options: TranslationWorkOptions = {}): TranslationWorkfile {
-  const plan = planCatalogSync(input, report);
+  const index = createCatalogWorkIndex(input.files, report.baseLocale);
+  return renderTranslationWorkfile(planCatalogSync(input, report, index), index, options);
+}
+
+export function renderTranslationWorkfile(plan: CatalogSyncPlan, index: CatalogWorkIndex,
+  options: TranslationWorkOptions = {}): TranslationWorkfile {
   if (plan.blocked) throw new Error('Invalid catalogs block translation export. Run saylo check.');
-  const hashes = createReviewBaseline(input, report.baseLocale).messages;
+  const hashes = index.sourceHashes();
   const withMetadata = options.metadata !== undefined || options.withMetadata === true;
   for (const key of Object.keys(options.metadata?.messages ?? {}))
     if (!Object.hasOwn(hashes, key)) throw new RangeError(`Unknown source key in translation metadata: ${key}`);
-  const bases = options.withContext || withMetadata ? new Map(input.files.filter(file => file.catalog.locale === report.baseLocale)
-    .map(file => [file.catalog.namespace, file.catalog])) : undefined;
-  return { format: withMetadata ? 'saylo-translation-work/v3' : options.withContext ? 'saylo-translation-work/v2' : 'saylo-translation-work/v1', baseLocale: report.baseLocale,
+  const bases = options.withContext || withMetadata ? index.bases : undefined;
+  return { format: withMetadata ? 'saylo-translation-work/v3' : options.withContext ? 'saylo-translation-work/v2' : 'saylo-translation-work/v1', baseLocale: plan.report.baseLocale,
     entries: plan.changes.filter(change => change.action !== 'retain' &&
       (options.selection === undefined || options.selection.has(workIdentity(change)))).map(change => ({
       locale: change.locale, namespace: change.namespace, id: change.id, reason: change.action as 'add' | 'review',

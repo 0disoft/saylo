@@ -27,6 +27,7 @@ Options:
   --apply                   Apply init/import (atomic per file) or atomically update approval JSON.
   --file <workfile>          Translation workfile input for import, approve, refresh or review-report.
   --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
+  --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
   --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
@@ -55,6 +56,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     locales: { type: 'string' }, json: { type: 'boolean' }, diff: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     baseline: { type: 'string' }, reviews: { type: 'string' }, 'dry-run': { type: 'boolean' },
     file: { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
+    'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'key-usage': { type: 'string' }, 'select-work': { type: 'boolean' }, selection: { type: 'string' },
   } });
@@ -67,6 +69,8 @@ export function parseCatalogArguments(args: readonly string[]) {
     throw new CatalogUsageError('--diff is only supported with import --dry-run.');
   if (values['with-context'] && !['export', 'refresh'].includes(command))
     throw new CatalogUsageError('--with-context is only supported with export or refresh.');
+  if (values['workfile-only'] && command !== 'refresh')
+    throw new CatalogUsageError('--workfile-only is only supported with refresh.');
   if (values.format !== undefined && (command !== 'export' || !['json', 'po', 'xliff'].includes(values.format)))
     throw new CatalogUsageError('--format json|po|xliff is only supported with export.');
   if (values.format === 'po' && values.json && values['out-file'] === undefined)

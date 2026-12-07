@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { createReviewBaseline } from './catalog-review.js';
 import type { CatalogReviewBaseline } from './catalog-review.js';
 import { approvalIdentity, reviewApprovalStatus } from './catalog-approvals.js';
 import type { ReviewApprovals } from './catalog-approvals.js';
@@ -11,6 +10,7 @@ import type { TranslationWorkfile } from './catalog-workfile.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
 import { createTranslationSelection } from './catalog-work-selection.js';
+import { catalogPairKey, createCatalogWorkIndex } from './catalog-work-index.js';
 
 interface UsageLocation { readonly file: string; readonly line?: number; readonly column?: number }
 interface Usage { readonly key: string; readonly kind: 'call' | 'literal' | 'template'; readonly location: UsageLocation }
@@ -54,7 +54,6 @@ interface ReviewTarget {
   diagnostics: CatalogIssue[];
 }
 interface ReviewRow { sourceChange: SourceChange; targets: Map<string, ReviewTarget> }
-const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const splitKey = (key: string) => { const at = key.indexOf(':'); return [key.slice(0, at), key.slice(at + 1)] as const; };
 
@@ -67,23 +66,23 @@ function classifySource(previous: string | undefined, current: string | undefine
 
 export function createCatalogReviewReport(input: CatalogInspection, checked: CatalogCheckReport, baseline: CatalogReviewBaseline | undefined, options: {
   approvals?: ReviewApprovals; work?: TranslationWorkfile; usage?: UsageEvidence;
-} = {}) {
+} = {}, index = createCatalogWorkIndex(input.files, checked.baseLocale)) {
   const { approvals, work, usage } = options;
   const { baseLocale } = checked;
-  const current = createReviewBaseline(input, baseLocale).messages;
+  const current = index.sourceHashes();
   const previous = baseline?.messages ?? current;
   const targets = checked.locales.filter(locale => locale !== baseLocale);
-  const plan = planCatalogSync(input, checked);
-  const refresh = work ? refreshTranslationWorkfile(input, checked, work) : undefined;
-  const catalogs = new Map(input.files.map(file => [pair(file.catalog.locale, file.catalog.namespace), file.catalog]));
-  const unavailable = new Set(input.invalidCatalogs.map(file => pair(file.locale, file.namespace)));
+  const plan = planCatalogSync(input, checked, index);
+  const refresh = work ? refreshTranslationWorkfile(input, checked, work, undefined, index, plan) : undefined;
+  const { bases, pairs } = index;
+  const unavailable = new Set(input.invalidCatalogs.map(file => catalogPairKey(file.locale, file.namespace)));
   const ledger = new Map(approvals?.entries.map(entry => [approvalIdentity(entry), entry]));
   const rows = new Map<string, ReviewRow>();
   const row = (key: string) => {
     let value = rows.get(key);
     if (!value) {
       const [namespace] = splitKey(key);
-      const sourceChange = classifySource(previous[key], current[key], unavailable.has(pair(baseLocale, namespace)));
+      const sourceChange = classifySource(previous[key], current[key], unavailable.has(catalogPairKey(baseLocale, namespace)));
       value = { sourceChange, targets: new Map() };
       rows.set(key, value);
     }
@@ -119,11 +118,11 @@ export function createCatalogReviewReport(input: CatalogInspection, checked: Cat
   }
   const changes = [...rows].sort(([a], [b]) => compare(a, b)).map(([key, value]) => {
     const [namespace, id] = splitKey(key);
-    const base = catalogs.get(pair(baseLocale, namespace));
+    const base = bases.get(namespace);
     const hash = current[key];
     const locales = [...value.targets].sort(([a], [b]) => compare(a, b)).map(([locale, entry]) => {
-      const pairId = pair(locale, namespace);
-      const message = catalogs.get(pairId)?.messages[id];
+      const pairId = catalogPairKey(locale, namespace);
+      const message = pairs.get(pairId)?.messages[id];
       const approved = ledger.get(approvalIdentity({ locale, namespace, id }));
       const approval = !approvals ? 'not-tracked' : unavailable.has(pairId) || value.sourceChange === 'unavailable' ? 'unavailable'
         : !hash ? approved ? 'obsolete' : 'not-applicable' : !message ? approved ? 'stale-translation' : 'not-applicable'

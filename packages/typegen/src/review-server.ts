@@ -5,7 +5,8 @@ import path from 'node:path';
 import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
-import { createTranslationWorkfile, readTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-workfile.js';
+import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { planTranslationImport } from './catalog-import.js';
 import { applyTranslationImport } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
@@ -128,14 +129,16 @@ export async function startReviewServer(config: SayloProjectConfig,
       ...(resolutions ? [resolutions.source] : [])])).digest('hex');
     if (reuse && cached?.revision === revision) return cached;
     const analyzed = analyzeCatalogs(config, inspection);
-    const compared = baseline ? compareReviewBaseline(inspection, analyzed, baseline) : analyzed;
-    const report = applyReviewApprovals(inspection, compared, ledger.approvals);
+    const index = createCatalogWorkIndex(inspection.files, config.baseLocale);
+    const compared = baseline ? compareReviewBaseline(inspection, analyzed, baseline, index) : analyzed;
+    const report = applyReviewApprovals(inspection, compared, ledger.approvals, index);
     // An empty ledger enumerates all current messages, including already-approved translations.
-    const all = applyReviewApprovals(inspection, analyzed, { ...ledger.approvals, entries: [] });
-    const work = planCatalogSync(inspection, all).blocked ? undefined
-      : createTranslationWorkfile(inspection, all, { withContext: true, ...(metadata ? { metadata } : {}) });
+    const all = applyReviewApprovals(inspection, analyzed, { ...ledger.approvals, entries: [] }, index);
+    const allPlan = planCatalogSync(inspection, all, index);
+    const work = allPlan.blocked ? undefined
+      : renderTranslationWorkfile(allPlan, index, { withContext: true, ...(metadata ? { metadata } : {}) });
     const review = baseline || drafts || usage ? createCatalogReviewReport(inspection, report, baseline,
-      { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }) : undefined;
+      { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
     const rows = createReviewRows(work, report.diagnostics, review, drafts);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
     return { inspection, report, ledger, work, rows, catalogs, revision, resolutions };

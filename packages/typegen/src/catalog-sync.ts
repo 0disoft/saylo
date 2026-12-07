@@ -1,6 +1,8 @@
 import type { ParsedCatalog } from '@0disoft/saylo-core';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
+import { catalogPairKey, createCatalogWorkIndex } from './catalog-work-index.js';
+import type { CatalogWorkIndex } from './catalog-work-index.js';
 
 export interface CatalogSyncChange {
   readonly action: 'add' | 'review' | 'retain';
@@ -23,14 +25,14 @@ export interface CatalogSyncPlan {
 const NON_BLOCKING_ISSUES = new Set(['MISSING_MESSAGE', 'MISSING_NAMESPACE', 'SOURCE_CHANGED', 'SOURCE_ADDED']);
 const REVIEW_ISSUES = new Set(['SOURCE_CHANGED', 'SOURCE_ADDED', 'TRANSLATION_CHANGED', 'REVIEW_REQUIRED']);
 const RETAIN_ISSUES = new Set(['UNKNOWN_MESSAGE', 'NAMESPACE_MISMATCH']);
-const pairKey = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
 
 export const isBlockingIssue = (code: string) => !NON_BLOCKING_ISSUES.has(code);
 
-function* missingChanges(locale: string, directory: string, bases: ReadonlyMap<string, ParsedCatalog>,
-  pairs: ReadonlyMap<string, ParsedCatalog>, missingPairs: ReadonlySet<string>): Iterable<CatalogSyncChange> {
+function* missingChanges(locale: string, directory: string, index: CatalogWorkIndex,
+  missingPairs: ReadonlySet<string>): Iterable<CatalogSyncChange> {
+  const { bases, pairs } = index;
   for (const [namespace, base] of bases) {
-    const pair = pairKey(locale, namespace);
+    const pair = catalogPairKey(locale, namespace);
     const translated = pairs.get(pair);
     if (!translated && !missingPairs.has(pair)) continue; // Invalid catalogs are never proposed for replacement.
     const sourceName = translated?.sourceName ?? `${directory}/${namespace}.json`;
@@ -63,20 +65,19 @@ function sortChanges(changes: readonly CatalogSyncChange[]): CatalogSyncChange[]
 }
 
 /** Build a plan only. No writer, type generator, lock, or directory creation is reachable here. */
-export function planCatalogSync(input: CatalogInspection, report: CatalogCheckReport): CatalogSyncPlan {
-  const bases = new Map(input.files.filter(file => file.catalog.locale === report.baseLocale).map(file => [file.catalog.namespace, file.catalog]));
+export function planCatalogSync(input: CatalogInspection, report: CatalogCheckReport,
+  index = createCatalogWorkIndex(input.files, report.baseLocale)): CatalogSyncPlan {
   const changes: CatalogSyncChange[] = [];
   const missingPairs = new Set(report.diagnostics.filter(issue => issue.code === 'MISSING_NAMESPACE')
-    .map(issue => pairKey(issue.locale, issue.namespace)));
-  const pairs = new Map(input.files.map(file => [pairKey(file.catalog.locale, file.catalog.namespace), file.catalog]));
+    .map(issue => catalogPairKey(issue.locale, issue.namespace)));
   for (const locale of report.locales) {
     if (locale === report.baseLocale) continue;
     const directory = input.localeDirectories.get(locale) ?? locale;
-    for (const change of missingChanges(locale, directory, bases, pairs, missingPairs)) changes.push(change);
+    for (const change of missingChanges(locale, directory, index, missingPairs)) changes.push(change);
   }
   for (const issue of report.diagnostics) {
-    const catalog = pairs.get(pairKey(issue.locale, issue.namespace));
-    const base = bases.get(issue.namespace);
+    const catalog = index.pairs.get(catalogPairKey(issue.locale, issue.namespace));
+    const base = index.bases.get(issue.namespace);
     for (const change of diagnosticChanges(issue, catalog, base)) changes.push(change);
   }
   return { format: 'saylo-sync-plan/v1', dryRun: true,
