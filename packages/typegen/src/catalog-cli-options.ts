@@ -30,9 +30,11 @@ Options:
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
   --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
+  --select-work              Emit the review's translation selection as JSON (review-report only).
+  --selection <file.json>    Limit export/refresh and check import against a translation selection.
   --reviewer <name>         Record operator-supplied reviewer context with approve; not authentication.
   --reviewed-at <ISO>       Optional canonical timestamp with --reviewer; defaults to the current time.
-  --out-file <new-file>     Save export, snapshot or refresh output exclusively; stdout reports writtenFiles.
+  --out-file <new-file>     Save export, snapshot, refresh or review-report --select-work output exclusively.
   --json                    Emit one machine-readable JSON result on stdout.
   --help, -h                Show help without reading files.
 
@@ -54,7 +56,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     baseline: { type: 'string' }, reviews: { type: 'string' }, 'dry-run': { type: 'boolean' },
     file: { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
-    format: { type: 'string' }, 'key-usage': { type: 'string' },
+    format: { type: 'string' }, 'key-usage': { type: 'string' }, 'select-work': { type: 'boolean' }, selection: { type: 'string' },
   } });
   if (values.help) return { kind: 'help' as const, values };
   const command = positionals[0] as CatalogCommand | undefined;
@@ -75,12 +77,16 @@ export function parseCatalogArguments(args: readonly string[]) {
     throw new CatalogUsageError('XLIFF stdout cannot also be JSON. Use --out-file for a JSON write report.');
   if (values['key-usage'] !== undefined && command !== 'review-report')
     throw new CatalogUsageError('--key-usage is only supported with review-report.');
+  if (values['select-work'] && command !== 'review-report')
+    throw new CatalogUsageError('--select-work is only supported with review-report.');
+  if (values.selection !== undefined && !['export', 'refresh', 'import'].includes(command))
+    throw new CatalogUsageError('--selection is only supported with export, refresh or import.');
   if (values.metadata !== undefined && !['export', 'refresh'].includes(command)) throw new CatalogUsageError('--metadata is only supported with export or refresh.');
   if ((values.reviewer !== undefined || values['reviewed-at'] !== undefined) && command !== 'approve')
     throw new CatalogUsageError('Review attribution is only supported with approve.');
   if (values['reviewed-at'] !== undefined && values.reviewer === undefined) throw new CatalogUsageError('--reviewed-at requires --reviewer.');
-  if (values['out-file'] !== undefined && !['export', 'snapshot', 'refresh'].includes(command))
-    throw new CatalogUsageError('--out-file is only supported with export, snapshot or refresh.');
+  if (values['out-file'] !== undefined && !['export', 'snapshot', 'refresh'].includes(command) && !values['select-work'])
+    throw new CatalogUsageError('--out-file is only supported with export, snapshot, refresh or review-report --select-work.');
   if (values['out-file'] !== undefined && (values.format === 'xliff' ? !/\.(?:xlf|xliff)$/i.test(values['out-file'])
     : !values['out-file'].endsWith(values.format === 'po' ? '.po' : '.json')))
     throw new CatalogUsageError('--out-file must name a new .json, .po or .xlf/.xliff file matching the output format.');

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import { createBaseSchema, parseCatalog } from '@0disoft/saylo-core';
+import { CatalogError, createBaseSchema, parseCatalog, validateTranslation } from '@0disoft/saylo-core';
 import { assertSafePath } from './catalog-io.js';
 import { CatalogOutputError, writeCatalogOutput } from './catalog-output.js';
 import { migrateI18next } from './migrate-i18next.js';
@@ -25,6 +25,8 @@ export interface DirectoryMigrationFile {
   readonly blocked: boolean;
   readonly catalog: Readonly<Record<string, string>> | null;
   readonly issues: readonly MigrationIssue[];
+  /** Base message IDs absent from this translation in explicit base-locale mode. */
+  readonly missingIds?: readonly string[];
   readonly mappings: readonly { readonly sourceKeys: readonly string[]; readonly targetKey: string }[];
 }
 
@@ -48,6 +50,7 @@ export interface DirectoryMigrationPlan {
   readonly outDir: string;
   readonly dryRun: true;
   readonly namespaces?: readonly string[];
+  readonly baseLocale?: string;
   readonly blocked: boolean;
   readonly files: readonly DirectoryMigrationFile[];
   readonly issues: readonly DirectoryMigrationIssue[];
@@ -67,6 +70,8 @@ export interface DirectoryMigrationOptions {
   readonly escapeValue?: false;
   /** Optional exact namespace names. Each is required in every input locale directory. */
   readonly namespaces?: readonly string[];
+  /** Validate against this input locale using Saylo's runtime translation contract. */
+  readonly baseLocale?: string;
   readonly signal?: AbortSignal;
   readonly readDirectory?: (directory: string) => Promise<readonly Dirent[]>;
   readonly readSource?: (file: string, signal?: AbortSignal) => Promise<string>;
@@ -155,12 +160,47 @@ function emptyFile(locale: string, localeDirectory: string, namespace: string, s
   };
 }
 
+function validateBaseLocaleContracts(files: DirectoryMigrationFile[], baseLocale: string, issues: DirectoryMigrationIssue[],
+  signal?: AbortSignal) {
+  const bases = files.filter(file => file.locale === baseLocale);
+  if (!bases.length) {
+    issues.push({ code: 'BASE_LOCALE_MISSING', message: `No catalog inputs for base locale ${baseLocale}.` });
+    return;
+  }
+  const parse = (file: DirectoryMigrationFile) => parseCatalog(catalogText(file.catalog!), {
+    locale: file.locale, namespace: file.namespace, sourceName: file.sourceFile,
+  });
+  const schemas = new Map(bases.filter(file => file.catalog).map(file => [file.namespace, createBaseSchema(parse(file))]));
+  for (const [index, file] of files.entries()) {
+    signal?.throwIfAborted();
+    if (file.locale === baseLocale || !file.catalog) continue;
+    const schema = schemas.get(file.namespace);
+    if (!schema) {
+      files[index] = { ...file, blocked: true, issues: [...file.issues, { code: 'BASE_NAMESPACE_MISSING', key: '',
+        message: `Namespace ${file.namespace} needs a convertible catalog in base locale ${baseLocale}.` }] };
+      continue;
+    }
+    const translation = parse(file);
+    const missingIds = Object.keys(schema.keys).filter(id => !Object.hasOwn(translation.messages, id)).sort();
+    const contractIssues: MigrationIssue[] = [];
+    try { validateTranslation(schema, translation); }
+    catch (error) {
+      if (!(error instanceof CatalogError)) throw error;
+      contractIssues.push(...error.diagnostics.map(issue => ({ code: issue.code, key: issue.id ?? '', message: issue.message })));
+    }
+    files[index] = { ...file, ...(missingIds.length ? { missingIds } : {}),
+      blocked: file.blocked || contractIssues.length > 0, issues: [...file.issues, ...contractIssues] };
+  }
+}
+
 /** Preflight every catalog in scope before any output path is written. */
 export async function planDirectoryMigration(options: DirectoryMigrationOptions): Promise<DirectoryMigrationPlan> {
   const { signal, readDirectory = (directory) => readdir(directory, { withFileTypes: true }),
     readSource = (file, activeSignal) => readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
   signal?.throwIfAborted();
   const namespaces = selectedNamespaces(options.namespaces);
+  const baseLocale = options.baseLocale === undefined ? undefined : Intl.getCanonicalLocales(options.baseLocale)[0];
+  if (options.baseLocale !== undefined && !baseLocale) throw new TypeError('--base-locale must be a BCP 47 locale.');
   const selectedFiles = namespaces && new Set(namespaces.map(namespace => namespace + '.json'));
   const fromDir = await assertRootDirectory(options.fromDir, '--from-dir');
   signal?.throwIfAborted();
@@ -267,7 +307,7 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
       });
       const catalog = result.catalog as Readonly<Record<string, string>> | null;
       let incompatible: MigrationIssue | undefined;
-      if (namespaces && catalog) {
+      if (namespaces && baseLocale === undefined && catalog) {
         const fingerprint = createBaseSchema(parseCatalog(catalogText(catalog), {
           locale: canonicalLocale, namespace: source.namespace, sourceName: source.sourceFile,
         })).fingerprint;
@@ -291,10 +331,12 @@ export async function planDirectoryMigration(options: DirectoryMigrationOptions)
     }
   }
   signal?.throwIfAborted();
+  if (baseLocale !== undefined) validateBaseLocaleContracts(files, baseLocale, issues, signal);
   const blocked = issues.length > 0 || files.some(file => file.blocked);
   return {
     format: 'saylo-directory-migration/v1', from: 'i18next-json-v4', fromDir, outDir,
     ...(namespaces ? { namespaces } : {}),
+    ...(baseLocale === undefined ? {} : { baseLocale }),
     dryRun: true, blocked, files, issues,
     checkpoint: { format: 'saylo-directory-checkpoint/v1', entries: files.map(file => ({
       sourceFile: file.sourceFile, targetFile: file.targetFile, sourceHash: file.sourceHash,

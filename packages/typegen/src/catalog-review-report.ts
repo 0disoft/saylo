@@ -10,6 +10,7 @@ import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
+import { createTranslationSelection } from './catalog-work-selection.js';
 
 interface UsageLocation { readonly file: string; readonly line?: number; readonly column?: number }
 interface Usage { readonly key: string; readonly kind: 'call' | 'literal' | 'template'; readonly location: UsageLocation }
@@ -158,4 +159,14 @@ export function printCatalogReviewReport(report: ReturnType<typeof createCatalog
   for (const issue of report.keyUsage.diagnostics) lines.push(`usage ${issue.code}${issue.key ? ` ${issue.key}` : ''}: ${issue.message}`);
   lines.push(`[saylo:review-report] ${report.changes.length} key(s), ${report.summary.conflicts} conflict(s), key usage ${report.keyUsage.status}, blocked=${report.blocked}.`);
   return lines.join('\n');
+}
+
+export function selectReviewWork(report: ReturnType<typeof createCatalogReviewReport>) {
+  const targets = new Set(report.locales);
+  const entries = report.changes.flatMap(change => {
+    const [namespace, id] = splitKey(change.key);
+    return change.locales.filter(target => targets.has(target.locale) && target.tasks.some(task => task.action !== 'retain'))
+      .map(({ locale }) => ({ locale, namespace, id }));
+  });
+  return createTranslationSelection(report.baseLocale, entries);
 }

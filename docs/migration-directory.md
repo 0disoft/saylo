@@ -48,6 +48,17 @@ saylo migrate --from i18next --from-dir i18next --out-dir locales \
 
 Every input locale directory must contain each selected file. The converted message IDs and interpolation contracts must match across those locales. The preview lists the selected namespaces, ready and blocked files, source and target paths, and conversion issues for manual work. Add `--apply` to write the ready plan. Catalogs outside the selection are left untouched. With no selection, the existing whole-directory workflow applies.
 
+### Use an explicit base locale
+
+```sh
+saylo migrate --from i18next --from-dir i18next --out-dir locales \
+  --include-namespace shop --base-locale en --escape-value false --json
+```
+
+In this mode each converted namespace needs a convertible catalog in the specified base locale. Saylo checks each translation against that catalog using the runtime contract. A translation may omit arguments or message IDs. The report lists omitted IDs under `missingIds` for each affected file, and the output contains only translated messages present in that input. Extra message IDs, unknown arguments, and narrower argument types block migration. Configure the application's fallback policy separately.
+
+The selected files are still required in every input locale directory. Omit `--base-locale` to retain the existing matching-contract check with `--include-namespace`. If you also request call rewriting, the rewritten namespace still needs matching message-ID sets across locales.
+
 ## Optional literal call rewrite
 
 Call rewriting is a separate opt-in step:

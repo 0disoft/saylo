@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { inspectProject } from '../dist/catalog-audit.js';
 import { translationHash } from '../dist/catalog-approvals.js';
 import { createReviewBaseline } from '../dist/catalog-review.js';
+import { readTranslationWorkfile } from '../dist/catalog-workfile.js';
 
 const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
 async function fixture(t) {
@@ -30,12 +31,12 @@ async function fixture(t) {
     }));
   });
   await write('reviews.json', { format: 'saylo-review-approvals/v1', baseLocale: 'en', entries });
-  const run = (expected, ...args) => {
-    const result = spawnSync(process.execPath, [cli, 'review-report', ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+  const command = (expected, ...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
     assert.equal(result.status, expected, result.stdout + result.stderr);
     return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout;
   };
-  return { root, files, write, baseline, run };
+  return { root, files, write, baseline, command, run: (expected, ...args) => command(expected, 'review-report', ...args) };
 }
 
 test('review report joins baseline deltas, locale tasks, approval drift, conflicts and Vite usage without writes', async t => {
@@ -88,4 +89,62 @@ test('review report requires matching evidence and treats unreadable base namesp
   assert.equal(report.summary.unavailable, 3);
   assert.equal(report.summary.removed, 0);
   assert.ok(report.diagnostics.some(issue => issue.locale === 'en'));
+});
+
+test('review selections keep JSON, PO and XLIFF work scoped through refresh and import', async t => {
+  const f = await fixture(t);
+  const [base, fr, ko] = f.files;
+  const read = async name => JSON.parse(await readFile(path.join(f.root, name), 'utf8'));
+  const keys = work => work.entries.map(({ locale, namespace, id }) => [locale, namespace, id]);
+  const select = ['--selection', 'team.json'];
+  const assigned = [['fr', 'common', 'added']];
+  await f.write(base, { title: 'Updated', removed: 'Remove me', same: 'Unchanged', added: 'New' });
+  const report = f.run(0, '--locales', 'fr', '--select-work', '--out-file', 'team.json', '--json');
+  assert.equal(report.writtenFiles.length, 1);
+  const team = await read('team.json');
+  assert.equal(team.format, 'saylo-translation-selection/v1');
+  assert.equal(team.baseLocale, 'en');
+  assert.deepEqual(keys(team), [...assigned, ['fr', 'common', 'title']]);
+  await f.write('team.json', { ...team, entries: team.entries.filter(entry => entry.id === 'added') });
+  await f.write('metadata.json', { format: 'saylo-translation-metadata/v1', messages: { 'common:added': { description: 'Team task' } } });
+
+  for (const [format, file] of [['json', 'work.json'], ['po', 'work.po'], ['xliff', 'work.xlf']]) {
+    f.command(0, 'export', ...select, '--format', format, '--locales', 'fr', '--metadata', 'metadata.json', '--out-file', file, '--json');
+    const work = await readTranslationWorkfile(path.join(f.root, file), 'en');
+    assert.equal(work.format, 'saylo-translation-work/v3');
+    assert.deepEqual(keys(work), assigned);
+    f.command(0, 'import', ...select, '--file', file, '--dry-run', '--json');
+  }
+  const draft = await read('work.json');
+  draft.entries[0].translation = 'Nouveau';
+  await f.write('work.json', draft);
+  await f.write(base, { title: 'Updated', removed: 'Remove me', same: 'Unchanged', added: 'New', unrelated: 'Another task' });
+  const refresh = f.command(0, 'refresh', ...select, '--file', 'work.json', '--json');
+  assert.deepEqual(keys(refresh.workfile), assigned);
+  assert.equal(refresh.workfile.entries[0].translation, 'Nouveau');
+  assert.equal(refresh.workfile.entries[0].context.metadata.description, 'Team task');
+  const global = f.command(0, 'refresh', '--file', 'work.json', '--json');
+  assert.ok(global.workfile.entries.some(entry => entry.id === 'unrelated'));
+
+  const unrelated = global.workfile.entries.find(entry => entry.locale === 'ko' && entry.id === 'unrelated');
+  await f.write('injected.json', { ...refresh.workfile, entries: [...refresh.workfile.entries, unrelated] });
+  const refused = f.command(1, 'refresh', ...select, '--file', 'injected.json', '--out-file', 'refused.json', '--json');
+  assert.equal(refused.workfile, null);
+  assert.deepEqual(refused.conflicts.map(entry => entry.code), ['OUTSIDE_SELECTION']);
+  await assert.rejects(read('refused.json'), { code: 'ENOENT' });
+  const importRejected = f.command(1, 'import', ...select, '--file', 'injected.json', '--apply', '--json');
+  assert.equal(importRejected.diagnostics[0].code, 'OUTSIDE_SELECTION');
+  assert.deepEqual(importRejected.writtenFiles, []);
+  assert.equal((await read(fr)).added, undefined);
+  await f.write('team-draft.json', refresh.workfile);
+  const imported = f.command(0, 'import', ...select, '--file', 'team-draft.json', '--apply', '--json');
+  assert.equal(imported.writtenFiles.length, 1);
+  assert.equal((await read(fr)).added, 'Nouveau');
+  assert.equal((await read(fr)).unrelated, undefined);
+  assert.equal((await read(ko)).added, undefined);
+
+  await f.write('team.json', { ...team, entries: [team.entries[0], team.entries[0]] });
+  assert.match(f.command(2, 'export', ...select, '--json').error.message, /Duplicate translation selection/);
+  await f.write('team.json', { ...team, entries: [] });
+  assert.deepEqual(f.command(0, 'export', ...select, '--json').entries, []);
 });

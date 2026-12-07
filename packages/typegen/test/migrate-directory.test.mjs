@@ -182,6 +182,71 @@ test('selected namespace preflight blocks missing locales, incompatible contract
   assert.deepEqual(await filesBelow(path.join(root, 'output')), []);
 });
 
+test('explicit directory base locale accepts omitted arguments and reports missing IDs without inventing translations', async t => {
+  const { root, run } = await fixture(t);
+  const source = path.join(root, 'locales');
+  const translated = path.join(source, 'en', 'shop.json');
+  await writeFile(path.join(source, 'ko', 'shop.json'), JSON.stringify({ title: '{{name}} 님 안녕하세요', details: '상세' }));
+  await writeFile(translated, JSON.stringify({ title: 'Welcome' }));
+  const selected = [...directoryArgs, '--include-namespace', 'shop'];
+  const strict = run(selected);
+  assert.equal(strict.status, 1, strict.stderr || strict.stdout);
+  assert.ok(JSON.parse(strict.stdout).files.some(file => file.issues.some(issue => issue.code === 'SELECTED_NAMESPACE_CONTRACT')));
+
+  const args = [...selected, '--base-locale', 'KO'];
+  const preview = run(args);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  const plan = JSON.parse(preview.stdout);
+  assert.equal(plan.baseLocale, 'ko');
+  const english = plan.files.find(file => file.locale === 'en');
+  assert.deepEqual(english.missingIds, ['details']);
+  assert.deepEqual(english.catalog, { title: 'Welcome' });
+  assert.ok(plan.checkpoint.entries.every(entry => entry.status === 'ready'));
+  assert.deepEqual(await filesBelow(path.join(root, 'output')), []);
+  const text = run(args.filter(value => value !== '--json'));
+  assert.match(text.stdout, /Missing message IDs: details/);
+
+  const applied = run([...args, '--apply']);
+  assert.equal(applied.status, 0, applied.stderr || applied.stdout);
+  const result = JSON.parse(applied.stdout);
+  assert.equal(result.writtenFiles.length, 2);
+  assert.deepEqual(JSON.parse(await readFile(english.targetFile, 'utf8')), { title: 'Welcome' });
+  const catalogs = await Promise.all(result.files.map(async file =>
+    parseCatalog(await readFile(file.targetFile, 'utf8'), { locale: file.locale, namespace: file.namespace })));
+  const store = createStore({ catalogs, baseLocale: 'ko', locale: 'en' });
+  assert.equal(store.getSnapshot().t('shop:title', { name: 'Ada' }), 'Welcome');
+  assert.equal(store.getSnapshot().t('shop:details'), '상세');
+  assert.equal(run([...args, '--apply']).status, 1);
+});
+
+test('explicit directory base locale blocks introduced keys, unknown arguments, narrowing and absent base files', async t => {
+  const { root, run } = await fixture(t);
+  const out = path.join(root, 'output'), source = path.join(root, 'locales');
+  await writeFile(path.join(source, 'ko', 'shop.json'), JSON.stringify({ count: '{{count}}', title: '{{name}}' }));
+  await writeFile(path.join(source, 'en', 'shop.json'), JSON.stringify({
+    count_one: '{{count}} item', count_other: '{{count}} items', title: '{{other}}', extra: 'Introduced',
+  }));
+  const args = [...directoryArgs, '--base-locale', 'ko', '--include-namespace', 'shop', '--apply'];
+  const result = run(args);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const issues = JSON.parse(result.stdout).files.find(file => file.locale === 'en').issues;
+  const actual = new Map(issues.map(issue => [issue.key, issue.code]));
+  assert.deepEqual(actual, new Map([['count', 'ARGUMENT_TYPE_NARROWING'], ['extra', 'UNKNOWN_MESSAGE'], ['title', 'UNKNOWN_ARGUMENT']]));
+
+  const absent = run([...directoryArgs, '--base-locale', 'fr', '--apply']);
+  assert.equal(absent.status, 1, absent.stderr || absent.stdout);
+  assert.ok(JSON.parse(absent.stdout).issues.some(issue => issue.code === 'BASE_LOCALE_MISSING'));
+  await writeFile(path.join(source, 'en', 'legacy.json'), '{"title":"Legacy"}');
+  const namespace = run([...directoryArgs, '--base-locale', 'ko', '--apply']);
+  assert.equal(namespace.status, 1, namespace.stderr || namespace.stdout);
+  assert.ok(JSON.parse(namespace.stdout).files.find(file => file.namespace === 'legacy').issues
+    .some(issue => issue.code === 'BASE_NAMESPACE_MISSING'));
+  const missing = run([...directoryArgs, '--base-locale', 'en', '--include-namespace', 'legacy', '--apply']);
+  assert.equal(missing.status, 1, missing.stderr || missing.stdout);
+  assert.ok(JSON.parse(missing.stdout).issues.some(issue => issue.code === 'SELECTED_NAMESPACE_MISSING'));
+  assert.deepEqual(await filesBelow(out), []);
+});
+
 test('directory planning stops enumeration at the cancellation boundary', async t => {
   for (const phase of ['before root listing', 'after root listing']) await t.test(phase, async t => {
     const { root } = await fixture(t);

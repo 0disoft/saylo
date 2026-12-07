@@ -7,6 +7,7 @@ import type { CatalogFile, CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import type { SayloProjectConfig } from './config.js';
 import type { TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
+import { workIdentity } from './catalog-work-selection.js';
 
 export interface ImportGuard { readonly file: string; readonly source: string | null }
 export interface ImportFile extends ImportGuard { readonly nextSource: string; readonly sourceName: string; readonly baseFile: string }
@@ -89,7 +90,7 @@ function planImportFile(input: CatalogInspection, config: SayloProjectConfig, pa
 
 /** Validate the entire candidate before any I/O mutation; merge only explicit completed translations. */
 export function planTranslationImport(input: CatalogInspection, checked: CatalogCheckReport,
-  config: SayloProjectConfig, work: TranslationWorkfile): TranslationImportPlan {
+  config: SayloProjectConfig, work: TranslationWorkfile, selection?: ReadonlySet<string>): TranslationImportPlan {
   const diagnostics: ImportDiagnostic[] = checked.diagnostics
     .filter(issue => issue.severity === 'error' && !IMPORT_REPAIRABLE_ISSUES.has(issue.code))
     .map(issue => ({ code: issue.code, message: `${issue.sourceName}: ${issue.message}` }));
@@ -107,6 +108,11 @@ export function planTranslationImport(input: CatalogInspection, checked: Catalog
     return hash;
   };
   for (const entry of work.entries) {
+    if (selection !== undefined && !selection.has(workIdentity(entry))) {
+      const id = `${entry.namespace}:${entry.id}`;
+      diagnostics.push({ code: 'OUTSIDE_SELECTION', id, message: `${entry.locale} ${id}: Work entry is outside the translation selection.` });
+      continue;
+    }
     const selected = selectImportChange(entry, targets, bases, pairs, sourceHash);
     if (!selected) continue;
     if ('error' in selected) { diagnostics.push(selected.error); continue; }

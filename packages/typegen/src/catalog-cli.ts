@@ -7,6 +7,7 @@ import type { CatalogCheckReport } from './catalog-audit.js';
 import { compareReviewBaseline, createReviewBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
 import { createTranslationWorkfile, readTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationSelection } from './catalog-work-selection.js';
 import { planTranslationImport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError } from './catalog-apply.js';
@@ -39,7 +40,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
   else {
     const { command, writesFiles } = invocation;
     if (writesFiles) cancellation = createCliCancellation();
-    json ||= ['snapshot', 'export', 'refresh'].includes(command);
+    json ||= values['select-work'] === true || ['snapshot', 'export', 'refresh'].includes(command);
     const filename = values.config ?? (existsSync('saylo.config.json') ? 'saylo.config.json' : undefined);
     const loaded = filename === undefined ? {} : loadProjectConfig(filename);
     const config = resolveProjectConfig({ ...loaded,
@@ -61,7 +62,10 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command)) : undefined;
     const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals) : compared;
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
-    const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined, ...(metadata ? { metadata } : {}) };
+    const selection = values.selection === undefined ? undefined : await readTranslationSelection(values.selection, config.baseLocale,
+      command === 'export' ? report.locales : undefined);
+    const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined,
+      ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
@@ -73,7 +77,8 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         else console.log(outputText ?? JSON.stringify(value));
         return;
       }
-      const protectedFiles = [filename, values.file, values.metadata, command === 'snapshot' ? undefined : config.baseline, approvals?.file]
+      const protectedFiles = [filename, values.file, values.metadata, values.selection, values['key-usage'],
+        command === 'snapshot' ? undefined : config.baseline, approvals?.file]
         .filter((file): file is string => file !== undefined);
       const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal };
       const writtenFiles = outputText === undefined ? await writeCatalogOutput(values['out-file'], value, options)
@@ -82,7 +87,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       console.log(JSON.stringify({ format: 'saylo-file-output/v1', command, writtenFiles, blocked }));
     };
     if (command === 'review-report') {
-      const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage } = await import('./catalog-review-report.js');
+      const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage, selectReviewWork } = await import('./catalog-review-report.js');
       const [work, usage] = await Promise.all([
         values.file === undefined ? undefined : readTranslationWorkfile(values.file, config.baseLocale),
         values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
@@ -90,7 +95,8 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
         ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
       });
-      console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
+      if (values['select-work']) await emitJson(result.blocked ? result : selectReviewWork(result), result.blocked, !result.blocked);
+      else console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'refresh') {
       const work = await readTranslationWorkfile(values.file!, config.baseLocale);
@@ -109,7 +115,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     } else if (command === 'import') {
       const work = await readTranslationWorkfile(values.file!, config.baseLocale);
       cancellation?.throwIfCancelled();
-      const plan = planTranslationImport(inspected.inspection, report, config, work);
+      const plan = planTranslationImport(inspected.inspection, report, config, work, selection);
       const result = values.apply && !plan.report.blocked ? await applyTranslationImport(plan, { signal: cancellation!.signal }) : plan.report;
       cancellation?.throwIfCancelled(result.writtenFiles);
       const diff = values.diff ? createImportDiff(plan) : undefined;

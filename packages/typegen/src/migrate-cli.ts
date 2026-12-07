@@ -17,13 +17,14 @@ const help = [
   'Usage:',
   '  saylo migrate --from i18next --file namespace.json --locale en --namespace common [--escape-value false] [--out-file new.json] [--json]',
   '  saylo migrate --from i18next --from-dir <locales> --out-dir <root> [--escape-value false] [--apply | --dry-run] [--json]',
-  '      [--include-namespace <name>]...',
+  '      [--include-namespace <name>]... [--base-locale <locale>]',
   '      [--rewrite-calls --source-dir <src> --namespace <namespace>]',
   'Read-only by default. Converts JSON-v4 nested keys, simple interpolation and cardinal plurals.',
   '--escape-value false confirms the source app disables HTML escaping; otherwise escaped interpolation blocks conversion.',
   'The single-file form preserves --file/--locale/--namespace and uses --out-file for one exclusive write.',
   'Directory mode reads <from-dir>/<locale>/<namespace>.json, preflights every target, and never overwrites output.',
   'Repeat --include-namespace to convert only those namespaces. Each must have compatible catalogs in every locale.',
+  'Directory --base-locale validates translations against that catalog contract and reports missing message IDs.',
   '--rewrite-calls only rewrites literal t() keys on i18next or direct useTranslation bindings; imports, hooks and providers stay manual.',
   'Context selection, ordinal/legacy plurals, nesting, arrays and custom formatters require manual migration.',
   'Migration is included in stable 0.1.0; install @0disoft/saylo-typegen@latest.',
@@ -47,6 +48,7 @@ interface DirectoryCliReport {
   readonly dryRun: boolean;
   readonly blocked: boolean;
   readonly namespaces?: readonly string[];
+  readonly baseLocale?: string;
   readonly files: readonly DirectoryMigrationFile[];
   readonly issues: readonly DirectoryMigrationIssue[];
   readonly checkpoint: { readonly entries: readonly { readonly status: string }[] };
@@ -60,6 +62,7 @@ function printDirectoryReport(report: DirectoryCliReport): void {
       ' catalog(s); blocked=' + report.blocked + '.',
   ];
   if (report.namespaces) lines.push('Selected namespaces: ' + report.namespaces.join(', '));
+  if (report.baseLocale) lines.push('Base locale: ' + report.baseLocale);
   for (const issue of report.issues)
     lines.push('issue ' + issue.code + (issue.file ? ' ' + issue.file : '') + ': ' + issue.message);
   for (const file of report.files) {
@@ -67,6 +70,7 @@ function printDirectoryReport(report: DirectoryCliReport): void {
       ': ' + file.sourceFile + ' -> ' + file.targetFile);
     for (const issue of file.issues)
       lines.push('  ' + issue.code + (issue.key ? ' [' + issue.key + ']' : '') + ': ' + issue.message);
+    if (file.missingIds?.length) lines.push('  Missing message IDs: ' + file.missingIds.join(', '));
     for (const mapping of file.mappings)
       lines.push('  ' + mapping.sourceKeys.join(', ') + ' -> ' + mapping.targetKey);
   }
@@ -98,8 +102,8 @@ export async function runMigration(args: readonly string[]): Promise<void> {
   if (directoryMode) {
     if (values.from !== 'i18next' || !values['from-dir'] || !values['out-dir'])
       throw new CatalogUsageError('Directory migration requires --from i18next --from-dir <locales> --out-dir <root>.');
-    if (values.file || values.locale || values['out-file'] || values['base-file'] || values['base-locale'])
-      throw new CatalogUsageError('--file, --locale, --out-file, --base-file and --base-locale are single-file options.');
+    if (values.file || values.locale || values['out-file'] || values['base-file'])
+      throw new CatalogUsageError('--file, --locale, --out-file and --base-file are single-file options.');
     if (values['escape-value'] !== undefined && values['escape-value'] !== 'false')
       throw new CatalogUsageError('Only --escape-value false is supported.');
     if (values.apply && values['dry-run']) throw new CatalogUsageError('Choose --apply or --dry-run, not both.');
@@ -122,6 +126,7 @@ export async function runMigration(args: readonly string[]): Promise<void> {
       const plan = await planDirectoryMigration({
         fromDir: values['from-dir'], outDir: values['out-dir'],
         ...(values['include-namespace'] === undefined ? {} : { namespaces: values['include-namespace'] }),
+        ...(values['base-locale'] === undefined ? {} : { baseLocale: values['base-locale'] }),
         ...(values['escape-value'] === 'false' ? { escapeValue: false as const } : {}),
         ...(cancellation === undefined ? {} : { signal: cancellation.signal }),
       });

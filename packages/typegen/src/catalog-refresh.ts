@@ -6,9 +6,10 @@ import type { CatalogCheckReport } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { TranslationWorkEntry, TranslationWorkfile, TranslationWorkOptions } from './catalog-workfile.js';
 import { createTranslationWorkContext } from './catalog-work-context.js';
+import { workIdentity } from './catalog-work-selection.js';
 
 export interface TranslationRefreshConflict {
-  readonly code: 'UNKNOWN_TARGET' | 'SOURCE_REMOVED' | 'SOURCE_CONFLICT' | 'TRANSLATION_CONFLICT';
+  readonly code: 'UNKNOWN_TARGET' | 'SOURCE_REMOVED' | 'SOURCE_CONFLICT' | 'TRANSLATION_CONFLICT' | 'OUTSIDE_SELECTION';
   readonly previous: TranslationWorkEntry;
   /** A fresh checkpoint with no proposed translation, or null for a removed source/target. */
   readonly current: TranslationWorkEntry | null;
@@ -21,7 +22,6 @@ export interface TranslationRefreshReport {
   readonly alreadyApplied: readonly TranslationWorkEntry[];
   readonly report: CatalogCheckReport;
 }
-const identity = (entry: TranslationWorkEntry) => JSON.stringify([entry.locale, entry.namespace, entry.id]);
 const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
 const REMOVAL_DIAGNOSTICS = new Set(['UNKNOWN_MESSAGE', 'NAMESPACE_MISMATCH']);
 type Keyed<T> = readonly [key: string, value: T];
@@ -42,6 +42,14 @@ function checkpointConflict(previous: TranslationWorkEntry, current: Translation
 export function refreshTranslationWorkfile(input: CatalogInspection, report: CatalogCheckReport,
   previous: TranslationWorkfile, options: TranslationWorkOptions = {}): TranslationRefreshReport {
   const result = { format: 'saylo-translation-refresh/v1' as const, report };
+  if (options.selection !== undefined) {
+    const conflicts: Keyed<TranslationRefreshConflict>[] = [];
+    for (const entry of previous.entries) {
+      const key = workIdentity(entry);
+      if (!options.selection.has(key)) conflicts.push([key, { code: 'OUTSIDE_SELECTION', previous: structuredClone(entry), current: null }]);
+    }
+    if (conflicts.length) return { ...result, blocked: true, workfile: null, conflicts: orderedValues(conflicts), alreadyApplied: [] };
+  }
   // Removed source keys/namespaces commonly leave orphan translations. Retain their diagnostics
   // in the report, but let refresh describe the removal instead of blocking before draft comparison.
   const planningReport = { ...report, diagnostics: report.diagnostics.filter(issue =>
@@ -51,14 +59,14 @@ export function refreshTranslationWorkfile(input: CatalogInspection, report: Cat
   const withContext = options.withContext === true || previous.format !== 'saylo-translation-work/v1';
   const withMetadata = options.metadata !== undefined || previous.format === 'saylo-translation-work/v3';
   const fresh = createTranslationWorkfile(input, planningReport, { ...options, withContext, withMetadata });
-  const entries = new Map(fresh.entries.map(entry => [identity(entry), entry]));
+  const entries = new Map(fresh.entries.map(entry => [workIdentity(entry), entry]));
   const bases = new Map(input.files.filter(file => file.catalog.locale === report.baseLocale).map(file => [file.catalog.namespace, file.catalog]));
   const translations = new Map(input.files.map(file => [pair(file.catalog.locale, file.catalog.namespace), file.catalog]));
   const targets = new Set(report.locales.filter(locale => locale !== report.baseLocale));
   const fallbackHashes = new Map<ParsedMessage, string>();
   const conflicts: Keyed<TranslationRefreshConflict>[] = [], alreadyApplied: Keyed<TranslationWorkEntry>[] = [];
   for (const entry of previous.entries) {
-    const key = identity(entry);
+    const key = workIdentity(entry);
     const freshHash = entries.get(key)?.sourceHash;
     entries.delete(key); // A fresh export must not silently replace a conflicting draft.
     const targetExists = targets.has(entry.locale);

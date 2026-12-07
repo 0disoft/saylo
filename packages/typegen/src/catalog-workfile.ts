@@ -6,11 +6,10 @@ import { readFile } from 'node:fs/promises';
 import { createTranslationWorkContext, isTranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationMetadata } from './translation-metadata.js';
+import { isWorkIdentity, workIdentity } from './catalog-work-selection.js';
+import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 
-export interface TranslationWorkEntry {
-  readonly locale: string;
-  readonly namespace: string;
-  readonly id: string;
+export interface TranslationWorkEntry extends TranslationWorkIdentity {
   readonly reason: 'add' | 'review';
   readonly source: string;
   readonly sourceHash: string;
@@ -24,7 +23,12 @@ export interface TranslationWorkfile {
   readonly baseLocale: string;
   readonly entries: readonly TranslationWorkEntry[];
 }
-export interface TranslationWorkOptions { readonly withContext?: boolean; readonly metadata?: TranslationMetadata; readonly withMetadata?: boolean }
+export interface TranslationWorkOptions {
+  readonly withContext?: boolean;
+  readonly metadata?: TranslationMetadata;
+  readonly withMetadata?: boolean;
+  readonly selection?: ReadonlySet<string>;
+}
 
 /** A separate translator document; null is a pending task, never a runtime catalog value. */
 export function createTranslationWorkfile(input: CatalogInspection, report: CatalogCheckReport, options: TranslationWorkOptions = {}): TranslationWorkfile {
@@ -37,7 +41,8 @@ export function createTranslationWorkfile(input: CatalogInspection, report: Cata
   const bases = options.withContext || withMetadata ? new Map(input.files.filter(file => file.catalog.locale === report.baseLocale)
     .map(file => [file.catalog.namespace, file.catalog])) : undefined;
   return { format: withMetadata ? 'saylo-translation-work/v3' : options.withContext ? 'saylo-translation-work/v2' : 'saylo-translation-work/v1', baseLocale: report.baseLocale,
-    entries: plan.changes.filter(change => change.action !== 'retain').map(change => ({
+    entries: plan.changes.filter(change => change.action !== 'retain' &&
+      (options.selection === undefined || options.selection.has(workIdentity(change)))).map(change => ({
       locale: change.locale, namespace: change.namespace, id: change.id, reason: change.action as 'add' | 'review',
       source: change.baseSource!, sourceHash: hashes[`${change.namespace}:${change.id}`]!,
       originalTranslation: change.translation, translation: change.translation,
@@ -49,11 +54,6 @@ export function createTranslationWorkfile(input: CatalogInspection, report: Cata
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactFields = (value: Record<string, unknown>, fields: readonly string[]) =>
   Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
-function canonical(value: unknown): value is string {
-  try { return typeof value === 'string' && !!value && Intl.getCanonicalLocales(value)[0] === value; }
-  catch { return false; }
-}
-
 /** Paths never come from this document. Namespace/locale identities are validated before planning. */
 export function parseTranslationWorkfile(source: string, baseLocale: string): TranslationWorkfile {
   const value: unknown = JSON.parse(source.replace(/^\uFEFF/, ''));
@@ -67,13 +67,11 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
     if (!record(entry) || !exactFields(entry, fields) || (withContext && !isTranslationWorkContext(entry.context)) ||
         (value.format === 'saylo-translation-work/v3' && !Object.hasOwn(entry.context as object, 'metadata')) ||
         (value.format === 'saylo-translation-work/v2' && Object.hasOwn(entry.context as object, 'metadata')) ||
-        !canonical(entry.locale) || entry.locale === baseLocale || typeof entry.namespace !== 'string' || !entry.namespace ||
-        entry.namespace.startsWith('.') || /[:/\\\x00-\x1f]/.test(entry.namespace) ||
-        typeof entry.id !== 'string' || !entry.id || entry.id.includes(':') || (entry.reason !== 'add' && entry.reason !== 'review') ||
+        !isWorkIdentity(entry, baseLocale) || (entry.reason !== 'add' && entry.reason !== 'review') ||
         typeof entry.source !== 'string' || typeof entry.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sourceHash) ||
         !(entry.originalTranslation === null || typeof entry.originalTranslation === 'string') ||
         !(entry.translation === null || typeof entry.translation === 'string')) throw new TypeError('Invalid translation workfile entry.');
-    const identity = JSON.stringify([entry.locale, entry.namespace, entry.id]);
+    const identity = workIdentity(entry);
     if (identities.has(identity)) throw new TypeError(`Duplicate translation workfile entry: ${identity}`);
     identities.add(identity);
   }
