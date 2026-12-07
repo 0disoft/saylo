@@ -16,6 +16,8 @@ export { createS3CatalogPromotionStore } from './catalog-promotion-s3.js';
 export type { S3CatalogPromotionStoreOptions } from './catalog-promotion-s3.js';
 export { readCatalogReleaseInventory } from './catalog-release-inventory.js';
 export type { CatalogReleaseInventory } from './catalog-release-inventory.js';
+export { planCatalogRetention } from './catalog-retention.js';
+export type { CatalogRetentionOptions, CatalogRetentionPlan, CatalogStorageListing } from './catalog-retention.js';
 
 export interface CatalogPromotionStore {
   readonly id: string;

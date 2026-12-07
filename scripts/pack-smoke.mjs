@@ -10,6 +10,7 @@ import { checkRelease, packageIds, releaseInput } from './release-check.mjs';
 import { approvedRegistryRelease, verifyRegistryVersion } from './registry-release.mjs';
 import { packageDocPaths, verifyPackageDocs } from './build-package-docs.mjs';
 import { registryConsumerContract } from './registry-consumer-contract.mjs';
+import { verifyVueInit } from './pack-fixtures/verify-vue-init.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const fixtures = fileURLToPath(new URL('./pack-fixtures/', import.meta.url));
@@ -389,6 +390,7 @@ if (createTranslator({ locale: 'en', baseCatalogs: [catalog] }).t('demo:hello', 
     }
     console.log(`[pack] ${language}: CLI, ${language === 'js' ? 'checkJs' : 'TypeScript'}, runtime/React SSR, Vite lazy build passed`);
   }
+  if (!fromRegistry && hasVue) await verifyVueInit(path.join(root, 'vue-init'), packed, majors, npm, childEnv);
   console.log(`[pack] All ${names.length} packed packages passed independent JS and TS consumption.`);
   if (saveRelease) {
     const destination = path.join(repository, '.release', 'npm');

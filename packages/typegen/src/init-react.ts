@@ -1,3 +1,5 @@
+import { clientDemoFiles } from './init-demo.js';
+
 /** An isolated client demo; application entry points, providers and routes remain app-owned. */
 export function reactFiles(viteFile: string): Readonly<Record<string, string>> {
   return {
@@ -61,17 +63,6 @@ function leaving(event: PageTransitionEvent) { if (!event.persisted) stop(); }
 addEventListener('pagehide', leaving);
 if (import.meta.hot) import.meta.hot.dispose(stop);
 `,
-    'saylo.html': `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Saylo React demo</title></head><body><div id="saylo-demo"></div>
-<script type="module" src="/src/saylo/demo.tsx"></script></body></html>
-`,
-    'saylo.demo.config.mjs': `import { fileURLToPath } from 'node:url';
-import { mergeConfig } from 'vite';
-import app from ${JSON.stringify('./' + viteFile)};
-
-export default mergeConfig(app, { build: { outDir: 'dist-saylo-demo',
-  rolldownOptions: { input: fileURLToPath(new URL('./saylo.html', import.meta.url)) } } });
-`,
+    ...clientDemoFiles(viteFile, 'React', 'demo.tsx'),
   };
 }

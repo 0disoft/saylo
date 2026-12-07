@@ -239,6 +239,37 @@ test('React preset creates an isolated typed demo and preserves existing app ent
   assert.deepEqual(await collision.snapshot(), checkpoint);
 });
 
+test('Vue init previews and applies an isolated demo without changing the app entry or Vue plugin', async t => {
+  const f = await fixture(t, "import vue from '@vitejs/plugin-vue';\nexport default { plugins: [vue()] };\n");
+  assert.throws(() => planInit(f.root, 'en', { framework: 'vue' }), /Vue 3 client app/);
+  const packageSource = JSON.stringify({ type: 'module', dependencies: { vue: '3' },
+    devDependencies: { vite: '8', '@vitejs/plugin-vue': '6' }, packageManager: 'pnpm@10' });
+  await writeFile(path.join(f.root, 'package.json'), packageSource);
+  await writeFile(path.join(f.root, 'src/main.ts'), '// existing application entry');
+  const before = await f.snapshot();
+  const args = ['--framework', 'vue', '--base-locale', 'ko', '--json'];
+  const preview = f.run(args);
+  assert.equal(preview.status, 0, preview.stderr);
+  const plan = JSON.parse(preview.stdout);
+  assert.deepEqual(await f.snapshot(), before);
+  assert.match(plan.nextSteps[0], /^pnpm add .*saylo-vue@latest/);
+  assert.ok(plan.changes.some(change => change.file === 'src/saylo/SayloDemo.vue'));
+  assert.ok(plan.changes.some(change => change.file === 'src/saylo/vue.ts'));
+  const apply = f.run([...args, '--apply']);
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.equal(await readFile(path.join(f.root, 'src/main.ts'), 'utf8'), '// existing application entry');
+  assert.equal(await readFile(path.join(f.root, 'package.json'), 'utf8'), packageSource);
+  assert.match(await readFile(path.join(f.root, 'vite.config.mjs'), 'utf8'), /plugins: \[__sayloPlugin, vue\(\)\]/);
+  assert.match(await readFile(path.join(f.root, 'saylo.html'), 'utf8'), /src\/saylo\/demo\.ts/);
+  const rerun = f.run([...args, '--apply']);
+  assert.equal(rerun.status, 0, rerun.stderr);
+  assert.deepEqual(JSON.parse(rerun.stdout).writtenFiles, []);
+  await writeFile(path.join(f.root, 'src/saylo/SayloDemo.vue'), 'Keep edited demo');
+  const conflict = await f.snapshot();
+  assert.equal(f.run([...args, '--apply']).status, 2);
+  assert.deepEqual(await f.snapshot(), conflict);
+});
+
 test('SvelteKit preset rejects unsupported apps and route conflicts before writing', async t => {
   const f = await fixture(t);
   const before = await f.snapshot();

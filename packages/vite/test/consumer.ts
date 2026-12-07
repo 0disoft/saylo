@@ -5,6 +5,8 @@ import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
 import type { CatalogReleaseContract } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
+import { planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
+import type { CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
 import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:saylo';
@@ -27,6 +29,14 @@ createHttpCatalogPointer(contract, 'https://catalog.example/current.json', {
 });
 // @ts-expect-error the concurrency limit is a number
 createHttpCatalogDeployment(contract, { verificationConcurrency: '4' });
+const listing: CatalogStorageListing = { format: 'saylo-catalog-storage-list/v1', complete: false,
+  asOf: '2026-01-01T00:00:00Z', objects: [] };
+const readOnlyStore = {
+  async readPointer() { return { manifest: null, revision: null }; },
+  async readArtifact() { return undefined; },
+};
+const retention: Promise<CatalogRetentionPlan> = planCatalogRetention(readOnlyStore, { minimumAgeMs: 86400000, listing });
+void retention.then(plan => plan.objects.find(object => object.disposition === 'protected')?.manifests);
 // @ts-expect-error cache budgets are numbers
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: '32' });
 saylo({ localesDir: './locales', baseLocale: 'ko', includeKeys: ['demo:hello'] as const });

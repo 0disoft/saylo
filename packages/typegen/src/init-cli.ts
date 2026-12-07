@@ -1,11 +1,11 @@
 import { parseArgs } from 'node:util';
 import { CatalogUsageError } from './catalog-cli-options.js';
 import { createCliCancellation } from './cli-cancellation.js';
-import { planInit } from './init.js';
+import { initFrameworkError, isInitFramework, planInit } from './init.js';
 import { applyInit } from './init-write.js';
 import { InitApplyError } from './init-error.js';
 
-const help = `Usage: saylo init [--framework vite|react|sveltekit] [--base-locale en] [--dry-run | --apply] [--json]
+const help = `Usage: saylo init [--framework vite|react|vue|sveltekit] [--base-locale en] [--dry-run | --apply] [--json]
 
 Preview by default. --apply creates catalogs, types, a per-owner store factory,
 and connects a static ESM Vite config. Existing integration files are never replaced.
@@ -18,6 +18,7 @@ locale selection and persistence. Requires standard src/routes and a server adap
 The SvelteKit preset is included in stable 0.1.0.
 --framework react adds /saylo.html, typed bindings, locale persistence and a separate demo build config.
 The React preset leaves the application's entry and router unchanged.
+--framework vue adds /saylo.html, typed Vue bindings, language selection and a separate demo build config.
 Install @0disoft/saylo-typegen@latest for stable 0.1.0.`;
 
 export async function runInit(args: readonly string[]): Promise<void> {
@@ -27,8 +28,8 @@ export async function runInit(args: readonly string[]): Promise<void> {
   } });
   if (values.help) { console.log(help); return; }
   if (values.apply && values['dry-run']) throw new CatalogUsageError('Choose --dry-run or --apply, not both.');
-  if (values.framework !== undefined && values.framework !== 'vite' && values.framework !== 'sveltekit' && values.framework !== 'react')
-    throw new CatalogUsageError('init framework must be vite, react or sveltekit.');
+  if (values.framework !== undefined && !isInitFramework(values.framework))
+    throw new CatalogUsageError(initFrameworkError);
   const plan = planInit(process.cwd(), values['base-locale'],
     values.framework === undefined ? {} : { framework: values.framework });
   const cancellation = values.apply ? createCliCancellation() : undefined;

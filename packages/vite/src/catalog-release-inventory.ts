@@ -19,6 +19,24 @@ export interface CatalogReleaseInventory {
   }[];
 }
 
+/** Read the object addresses named by a digest-verified release manifest. */
+export async function readCatalogReleaseReferences(store: Pick<CatalogPromotionStore, 'readArtifact'>,
+  manifest: string, signal?: AbortSignal) {
+  assertPromotionManifest(manifest);
+  signal?.throwIfAborted();
+  const releaseId = releaseManifestDigest(manifest)!;
+  const bytes = await store.readArtifact(manifest, signal);
+  signal?.throwIfAborted();
+  if (bytes === undefined) throw new CatalogLoadError('CATALOG_RELEASE_MISSING', `Catalog manifest is missing: ${manifest}`);
+  if (createHash('sha256').update(bytes).digest('hex') !== releaseId)
+    throw new CatalogLoadError('CATALOG_INTEGRITY', `Catalog manifest does not match its SHA-256 address: ${manifest}`);
+  const document = readCatalogReleaseDocument(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  const pairs = readCatalogReleasePairs(validateCatalogManifest(document.manifest), document.assets);
+  const catalogs = new Map(pairs.map(({ sha256 }) =>
+    [catalogArtifactPath(document.format, sha256, releaseDirectoryPath(releaseId)), sha256]));
+  return { releaseId, format: document.format, catalogs };
+}
+
 /** List objects from verified manifest bytes. Reuse still requires the destination to have the object. */
 export async function readCatalogReleaseInventory(store: Pick<CatalogPromotionStore, 'readArtifact'>, manifest: string,
   options: { readonly against?: string; readonly signal?: AbortSignal } = {}): Promise<CatalogReleaseInventory> {
@@ -26,23 +44,8 @@ export async function readCatalogReleaseInventory(store: Pick<CatalogPromotionSt
   assertPromotionManifest(manifest);
   if (against !== undefined) assertPromotionManifest(against);
 
-  async function inventory(relativePath: string) {
-    signal?.throwIfAborted();
-    const releaseId = releaseManifestDigest(relativePath)!;
-    const bytes = await store.readArtifact(relativePath, signal);
-    signal?.throwIfAborted();
-    if (bytes === undefined) throw new CatalogLoadError('CATALOG_RELEASE_MISSING', `Catalog manifest is missing: ${relativePath}`);
-    if (createHash('sha256').update(bytes).digest('hex') !== releaseId)
-      throw new CatalogLoadError('CATALOG_INTEGRITY', `Catalog manifest does not match its SHA-256 address: ${relativePath}`);
-    const document = readCatalogReleaseDocument(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
-    const pairs = readCatalogReleasePairs(validateCatalogManifest(document.manifest), document.assets);
-    const catalogs = new Map(pairs.map(({ sha256 }) =>
-      [catalogArtifactPath(document.format, sha256, releaseDirectoryPath(releaseId)), sha256]));
-    return { releaseId, format: document.format, catalogs };
-  }
-
-  const current = await inventory(manifest);
-  const previous = against === undefined ? undefined : against === manifest ? current : await inventory(against);
+  const current = await readCatalogReleaseReferences(store, manifest, signal);
+  const previous = against === undefined ? undefined : against === manifest ? current : await readCatalogReleaseReferences(store, against, signal);
   const artifacts: CatalogReleaseInventory['artifacts'][number][] = [];
   for (const path of [...current.catalogs.keys()].sort()) {
     const sha256 = current.catalogs.get(path)!;

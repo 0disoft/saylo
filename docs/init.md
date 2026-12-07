@@ -47,6 +47,20 @@ For SSR, create and dispose an instance per request. Do not export a shared serv
 
 Run your app's existing dev/build commands after installing the dependencies shown in `nextSteps`. Vite regenerates the type declarations as catalogs change.
 
+## Initialize a Vue 3 app
+
+The v0.24.0 candidate adds `--framework vue` for an existing Vue 3 client app whose static Vite config uses `@vitejs/plugin-vue`. Run these commands with the matching Saylo packages installed in the app.
+
+```sh
+npx --no-install saylo init --framework vue --base-locale en --json
+npx --no-install saylo init --framework vue --base-locale en --apply
+npx --no-install vite build --config saylo.demo.config.mjs
+```
+
+Open `/saylo.html` on the app's Vite dev server to try locale switching and an interpolated greeting. The isolated build writes `dist-saylo-demo/`. The original app keeps its entry point, Vue plugin, router, and normal build command.
+
+For the application entry, call `createAppI18n()` from `src/saylo/i18n.ts` and install `createPlugin(store)` from `src/saylo/vue.ts` before mounting. Use the typed `useI18n()` in components and call the returned `dispose()` after the app unmounts to release its store and development connection. The generated demo illustrates cleanup on page exit and module replacement.
+
 ## Conflicts and interrupted writes
 
 Existing integration files are accepted only when identical to the generated content. Other content is preserved and stops the command before writes. An unchanged rerun writes nothing; after editing generated files, use the existing integration rather than reinitializing it.

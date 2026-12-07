@@ -2,6 +2,8 @@
 
 Export the Vue 3 + Vite 8 starter from the Saylo repository into an empty folder outside the repository, then install and run it. The Vue binding (`@0disoft/saylo-vue`) is publicly available at `0.1.4`. This exporter places workspace tarballs in `vendor/` inside the starter folder, and the consuming app installs only those tarballs through `file:`. The exported folder does not depend on the Saylo workspace, directory links, or root scripts.
 
+For an existing Vue 3 app, use the [Vue init preset](init.md#initialize-a-vue-3-app).
+
 ## Prerequisites
 
 - Node.js 24.x and npm are required. `engines.node` in the Saylo packages is `24.x`.

@@ -7,8 +7,16 @@ import { connectVite } from './init-vite.js';
 import { renderTypes } from './render.js';
 import { svelteKitFiles } from './init-sveltekit.js';
 import { reactFiles } from './init-react.js';
+import { vueFiles } from './init-vue.js';
 
-export interface InitOptions { readonly framework?: 'vite' | 'sveltekit' | 'react' }
+const initFrameworks = ['vite', 'react', 'vue', 'sveltekit'] as const;
+type InitFramework = typeof initFrameworks[number];
+export const initFrameworkError = 'init framework must be vite, react, vue or sveltekit.';
+export function isInitFramework(value: string): value is InitFramework {
+  return initFrameworks.some(framework => framework === value);
+}
+
+export interface InitOptions { readonly framework?: InitFramework }
 
 export interface InitChange { readonly file: string; readonly before: string | null; readonly after: string }
 export interface InitPlan {
@@ -30,7 +38,7 @@ export function readInitFile(root: string, file: string): string | null {
 /** Plan a bounded Vite integration, preserving all application and route code. */
 export function planInit(directory: string, baseLocale = 'en', options: InitOptions = {}): InitPlan {
   const framework = options.framework ?? 'vite';
-  if (!['vite', 'sveltekit', 'react'].includes(framework)) throw new TypeError('init framework must be vite, react or sveltekit.');
+  if (!isInitFramework(framework)) throw new TypeError(initFrameworkError);
   const root = realpathSync(directory);
   const base = resolveProjectConfig({ localesDir: 'locales', baseLocale }, root).baseLocale;
   const packageSource = readInitFile(root, 'package.json');
@@ -40,6 +48,8 @@ export function planInit(directory: string, baseLocale = 'en', options: InitOpti
   if (!dependencies.vite) throw new Error('init requires Vite in dependencies or devDependencies.');
   if (framework === 'react' && (!dependencies.react || !dependencies['react-dom']))
     throw new Error('The react preset requires an existing React 19 client app with react and react-dom.');
+  if (framework === 'vue' && (!dependencies.vue || !dependencies['@vitejs/plugin-vue']))
+    throw new Error('The vue preset requires an existing Vue 3 client app with vue and @vitejs/plugin-vue in its Vite config.');
   if (framework === 'sveltekit' && (!dependencies['@sveltejs/kit'] || !dependencies.svelte))
     throw new Error('The sveltekit preset requires an existing SvelteKit app with Svelte 5.');
   if (framework === 'sveltekit' && dependencies['@sveltejs/adapter-static'])
@@ -84,6 +94,9 @@ export default saylo(loadProjectConfig(fileURLToPath(new URL('./saylo.config.jso
   if (framework === 'react') {
     for (const [file, source] of Object.entries(reactFiles(viteFile))) add(file, source);
   }
+  if (framework === 'vue') {
+    for (const [file, source] of Object.entries(vueFiles(viteFile))) add(file, source);
+  }
   add('src/saylo/generated.d.ts', renderTypes([createBaseSchema(parsed)]));
   add('src/saylo/env.d.ts', `/// <reference types="vite/client" />
 /// <reference types="@0disoft/saylo-vite/virtual" />
@@ -115,15 +128,20 @@ export function createAppI18n(locale = initialLocale) {
   const detected = locks.flatMap((file, index) => readInitFile(root, file) === null ? [] : [index < 2 ? 'bun' : index === 2 ? 'pnpm' : index === 3 ? 'yarn' : 'npm']);
   const manager = managers.includes(packageManager as typeof managers[number]) ? packageManager! : [...new Set(detected)].length === 1 ? detected[0]! : 'npm';
   const install = manager === 'npm' ? 'npm install' : `${manager} add`;
+  const adapter = framework === 'sveltekit' ? 'svelte' : framework;
   return { root, changes, guards, nextSteps: [
-    `${install} @0disoft/saylo-core@latest${framework === 'sveltekit' ? ' @0disoft/saylo-svelte@latest' : framework === 'react' ? ' @0disoft/saylo-react@latest' : ''}`,
+    `${install} @0disoft/saylo-core@latest${adapter === 'vite' ? '' : ` @0disoft/saylo-${adapter}@latest`}`,
     `${install} -D @0disoft/saylo-vite@latest @0disoft/saylo-typegen@latest`,
     ...(framework === 'sveltekit' ? [
       'Open /saylo after starting the dev server. The isolated route includes request-local SSR, hydration, language selection and an HTTP-only locale cookie.',
       'Edit locales/<locale>/saylo.json while the demo input and dialog are open. Existing routes and hooks are unchanged.',
     ] : framework === 'react' ? ['Open /saylo.html on the dev server; the isolated React demo has a provider, language selector and browser persistence.',
       'Build the isolated demo with vite build --config saylo.demo.config.mjs; output is dist-saylo-demo/.',
-      'For your application, use SayloProvider/useI18n from src/saylo/react.tsx and createAppI18n from src/saylo/i18n.ts; the app owner disposes its instance.'] : ['Create createAppI18n() from src/saylo/i18n.ts in your app owner; subscribe to store changes and call dispose() when unmounting. For SSR, create and dispose one instance per request.',
+      'For your application, use SayloProvider/useI18n from src/saylo/react.tsx and createAppI18n from src/saylo/i18n.ts; the app owner disposes its instance.']
+      : framework === 'vue' ? ['Open /saylo.html on the dev server to try typed translation and language selection in Vue.',
+        'Build the isolated demo with vite build --config saylo.demo.config.mjs; output is dist-saylo-demo/.',
+        'For your application, use createAppI18n from src/saylo/i18n.ts and app.use(createPlugin(store)) from src/saylo/vue.ts; dispose when the app unmounts.']
+      : ['Create createAppI18n() from src/saylo/i18n.ts in your app owner; subscribe to store changes and call dispose() when unmounting. For SSR, create and dispose one instance per request.',
       "Try store.getSnapshot().t('saylo:greeting', { name: 'Saylo' })."]),
     'Run your existing dev/build commands. No route, provider, URL, or SEO code was rewritten.',
   ] };

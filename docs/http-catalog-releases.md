@@ -46,6 +46,22 @@ The JSON response lists store-relative artifact paths and SHA-256 digests, with 
 
 Inventory checks the manifest bytes and structure. It reads no catalog payloads, writes no files, and does not change the deployment pointer. Run promotion after transfer to verify that all referenced objects are intact and satisfy the app contract. Deployment jobs can call `readCatalogReleaseInventory(store, manifest, { against })` from `@0disoft/saylo-vite/catalog-promotion` with either a local or S3 store.
 
+### Report which artifacts to retain
+
+Use `retention` to explain which releases still reference each object and which objects need further investigation. Supply a fresh listing of the same store prefix and pass each manifest still pinned by a rollback, another deployment, or an older browser session. The minimum age protects recent release manifests and their objects, including v2 blobs uploaded before those manifests.
+
+```sh
+saylo-catalog-release retention --store catalog-output --listing storage.json --minimum-age-ms 604800000 --retain-manifest "$PRIOR_MANIFEST" --retain-manifest "$BROWSER_MANIFEST" > retention.json
+```
+
+The listing uses `format: "saylo-catalog-storage-list/v1"`, `asOf` (the listing's capture time), `complete`, and an `objects` array of `{ "path": "...", "modifiedAt": "..." }` records. Paths are relative to the store prefix with forward slashes. Timestamps use UTC ISO format, such as `2026-12-01T12:00:00Z`. Use `null` or omit `modifiedAt` if the storage service does not provide it. Set `complete` to `true` only after all catalog object paths and all listing pages are included. The report ignores unrelated paths such as `current.json`.
+
+- `protected` includes the active manifest, the explicitly retained manifests, recent manifests, and manifests of unknown age. Each protected object identifies the manifests that reference it.
+- `deferred` covers unreferenced objects with unknown age, objects younger than the minimum, and objects whose status depends on missing evidence. An incomplete listing, unreadable protected manifest, missing protected object in the listing, or unavailable or changed pointer suppresses all candidate labels.
+- `unreferenced-candidate` means an old-enough object has no reference from the protected manifests in this report. The report reflects the supplied snapshot, retention window, and explicit pins. An active deployment, rollback process, or open browser outside that scope can still need the object.
+
+Applications can call `planCatalogRetention(store, { listing, minimumAgeMs, retainedManifests })` from `@0disoft/saylo-vite/catalog-promotion` with a local or S3 store. Planning reads the pointer and checks each protected manifest's digest and structure. The listing supplies the object existence and age evidence. Catalog payloads, the pointer, and objects remain untouched by report generation.
+
 ## Plan and apply a promotion
 
 For a catalog origin backed by a local directory, use `saylo-catalog-release` from `@0disoft/saylo-vite`. The store contains `releases/` and the optional `current.json` pointer. Set `MANIFEST` to the relative `manifestPath` returned by `writeCatalogRelease`.

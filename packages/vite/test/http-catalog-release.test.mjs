@@ -13,7 +13,7 @@ import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
 import saylo, { writeCatalogRelease } from '../dist/index.js';
 import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
-  readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
+  planCatalogRetention, readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -134,6 +134,107 @@ test('release inventory rejects invalid manifest digests and mismatched asset li
   const result = await readCatalogReleaseInventory(source, manifestPath, { against: manifestPath });
   assert.equal(reads, 1);
   assert.equal(result.artifacts.filter(a => a.disposition === 'reuse-candidate').length, original.assets.length);
+});
+
+test('retention protects active, rollback and recent browser releases across v1 and shared v2 assets', async t => {
+  const f = await fixture(t);
+  const output = path.join(f.root, 'publish');
+  const v2 = { releaseFormat: 'v2' };
+  const rollback = await f.publish();
+  const expired = await f.publish(v2);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const browser = await f.publish(v2);
+  await f.save('en', 'demo', { headline: 'C English {name}' });
+  const active = await f.publish(v2);
+  await f.save('en', 'demo', { headline: 'D English {name}' });
+  const recent = await f.publish(v2);
+  const store = await createFileCatalogPromotionStore(output);
+  await store.compareAndSwap(await store.readPointer(), active.manifestPath);
+  const entries = (await readdir(output, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+  const listing = { format: 'saylo-catalog-storage-list/v1', complete: true, asOf: '2026-02-10T00:00:00Z',
+    objects: entries.map(entry => {
+      const file = path.relative(output, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+      return { path: file, modifiedAt: file === recent.manifestPath ? '2026-02-09T12:00:00Z' : '2026-02-01T00:00:00Z' };
+    }) };
+  const loose = ['blobs/' + 'a'.repeat(64) + '.json', 'blobs/' + 'b'.repeat(64) + '.json'];
+  listing.objects.push({ path: loose[0], modifiedAt: '2026-02-10T00:00:01Z' },
+    { path: loose[1], modifiedAt: '2026-02-09T12:00:00Z' });
+  const retainedManifests = [rollback.manifestPath, browser.manifestPath];
+  const minimumAgeMs = 86400000;
+  const reads = [];
+  const report = await planCatalogRetention({ readPointer: store.readPointer, readArtifact(file) {
+    reads.push(file); return store.readArtifact(file);
+  } }, { listing, retainedManifests, minimumAgeMs });
+  assert.deepEqual(report.issues, []);
+  assert.deepEqual(reads, [...retainedManifests, active.manifestPath, recent.manifestPath].sort());
+  const records = new Map(report.objects.map(object => [object.path, object]));
+  const manifests = new Map(report.protectedManifests.map(object => [object.manifest, object.reasons]));
+  assert.deepEqual(manifests.get(recent.manifestPath), ['within-minimum-age']);
+  assert.deepEqual(manifests.get(active.manifestPath), ['active']);
+  assert.deepEqual(manifests.get(browser.manifestPath), ['explicit']);
+  assert.equal(records.has('current.json'), false);
+  assert.equal(records.get(expired.manifestPath).disposition, 'unreferenced-candidate');
+  assert.equal(records.get(loose[0]).reason, 'unknown-age');
+  assert.equal(records.get(loose[1]).reason, 'within-minimum-age');
+  const artifact = async (release, locale, namespace) => {
+    const document = JSON.parse(await readFile(path.join(output, release.manifestPath), 'utf8'));
+    const { sha256 } = document.assets.find(item => item.key.locale === locale && item.key.namespace === namespace);
+    return (release === rollback ? path.posix.dirname(release.manifestPath) + '/' : 'blobs/') + sha256 + '.json';
+  };
+  assert.deepEqual(records.get(await artifact(active, 'ko', 'help')).manifests,
+    [active.manifestPath, browser.manifestPath, recent.manifestPath].sort());
+  assert.deepEqual(records.get(await artifact(recent, 'en', 'demo')).manifests, [recent.manifestPath]);
+  assert.equal(records.get(await artifact(rollback, 'en', 'demo')).disposition, 'protected');
+  assert.equal(records.get(await artifact(expired, 'en', 'demo')).disposition, 'unreferenced-candidate');
+
+  const listingFile = path.join(f.root, 'storage.json');
+  await writeFile(listingFile, JSON.stringify(listing));
+  const pointer = await readFile(path.join(output, 'current.json'), 'utf8');
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const run = (...args) => promisify(execFile)(process.execPath, [cli, 'retention', '--store', output,
+    '--listing', listingFile, '--minimum-age-ms', String(minimumAgeMs), ...args]);
+  const result = await run('--retain-manifest', rollback.manifestPath, '--retain-manifest', browser.manifestPath);
+  assert.deepEqual(JSON.parse(result.stdout), report);
+  assert.equal(await readFile(path.join(output, 'current.json'), 'utf8'), pointer);
+  assert.equal((await readdir(output, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile()).length, entries.length);
+  await assert.rejects(run('--retain-manifest', '../manifest.json'), /catalog path/);
+});
+
+test('retention defers candidates when manifest, object listing, or pointer evidence is incomplete', async t => {
+  const f = await fixture(t);
+  const release = await f.publish();
+  const output = path.join(f.root, 'publish');
+  const store = await createFileCatalogPromotionStore(output);
+  const active = await store.compareAndSwap(await store.readPointer(), release.manifestPath);
+  const { artifacts } = await readCatalogReleaseInventory(store, release.manifestPath);
+  const date = '2026-01-01T00:00:00Z';
+  const orphan = 'blobs/' + 'c'.repeat(64) + '.json';
+  const listing = { format: 'saylo-catalog-storage-list/v1', complete: true, asOf: '2026-02-01T00:00:00Z',
+    objects: [...artifacts.map(({ path }) => ({ path, modifiedAt: date })), { path: orphan, modifiedAt: date }] };
+  const plan = (storage = store, overrides = {}) => planCatalogRetention(storage, { listing, minimumAgeMs: 86400000, ...overrides });
+  const deferred = (report, code) => {
+    assert.ok(report.issues.some(issue => issue.code === code));
+    assert.equal(report.objects.find(object => object.path === orphan).reason, 'incomplete-evidence');
+    assert.ok(report.objects.every(object => object.disposition !== 'unreferenced-candidate'));
+  };
+  deferred(await plan(store, { listing: { ...listing, complete: false } }), 'incomplete-listing');
+  deferred(await plan(store, { listing: { ...listing, objects: listing.objects.slice(1) } }), 'protected-object-not-listed');
+  deferred(await plan({ ...store, async readArtifact() {} }), 'protected-manifest-unavailable');
+  deferred(await plan({ ...store, async readArtifact() { return Buffer.from('{}'); } }), 'protected-manifest-unavailable');
+  deferred(await plan({ ...store, async readPointer() { throw new Error('read failed'); } }), 'pointer-unavailable');
+  deferred(await plan({ ...store, async readPointer() { return { manifest: null, revision: null }; } }), 'no-active-manifest');
+  let pointerReads = 0;
+  deferred(await plan({ ...store, async readPointer() {
+    return pointerReads++ === 0 ? active : { ...active, revision: 'replacement' };
+  } }), 'pointer-changed');
+  const missing = 'releases/' + 'd'.repeat(64) + '/manifest.json';
+  const unknownAge = await plan(store, { listing: { ...listing, objects: [...listing.objects, { path: missing }] } });
+  deferred(unknownAge, 'protected-manifest-unavailable');
+  assert.deepEqual(unknownAge.protectedManifests.find(object => object.manifest === missing).reasons, ['unknown-age']);
+  await assert.rejects(plan(store, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  await assert.rejects(plan(store, { minimumAgeMs: -1 }), /minimumAgeMs/);
+  await assert.rejects(plan(store, { listing: { ...listing, asOf: '2026-02-30T00:00:00Z' } }), /asOf/);
+  await assert.rejects(plan(store, { listing: { ...listing, objects: [...listing.objects, listing.objects[0]] } }), /Duplicate/);
 });
 
 test('v2 shares byte-identical pair objects across releases and serves both boot encodings', async t => {
