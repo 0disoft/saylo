@@ -12,7 +12,8 @@ import { createHttpCatalogDeployment, openHttpCatalogRelease } from '@0disoft/sa
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
 import saylo, { writeCatalogRelease } from '../dist/index.js';
-import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback } from '../dist/catalog-promotion.js';
+import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
+  readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -67,6 +68,72 @@ test('opt-in Vite assets and standalone releases enforce the resolved app key an
   await assert.rejects(f.publish(), /includeKeys contains keys absent/);
   await f.save('ko', 'demo', { headline: 'Uses {name, number}' });
   await assert.rejects(f.publish(), { code: 'CATALOG_CONTRACT' });
+});
+
+test('release inventory lists the upload set and compares immutable paths without reading pair bodies or the pointer', async t => {
+  const f = await fixture(t);
+  const output = path.join(f.root, 'publish');
+  const shared = { releaseFormat: 'v2' };
+  const oldV1 = await f.publish();
+  const oldV2 = await f.publish(shared);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const newV1 = await f.publish();
+  const newV2 = await f.publish(shared);
+  const store = await createFileCatalogPromotionStore(output);
+  const reads = [];
+  const source = { readArtifact(file) { reads.push(file); return store.readArtifact(file); } };
+  const expected = await readCatalogReleaseInventory(source, newV2.manifestPath, { against: oldV2.manifestPath });
+  assert.deepEqual(reads, [newV2.manifestPath, oldV2.manifestPath]);
+  assert.equal(expected.format, 'saylo-catalog-inventory/v1');
+  assert.equal(expected.releaseFormat, 'v2');
+  assert.deepEqual(expected.artifacts.at(-1), { kind: 'manifest', path: newV2.manifestPath,
+    sha256: newV2.releaseId, disposition: 'upload' });
+  const sharedArtifacts = expected.artifacts.filter(a => a.kind === 'catalog');
+  assert.equal(sharedArtifacts.length, 3);
+  assert.equal(sharedArtifacts.filter(a => a.disposition === 'reuse-candidate').length, 2);
+  assert.deepEqual(sharedArtifacts.map(a => a.path), sharedArtifacts.map(a => a.path).sort());
+  for (const asset of expected.artifacts) assert.equal(hash(await readFile(path.join(output, asset.path))), asset.sha256);
+  const legacy = await readCatalogReleaseInventory(store, newV1.manifestPath, { against: oldV1.manifestPath });
+  assert.equal(legacy.releaseFormat, 'v1');
+  assert.ok(legacy.artifacts.every(a => a.disposition === 'upload' && a.path.startsWith(`releases/${newV1.releaseId}/`)));
+  const mixed = await readCatalogReleaseInventory(store, newV2.manifestPath, { against: newV1.manifestPath });
+  assert.ok(mixed.artifacts.every(a => a.disposition === 'upload'));
+
+  const missing = sharedArtifacts.find(a => a.disposition === 'reuse-candidate');
+  await rm(path.join(output, missing.path));
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const run = (...args) => promisify(execFile)(process.execPath, [cli, 'inventory', '--store', output, ...args]);
+  const result = await run('--manifest', newV2.manifestPath, '--against', oldV2.manifestPath);
+  assert.deepEqual(JSON.parse(result.stdout), expected);
+  await assert.rejects(planCatalogPromotion({ store, contract: f.contract }, newV2.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
+  assert.deepEqual(await store.readPointer(), { manifest: null, revision: null });
+  await assert.rejects(run('--manifest', newV2.manifestPath, '--against', '../manifest.json'), /catalog path/);
+  await assert.rejects(run('--manifest', newV2.manifestPath, '--contract', 'ignored.json'), /inventory requires/);
+});
+
+test('release inventory rejects invalid manifest digests and mismatched asset lists', async t => {
+  const f = await fixture(t);
+  const output = path.join(f.root, 'publish');
+  const { manifestPath } = await f.publish({ releaseFormat: 'v2' });
+  const bytes = await readFile(path.join(output, manifestPath));
+  function inspect(text) {
+    const bytes = Buffer.from(text);
+    return readCatalogReleaseInventory({ async readArtifact() { return bytes; } }, `releases/${hash(bytes)}/manifest.json`);
+  }
+  await assert.rejects(readCatalogReleaseInventory({ async readArtifact() { return Buffer.from('{}'); } }, manifestPath),
+    { code: 'CATALOG_INTEGRITY' });
+  await assert.rejects(readCatalogReleaseInventory({ async readArtifact() {} }, manifestPath),
+    { code: 'CATALOG_RELEASE_MISSING' });
+  const original = JSON.parse(bytes);
+  for (const assets of [original.assets.slice(1), [...original.assets, original.assets[0]],
+    [{ ...original.assets[0], sha256: '../manifest.json' }, ...original.assets.slice(1)]]) {
+    await assert.rejects(inspect(JSON.stringify({ ...original, assets })), { code: 'CATALOG_RELEASE_FORMAT' });
+  }
+  let reads = 0;
+  const source = { async readArtifact() { reads++; return bytes; } };
+  const result = await readCatalogReleaseInventory(source, manifestPath, { against: manifestPath });
+  assert.equal(reads, 1);
+  assert.equal(result.artifacts.filter(a => a.disposition === 'reuse-candidate').length, original.assets.length);
 });
 
 test('v2 shares byte-identical pair objects across releases and serves both boot encodings', async t => {

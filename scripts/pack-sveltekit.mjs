@@ -104,12 +104,15 @@ try {
   for (const name of ['src', 'locales', 'vite.config.mjs', 'tsconfig.json', 'verify-ssr.mjs', '.npmrc'])
     await cp(path.join(example, name), path.join(app, name), { recursive: true });
   const manifest = JSON.parse(await readFile(path.join(example, 'package.json'), 'utf8'));
+  if (richChecks) {
+    await cp(path.join(example, 'verify-http-catalogs.mjs'), path.join(app, 'verify-http-catalogs.mjs'));
+    await cp(path.join(example, 'test'), path.join(app, 'test'), { recursive: true });
+  }
   if (richChecks && manifest.scripts['verify:security']) {
     for (const input of ['vendor/deepmerge', 'vendor/picomatch', 'scripts/pack-fixtures/picomatch-security.mjs']) {
       await mkdir(path.dirname(path.join(root, input)), { recursive: true });
       await cp(path.join(repository, input), path.join(root, input), { recursive: true });
     }
-    await cp(path.join(example, 'test'), path.join(app, 'test'), { recursive: true });
   }
   manifest.name = 'saylo-packed-sveltekit';
   for (const pack of packed) {
@@ -186,6 +189,12 @@ try {
   if (supportChecks) console.log('[pack:sveltekit] Navigation inside the shared modal retained the focused link.');
   if (supportChecks) console.log('[pack:sveltekit] Support report generation, private form content exclusion, review/reset and input preservation passed.');
   console.log(`[pack:sveltekit] Chromium ${report.browser}: hydration, ko/en/ko switching, shared-layout state and exit/re-entry passed.`);
+  clearTimeout(timer);
+  rejectBrowser = undefined;
+  await stopBrowser(browser);
+  if (richChecks) for (const format of ['v1', 'v2']) {
+    console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', format, '--browser', executable], app)).trim());
+  }
   console.log(`[pack:sveltekit] ${packed.length} tarballs: independent install, typecheck, client/SSR build, dev lifecycle and production HTTP/browser passed.`);
 } finally {
   clearTimeout(timer);

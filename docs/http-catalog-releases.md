@@ -35,6 +35,17 @@ A v2 manifest under `releases/<sha256>/manifest.json` pins the release session, 
 
 Upload missing shared objects and the new release manifest under the same origin and path prefix before planning a promotion. Plan and apply read and verify every referenced blob, including reused objects. Keep shared blobs reachable for every retained manifest so older sessions and rollback can still load them. The current runtime reads both formats. Keep serving v1 on the existing pointer until all consumers can read v2, or use a separate pointer and prefix for v2 consumers.
 
+### List files to upload
+
+```sh
+saylo-catalog-release inventory --store catalog-output --manifest "$MANIFEST"
+saylo-catalog-release inventory --store catalog-output --manifest "$MANIFEST" --against "$PREVIOUS_MANIFEST"
+```
+
+The JSON response lists store-relative artifact paths and SHA-256 digests, with the manifest last. Comparison marks a catalog `reuse-candidate` when its path and digest also appear in the previous manifest. The previous manifest must be readable from the same store. Upload the entries marked `upload` and any reuse candidates that are absent from the destination. Use the upload list with the same destination prefix as the previous release.
+
+Inventory checks the manifest bytes and structure. It reads no catalog payloads, writes no files, and does not change the deployment pointer. Run promotion after transfer to verify that all referenced objects are intact and satisfy the app contract. Deployment jobs can call `readCatalogReleaseInventory(store, manifest, { against })` from `@0disoft/saylo-vite/catalog-promotion` with either a local or S3 store.
+
 ## Plan and apply a promotion
 
 For a catalog origin backed by a local directory, use `saylo-catalog-release` from `@0disoft/saylo-vite`. The store contains `releases/` and the optional `current.json` pointer. Set `MANIFEST` to the relative `manifestPath` returned by `writeCatalogRelease`.

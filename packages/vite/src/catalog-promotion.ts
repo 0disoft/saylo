@@ -4,7 +4,7 @@ import path from 'node:path';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { validateBuildCatalogs } from './build-validation.js';
 import type { CatalogFile } from './catalog-files.js';
-import { CONTRACT_FORMAT, SHA256 } from './catalog-release.js';
+import { CONTRACT_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readCheckLocales } from './complete-translations.js';
 import { verifyCatalogPairs } from './catalog-release-preflight.js';
@@ -14,6 +14,8 @@ import { assertPointer, assertPromotionArtifact, assertPromotionManifest as asse
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
 export { createS3CatalogPromotionStore } from './catalog-promotion-s3.js';
 export type { S3CatalogPromotionStoreOptions } from './catalog-promotion-s3.js';
+export { readCatalogReleaseInventory } from './catalog-release-inventory.js';
+export type { CatalogReleaseInventory } from './catalog-release-inventory.js';
 
 export interface CatalogPromotionStore {
   readonly id: string;

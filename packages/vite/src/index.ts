@@ -21,6 +21,7 @@ import { validateBuildCatalogs } from './build-validation.js';
 import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
 import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
 import { readCatalogReleaseFormat } from './catalog-release.js';
+import { releaseDirectoryPath } from './catalog-release-layout.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
@@ -283,7 +284,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
       const release = buildReleaseAssets(buildCatalogs!, releaseContract, catalogReleaseFormat);
       this.emitFile({ type: 'asset', fileName: 'saylo-catalogs/contract.json', source: JSON.stringify(releaseContract) });
       for (const [file, source] of release.blobs) this.emitFile({ type: 'asset',
-        fileName: `saylo-catalogs/releases/${release.releaseId}/${file}`, source });
+        fileName: `saylo-catalogs/${releaseDirectoryPath(release.releaseId)}${file}`, source });
       for (const [file, source] of release.sharedBlobs) this.emitFile({ type: 'asset', fileName: `saylo-catalogs/${file}`, source });
     },
     async configureServer(devServer) {

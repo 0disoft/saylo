@@ -5,8 +5,10 @@ import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
 import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
 import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, RELEASE_FORMAT, releaseSchemas,
-  sharedCatalogPath, SHARED_RELEASE_FORMAT } from './catalog-release.js';
+  SHARED_RELEASE_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
+import { catalogArtifactPath, releaseManifestName, releaseManifestPath, releasesDirectory,
+  sharedBlobsDirectory } from './catalog-release-layout.js';
 import { CatalogRegistry } from './catalog-registry.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { validateBuildCatalogs } from './build-validation.js';
@@ -41,18 +43,18 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
     if (outcome.status !== 'present') throw new Error('Release asset has no present catalog.');
     const body = format === 'v2' ? encode(catalog) : encode({ ...outcome, catalog });
     const sha256 = digest(body);
-    if (format === 'v2') sharedBlobs.set(sharedCatalogPath(sha256), body);
-    else blobs.set(`${sha256}.json`, body);
+    const files = format === 'v2' ? sharedBlobs : blobs;
+    files.set(catalogArtifactPath(format, sha256), body);
     return { key: outcome.key, sha256 };
   });
   const descriptor = encode({ format: format === 'v2' ? SHARED_RELEASE_FORMAT : RELEASE_FORMAT, manifest, assets });
   const releaseId = digest(descriptor);
-  blobs.set('manifest.json', descriptor);
-  return { releaseId, blobs, sharedBlobs, manifestPath: `releases/${releaseId}/manifest.json` };
+  blobs.set(releaseManifestName, descriptor);
+  return { releaseId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
 }
 
 async function writeSharedCatalogBlobs(root: string, blobs: ReadonlyMap<string, string>): Promise<void> {
-  const directory = path.join(root, 'blobs');
+  const directory = path.join(root, sharedBlobsDirectory);
   await mkdir(directory, { recursive: true });
   if (!(await lstat(directory)).isDirectory()) throw new TypeError('Catalog blob directory must not be a symlink.');
   for (const [file, contents] of blobs) {
@@ -119,7 +121,7 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   const release = buildReleaseAssets(selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys), contract, format);
   const output = path.resolve(root, outDir);
   if (release.sharedBlobs.size) await writeSharedCatalogBlobs(output, release.sharedBlobs);
-  const parent = path.join(output, 'releases');
+  const parent = path.join(output, releasesDirectory);
   const destination = path.join(parent, release.releaseId);
   await mkdir(parent, { recursive: true });
   const stage = await mkdtemp(path.join(parent, '.saylo-'));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,15 +8,17 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
-import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback } from '@0disoft/saylo-vite/catalog-promotion';
+import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
+  readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const { values } = parseArgs({ options: { 'release-format': { type: 'string', default: 'v1' } } });
+const { values } = parseArgs({ options: { 'release-format': { type: 'string', default: 'v1' }, browser: { type: 'string' } } });
 const releaseFormat = values['release-format'];
 assert.ok(releaseFormat === 'v1' || releaseFormat === 'v2', 'Choose --release-format v1 or v2.');
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
 const browserFile = await readFile(new URL('./test/http-catalogs-browser.mjs', import.meta.url));
 const catalogDir = path.join(scratch, 'cdn');
+const artifactDir = path.join(scratch, 'output');
 const request = globalThis.fetch.bind(globalThis);
 let cdn, app, browser, timeout;
 async function listen(server) {
@@ -45,6 +47,8 @@ try {
   const contract = JSON.parse(await readFile(path.join(root, 'build/client/saylo-catalogs/contract.json'), 'utf8'));
   async function makeRelease(label) {
     for (const locale of ['ko', 'en']) for (const namespace of ['demo', 'about']) {
+      // Preserve one v2 object so B must load it from A's upload.
+      if (label === 'B' && locale === 'ko' && namespace === 'about') continue;
       const file = path.join(scratch, 'locales', locale, `${namespace}.json`);
       const messages = JSON.parse(await readFile(file, 'utf8'));
       messages.heading = `Release ${label} ${locale.toUpperCase()} ${namespace === 'demo' ? 'home' : 'about'}`;
@@ -52,20 +56,36 @@ try {
       if (namespace === 'about' && locale === 'en') delete messages.body;
       await writeFile(file, JSON.stringify(messages));
     }
-    return writeCatalogRelease({ root: scratch, localesDir: 'locales', outDir: 'cdn', contract, releaseFormat });
+    return writeCatalogRelease({ root: scratch, localesDir: 'locales', outDir: artifactDir, contract, releaseFormat });
   }
   const a = await makeRelease('A');
   const b = await makeRelease('B');
-  const promotion = { store: await createFileCatalogPromotionStore(catalogDir), contract };
   assert.notEqual(a.releaseId, b.releaseId);
-  async function artifactUrls(release) {
+  const buildStore = await createFileCatalogPromotionStore(artifactDir);
+  const availableUrls = new Set();
+  async function upload(release, against) {
+    const { artifacts } = await readCatalogReleaseInventory(buildStore, release.manifestPath,
+      against ? { against: against.manifestPath } : undefined);
+    assert.equal(artifacts.filter(item => item.disposition === 'reuse-candidate').length, against && releaseFormat === 'v2' ? 1 : 0);
+    for (const item of artifacts) {
+      if (item.disposition === 'reuse-candidate') {
+        assert.ok(availableUrls.has('/' + item.path));
+        continue;
+      }
+      const destination = path.join(catalogDir, item.path);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await copyFile(path.join(artifactDir, item.path), destination);
+      availableUrls.add('/' + item.path);
+    }
     const manifest = JSON.parse(await readFile(path.join(catalogDir, release.manifestPath), 'utf8'));
-    const prefix = releaseFormat === 'v2' ? '/blobs/' : `/${path.posix.dirname(release.manifestPath)}/`;
-    return new Map(manifest.assets.map(({ key, sha256 }) => [`${key.locale}/${key.namespace}`, prefix + sha256 + '.json']));
+    const catalogPaths = new Map(artifacts.filter(item => item.kind === 'catalog').map(item => [item.sha256, item.path]));
+    return new Map(manifest.assets.map(({ key, sha256 }) => [`${key.locale}/${key.namespace}`, '/' + catalogPaths.get(sha256)]));
   }
-  const aUrls = await artifactUrls(a);
+  const aUrls = await upload(a);
+  const bUrls = await upload(b, a);
+  const promotion = { store: await createFileCatalogPromotionStore(catalogDir), contract };
   const aEn = aUrls.get('en/demo');
-  const bEn = (await artifactUrls(b)).get('en/demo');
+  const bEn = bUrls.get('en/demo');
   const pinnedUrls = new Set([`/${a.manifestPath}`, ...aUrls.values()]);
   let pointer = a;
   let browserPromotion;
@@ -84,8 +104,7 @@ try {
       if (req.headers.origin === appOrigin) res.once('close', () => { browserTimedOut = true; });
       return;
     }
-    if (req.url === missing || (req.url !== '/current.json' &&
-        !/^\/(?:releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})|blobs\/[a-f0-9]{64})\.json$/.test(req.url))) {
+    if (req.url === missing || (req.url !== '/current.json' && !availableUrls.has(req.url))) {
       res.writeHead(404).end(); return;
     }
     void readFile(path.join(catalogDir, req.url.slice(1))).then(bytes => res.end(bytes), () => res.writeHead(404).end());
@@ -102,7 +121,9 @@ try {
     const html = await request(endpoint, { signal: AbortSignal.timeout(15000) });
     assert.equal(html.status, 200);
     const heading = `Release ${label} ${locale.toUpperCase()} ${page === '/' ? 'home' : 'about'}`;
-    assert.ok((await html.text()).includes(heading), `Expected SSR heading ${heading}`);
+    const rendered = await html.text();
+    assert.ok(rendered.includes(heading), `Expected SSR heading ${heading}`);
+    if (page === '/about' && locale === 'en') assert.ok(rendered.includes('Release A KO fallback'));
     endpoint.pathname = `${page === '/' ? '' : page}/__data.json`;
     const wire = await request(endpoint, { signal: AbortSignal.timeout(15000) });
     assert.equal(wire.status, 200);
@@ -175,7 +196,7 @@ try {
   browserPromotion = await planCatalogPromotion(promotion, b.manifestPath);
   console.log('[sveltekit:http] Local promotion plan, atomic apply and receipt-based rollback passed.');
 
-  const executable = process.env.SAYLO_CHROME ?? (process.platform === 'win32'
+  const executable = values.browser ?? process.env.SAYLO_CHROME ?? (process.platform === 'win32'
     ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : process.platform === 'darwin'
       ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
   browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',

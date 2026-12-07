@@ -74,7 +74,7 @@ try {
     limits: ['No source version bump, push, OIDC exchange or workflow dispatch.',
       'source.zip is the original Git archive; all six public package versions and internal dependency refs use the proposed version.',
       'Publication labels describe the existing published release. Update release documentation before publication.',
-      'Local JS/TS and SvelteKit SSR/Chromium consumption used the same tarballs. Registry and assistive-technology checks are separate.'] };
+      'Local JS/TS, SvelteKit SSR/Chromium and HTTP catalog v1/v2 checks used the same tarballs. Registry and assistive-technology checks are separate.'] };
   await writeFile(path.join(output, 'validation.json'), JSON.stringify(evidence, null, 2) + '\n');
   descriptor.state = evidence.state;
   descriptor.validationDirectory = output;

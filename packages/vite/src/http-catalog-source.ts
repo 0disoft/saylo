@@ -1,8 +1,9 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { BootSnapshot, CatalogKey, CatalogManifest, CatalogOutcome, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
-import { catalogId, catalogMetadata, matches } from './catalog-outcome.js';
-import { assertReleaseCompatibility, RELEASE_FORMAT, SHA256, sharedCatalogPath, SHARED_RELEASE_FORMAT } from './catalog-release.js';
+import type { BootSnapshot, CatalogOutcome, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
+import { catalogId, matches } from './catalog-outcome.js';
+import { assertReleaseCompatibility, readCatalogReleaseDocument, readCatalogReleasePairs } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
+import { catalogArtifactUrl, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
 import { verifyCatalogPairs } from './catalog-release-preflight.js';
 import { timeoutDuration } from './scheduling.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
@@ -29,15 +30,9 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
   readonly activationTimeoutMs?: number;
 }
 
-interface ReleaseDocument {
-  readonly format: typeof RELEASE_FORMAT | typeof SHARED_RELEASE_FORMAT;
-  readonly manifest: CatalogManifest;
-  readonly assets: readonly { readonly key: CatalogKey; readonly sha256: string }[];
-}
-
 function address(value: string | URL) {
   const url = new URL(value);
-  const digest = /\/([a-f0-9]{64})\/manifest\.json$/.exec(url.pathname)?.[1];
+  const digest = releaseManifestDigest(url.pathname);
   if (!digest || !['https:', 'http:'].includes(url.protocol) || url.search || url.hash || url.username || url.password)
     throw new CatalogLoadError('CATALOG_RELEASE_URL', 'Catalog release URL must be an absolute HTTP(S) URL ending in /<sha256>/manifest.json.');
   return { url, digest };
@@ -68,27 +63,17 @@ export async function openHttpCatalogRelease(manifestUrl: string | URL, options:
   const timeoutMs = timeoutDuration(options.timeoutMs);
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-  const document = await readArtifact(url, digest, request, signal) as ReleaseDocument;
-  if ((document?.format !== RELEASE_FORMAT && document?.format !== SHARED_RELEASE_FORMAT) || !Array.isArray(document.assets))
-    throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'Invalid catalog release manifest format.');
-  const shared = document.format === SHARED_RELEASE_FORMAT;
-  if (shared && !url.pathname.endsWith(`/releases/${digest}/manifest.json`))
+  const document = readCatalogReleaseDocument(await readArtifact(url, digest, request, signal));
+  const shared = document.format === 'v2';
+  if (shared && !url.pathname.endsWith('/' + releaseManifestPath(digest)))
     throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A v2 catalog release must be under /releases/<sha256>/manifest.json.');
   const manifest = validateCatalogManifest(document.manifest);
   if (options.contract) assertReleaseCompatibility(options.contract, manifest);
   const boot = options.initialSnapshot;
   if (boot && JSON.stringify(validateCatalogManifest(boot.manifest)) !== JSON.stringify(manifest))
     throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'HTTP catalog release does not match the SSR boot manifest.');
-  const metadata = catalogMetadata(manifest);
-  const seen = new Set<string>();
-  const entries = document.assets.map(asset => {
-    const pair = asset?.key && catalogId(asset.key);
-    const sha256 = asset?.sha256;
-    const meta = pair && metadata.get(pair);
-    if (!pair || seen.has(pair) || typeof sha256 !== 'string' || !SHA256.test(sha256) || !meta || meta.status !== 'present')
-      throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'Invalid or duplicate catalog release asset.');
-    seen.add(pair);
-    const assetUrl = new URL(shared ? `../../${sharedCatalogPath(sha256)}` : `${sha256}.json`, url);
+  const entries = readCatalogReleasePairs(manifest, document.assets).map(({ pair, meta, sha256 }) => {
+    const assetUrl = catalogArtifactUrl(document.format, sha256, url);
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
       const artifact = await readArtifact(assetUrl, sha256, request, loadSignal);
@@ -108,8 +93,6 @@ export async function openHttpCatalogRelease(manifestUrl: string | URL, options:
         namespaceSchemaFingerprint: meta.namespaceSchemaFingerprint, catalog };
     } };
   });
-  if (manifest.catalogs.some(meta => meta.status === 'present' && !seen.has(catalogId(meta.key))))
-    throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'HTTP catalog release is missing an asset entry.');
   const catalogSource = createStaticCatalogSource(manifest, boot?.catalogOutcomes ?? [], entries, {
     timeoutMs, ...(options.maxCachedCatalogs === undefined ? {} : { maxCachedCatalogs: options.maxCachedCatalogs }),
   });
