@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { planInit } from '../packages/typegen/dist/init.js';
 import { applyInit } from '../packages/typegen/dist/init-write.js';
@@ -19,6 +20,7 @@ let catalogServer;
 let browser;
 let devServer;
 const previousPointer = process.env.SAYLO_CATALOG_RELEASE_POINTER;
+const backgroundRefresh = process.env.SAYLO_CATALOG_REFRESH_MODE === 'background';
 const links = [];
 const run = (file, args) => execFileSync(process.execPath, [path.join(root, 'node_modules', file), ...args],
   { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
@@ -61,12 +63,13 @@ export default saylo({ ...loadProjectConfig('saylo.config.json'), emitCatalogRel
     return writeCatalogRelease({ root, localesDir: 'remote-locales', outDir: 'catalog-origin', contract });
   }
   const a = await publish('A'), b = await publish('B');
-  let pointer;
+  let pointer, held;
   catalogServer = createServer(async (request, response) => {
     response.setHeader('access-control-allow-origin', '*');
     response.setHeader('cache-control', 'no-store');
     response.setHeader('content-type', 'application/json');
     if (request.url === '/current.json' && pointer) { response.end(JSON.stringify({ manifest: pointer })); return; }
+    if (held && held.url === request.url) { held.response.resolve(response); return; }
     if (/^\/releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})\.json$/.test(request.url ?? '')) {
       const body = await readFile(path.join(root, 'catalog-origin', request.url.slice(1))).catch(() => undefined);
       if (body) { response.end(body); return; }
@@ -79,6 +82,36 @@ export default saylo({ ...loadProjectConfig('saylo.config.json'), emitCatalogRel
   server = createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}/application`;
+  const readHome = async signal => {
+    const response = await fetch(`${origin}/saylo?locale=en`, { signal });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  async function expectRelease(label) {
+    const expected = `Release ${label} en Saylo`;
+    const deadline = AbortSignal.timeout(15000);
+    if (!backgroundRefresh) {
+      assert.ok((await readHome(deadline)).includes(expected));
+      return;
+    }
+    while (!(await readHome(deadline)).includes(expected)) await delay(10, undefined, { signal: deadline });
+  }
+  async function promoteB() {
+    const response = Promise.withResolvers();
+    if (backgroundRefresh) held = { url: '/' + b.manifestPath, response };
+    pointer = b.manifestPath;
+    if (backgroundRefresh) {
+      const requested = Promise.race([response.promise, delay(15000, undefined, { ref: false }).then(() =>
+        assert.fail('The starter did not request the new manifest in the background.'))]);
+      const [pending, rendered] = await Promise.all([requested, readHome(AbortSignal.timeout(15000))]);
+      assert.match(rendered, /Release A en Saylo/);
+      assert.equal(pending.destroyed, false, 'The starter waited for the pending manifest to time out.');
+      held = undefined;
+      pending.end(await readFile(path.join(root, 'catalog-origin', b.manifestPath)));
+      console.log('PASS starter renders the last verified release while the new manifest is held');
+    }
+    await expectRelease('B');
+  }
   const [en, ko] = await Promise.all(['en', 'ko'].map(locale => fetch(`${origin}/saylo?locale=${locale}`)));
   assert.equal(en.status, 200); assert.equal(ko.status, 200);
   assert.match(await en.text(), /Hello Saylo/);
@@ -124,8 +157,7 @@ export default saylo({ ...loadProjectConfig('saylo.config.json'), emitCatalogRel
     await page.goto(`${origin}/saylo?locale=en`);
     await page.waitForFunction(() => !document.querySelector('#saylo-locale').disabled);
     await page.locator('#saylo-name').fill('Pinned');
-    pointer = b.manifestPath;
-    assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release B en Saylo/);
+    await promoteB();
     await page.locator('#saylo-locale').selectOption('ko');
     await page.waitForFunction(() => document.querySelector('#saylo-greeting').textContent === 'Release A ko Pinned');
     assert.equal(await page.locator('#saylo-name').inputValue(), 'Pinned');
@@ -133,11 +165,10 @@ export default saylo({ ...loadProjectConfig('saylo.config.json'), emitCatalogRel
     await page.close();
     console.log('PASS starter hydration and language switches stay pinned after HTTP promotion');
   } else {
-    pointer = b.manifestPath;
-    assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release B en Saylo/);
+    await promoteB();
   }
   pointer = a.manifestPath;
-  assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release A en Saylo/);
+  await expectRelease('A');
   console.log('PASS starter bundled fallback, HTTP promotion and rollback');
   if (browser) {
     const page = await browser.newPage();

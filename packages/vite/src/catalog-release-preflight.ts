@@ -3,42 +3,90 @@ import type { CatalogKey, CatalogSchema, CatalogSource, ParsedCatalog } from '@0
 
 const PREFLIGHT_CONCURRENCY = 8;
 
+export type CatalogVerificationOrder = 'base-first' | 'namespace';
+
+interface Pair {
+  readonly key: CatalogKey;
+  readonly index: number;
+  readonly base: boolean;
+}
+
 /** Verify the bytes exposed by this release's source, retaining pairs only when the caller needs them. */
 export async function verifyCatalogPairs(source: CatalogSource, signal?: AbortSignal,
-  accept?: (catalog: ParsedCatalog, index: number) => void): Promise<void> {
+  accept?: (catalog: ParsedCatalog, index: number) => void, order: CatalogVerificationOrder = 'base-first'): Promise<void> {
   const manifest = source.readManifest();
   const schemas = new Map<string, CatalogSchema>();
   const controller = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  const bases: { key: CatalogKey; index: number }[] = [];
-  const targets: typeof bases = [];
+  const bases: Pair[] = [];
+  const targets: Pair[] = [];
   for (const [index, entry] of manifest.catalogs.entries()) {
-    if (entry.status === 'present') (entry.key.locale === manifest.baseLocale ? bases : targets).push({ key: entry.key, index });
+    if (entry.status !== 'present') continue;
+    const base = entry.key.locale === manifest.baseLocale;
+    (base ? bases : targets).push({ key: entry.key, index, base });
   }
 
-  async function run(group: typeof bases, base: boolean) {
-    let next = 0;
-    async function worker() {
-      while (next < group.length) {
-        lifetime.throwIfAborted();
-        const { key, index } = group[next++]!;
-        const result = await source.loadCatalog(key.locale, key.namespace, lifetime);
-        lifetime.throwIfAborted();
-        if (result.status !== 'present')
-          throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a present release catalog.');
-        const { catalog } = result;
-        if (base) schemas.set(catalog.namespace, createBaseSchema(catalog));
-        else validateTranslation(schemas.get(catalog.namespace)!, catalog);
-        accept?.(catalog, index);
-      }
+  async function verify({ key, index, base }: Pair) {
+    lifetime.throwIfAborted();
+    const result = await source.loadCatalog(key.locale, key.namespace, lifetime);
+    lifetime.throwIfAborted();
+    if (result.status !== 'present')
+      throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a present release catalog.');
+    const { catalog } = result;
+    if (base) schemas.set(catalog.namespace, createBaseSchema(catalog));
+    else {
+      const schema = schemas.get(key.namespace);
+      if (!schema) throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a verified base catalog.');
+      validateTranslation(schema, catalog);
     }
-    await Promise.all(Array.from({ length: Math.min(PREFLIGHT_CONCURRENCY, group.length) }, worker));
+    accept?.(catalog, index);
+  }
+
+  function run(ready: Pair[], waiting?: Map<string, Pair[]>) {
+    return new Promise<void>((resolve, reject) => {
+      let next = 0;
+      let active = 0;
+      function admit() {
+        if (lifetime.aborted) { reject(lifetime.reason); return; }
+        while (active < PREFLIGHT_CONCURRENCY && next < ready.length) {
+          const pair = ready[next++]!;
+          active++;
+          void verify(pair).then(() => {
+            if (pair.base && waiting) {
+              const group = waiting.get(pair.key.namespace);
+              if (group) {
+                for (const target of group) ready.push(target);
+                waiting.delete(pair.key.namespace);
+              }
+            }
+            active--;
+            admit();
+          }).catch(error => {
+            reject(error);
+            controller.abort(error);
+          });
+        }
+        if (active === 0) resolve();
+      }
+      admit();
+    });
   }
 
   try {
     lifetime.throwIfAborted();
-    await run(bases, true);
-    await run(targets, false);
+    if (order === 'namespace') {
+      const waiting = new Map<string, Pair[]>();
+      for (const target of targets) {
+        const group = waiting.get(target.key.namespace);
+        if (group) group.push(target);
+        else waiting.set(target.key.namespace, [target]);
+      }
+      await run(bases, waiting);
+      if (waiting.size) throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a verified base catalog.');
+    } else {
+      await run(bases);
+      await run(targets);
+    }
     lifetime.throwIfAborted();
   } catch (error) {
     controller.abort(error);

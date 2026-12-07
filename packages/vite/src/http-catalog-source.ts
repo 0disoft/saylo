@@ -5,6 +5,7 @@ import { assertReleaseCompatibility, readCatalogReleaseDocument, readCatalogRele
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { catalogArtifactUrl, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
 import { verifyCatalogPairs } from './catalog-release-preflight.js';
+import type { CatalogVerificationOrder } from './catalog-release-preflight.js';
 import { timeoutDuration } from './scheduling.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
 
@@ -28,6 +29,8 @@ export interface HttpCatalogRelease {
 export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOptions, 'contract' | 'initialSnapshot' | 'signal'> {
   /** Optional deadline for the manifest and all pairs together. Each request still has its own deadline. */
   readonly activationTimeoutMs?: number;
+  /** Start translations after their own base is verified. Defaults to a barrier across all base catalogs. */
+  readonly verificationOrder?: CatalogVerificationOrder;
 }
 
 function address(value: string | URL) {
@@ -101,7 +104,9 @@ export async function openHttpCatalogRelease(manifestUrl: string | URL, options:
 
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
-  const { activationTimeoutMs, ...release } = options;
+  const { activationTimeoutMs, verificationOrder = 'base-first', ...release } = options;
+  if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
+    throw new TypeError('verificationOrder must be base-first or namespace.');
   const duration = activationTimeoutMs === undefined ? undefined : timeoutDuration(activationTimeoutMs);
   const releaseOptions = { ...release, contract: structuredClone(contract) };
   let current: HttpCatalogRelease | undefined;
@@ -121,7 +126,7 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       const lifetime = AbortSignal.any([candidate.signal, ...(signal ? [signal] : []), ...(deadline ? [deadline] : [])]);
       try {
         const release = await openHttpCatalogRelease(url, { ...releaseOptions, signal: lifetime });
-        await verifyCatalogPairs(release.catalogSource, lifetime);
+        await verifyCatalogPairs(release.catalogSource, lifetime, undefined, verificationOrder);
         lifetime.throwIfAborted();
         current = release;
         return release;

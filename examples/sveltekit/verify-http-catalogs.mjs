@@ -4,6 +4,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/p
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
@@ -12,7 +13,9 @@ import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogProm
   readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const { values } = parseArgs({ options: { 'release-format': { type: 'string', default: 'v1' }, browser: { type: 'string' } } });
+const { values } = parseArgs({ options: {
+  'release-format': { type: 'string', default: 'v1' }, browser: { type: 'string' }, 'background-refresh': { type: 'boolean' },
+} });
 const releaseFormat = values['release-format'];
 assert.ok(releaseFormat === 'v1' || releaseFormat === 'v2', 'Choose --release-format v1 or v2.');
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
@@ -91,6 +94,7 @@ try {
   let browserPromotion;
   let missing;
   let stalled;
+  let held;
   let appOrigin;
   const browserReads = [];
   let browserTimedOut = false;
@@ -107,10 +111,13 @@ try {
     if (req.url === missing || (req.url !== '/current.json' && !availableUrls.has(req.url))) {
       res.writeHead(404).end(); return;
     }
+    if (held && held.url === req.url) { held.response.resolve(res); return; }
     void readFile(path.join(catalogDir, req.url.slice(1))).then(bytes => res.end(bytes), () => res.writeHead(404).end());
   });
   const cdnOrigin = await listen(cdn);
   process.env.SAYLO_CATALOG_RELEASE_POINTER = `${cdnOrigin}/current.json`;
+  if (values['background-refresh']) process.env.SAYLO_CATALOG_REFRESH_MODE = 'background';
+  else delete process.env.SAYLO_CATALOG_REFRESH_MODE;
   let handler;
   let acceptReport, rejectReport;
   const report = new Promise((resolve, reject) => { acceptReport = resolve; rejectReport = reject; });
@@ -171,48 +178,68 @@ try {
   ({ handler } = await import('./build/handler.js'));
 
   const aSession = await check('/', 'ko', 'A', a);
-  pointer = b;
-  missing = bEn;
-  assert.deepEqual(await Promise.all([check('/', 'ko', 'A', a), check('/about', 'en', 'A', a)]), [aSession, aSession]);
-  missing = undefined;
-  stalled = bEn;
-  assert.equal(await check('/', 'en', 'A', a), aSession);
-  stalled = undefined;
-  const bSessions = await Promise.all([check('/', 'ko', 'B', b), check('/about', 'en', 'B', b)]);
-  assert.equal(bSessions[0], bSessions[1]);
-  assert.notEqual(bSessions[0], aSession);
-  pointer = a;
-  assert.equal(await check('/', 'en', 'A', a), aSession);
-  console.log('[sveltekit:http] Concurrent SSR, partial upload, timeout, promotion and rollback passed.');
+  if (values['background-refresh']) {
+    const response = Promise.withResolvers();
+    held = { url: bEn, response };
+    pointer = b;
+    const started = performance.now();
+    const requested = Promise.race([response.promise, delay(15000, undefined, { ref: false }).then(() =>
+      assert.fail('The background check did not request the held pair.'))]);
+    const [heldResponse, session] = await Promise.all([requested, check('/', 'en', 'A', a)]);
+    assert.equal(session, aSession);
+    assert.equal(heldResponse.destroyed, false, 'Warm SSR waited until the delayed catalog request expired.');
+    const warmMs = Math.round(performance.now() - started);
+    held = undefined;
+    heldResponse.end(await readFile(path.join(catalogDir, bEn.slice(1))));
+    const deadline = AbortSignal.timeout(15000);
+    while (!(await (await request(`${appOrigin}/?locale=en`, { signal: deadline })).text()).includes('Release B EN home'))
+      await delay(10, undefined, { signal: deadline });
+    assert.notEqual(await check('/', 'en', 'B', b), aSession);
+    console.log(`[sveltekit:http] Background refresh served warm SSR and boot in ${warmMs}ms with a pair held, then adopted the ${releaseFormat} release.`);
+  } else {
+    pointer = b;
+    missing = bEn;
+    assert.deepEqual(await Promise.all([check('/', 'ko', 'A', a), check('/about', 'en', 'A', a)]), [aSession, aSession]);
+    missing = undefined;
+    stalled = bEn;
+    assert.equal(await check('/', 'en', 'A', a), aSession);
+    stalled = undefined;
+    const bSessions = await Promise.all([check('/', 'ko', 'B', b), check('/about', 'en', 'B', b)]);
+    assert.equal(bSessions[0], bSessions[1]);
+    assert.notEqual(bSessions[0], aSession);
+    pointer = a;
+    assert.equal(await check('/', 'en', 'A', a), aSession);
+    console.log('[sveltekit:http] Concurrent SSR, partial upload, timeout, promotion and rollback passed.');
 
-  await applyCatalogPromotion(promotion, await planCatalogPromotion(promotion, a.manifestPath));
-  pointer = undefined; // Serve the atomically replaced current.json for the remaining checks.
-  const plan = await planCatalogPromotion(promotion, b.manifestPath);
-  assert.equal(await check('/', 'en', 'A', a), aSession);
-  const receipt = await applyCatalogPromotion(promotion, plan);
-  assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
-  await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
-  assert.equal(await check('/about', 'en', 'A', a), aSession);
-  browserPromotion = await planCatalogPromotion(promotion, b.manifestPath);
-  console.log('[sveltekit:http] Local promotion plan, atomic apply and receipt-based rollback passed.');
+    await applyCatalogPromotion(promotion, await planCatalogPromotion(promotion, a.manifestPath));
+    pointer = undefined; // Serve the atomically replaced current.json for the remaining checks.
+    const plan = await planCatalogPromotion(promotion, b.manifestPath);
+    assert.equal(await check('/', 'en', 'A', a), aSession);
+    const receipt = await applyCatalogPromotion(promotion, plan);
+    assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
+    await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
+    assert.equal(await check('/about', 'en', 'A', a), aSession);
+    browserPromotion = await planCatalogPromotion(promotion, b.manifestPath);
+    console.log('[sveltekit:http] Local promotion plan, atomic apply and receipt-based rollback passed.');
 
-  const executable = values.browser ?? process.env.SAYLO_CHROME ?? (process.platform === 'win32'
-    ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
-  browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', `--user-data-dir=${path.join(scratch, 'browser')}`, `${appOrigin}/?locale=ko&http-check=1`],
-  { windowsHide: true, stdio: 'ignore' });
-  browser.once('error', rejectReport);
-  browser.once('exit', code => rejectReport(new Error(`Chromium exited before reporting (${code}).`)));
-  timeout = setTimeout(() => rejectReport(new Error('HTTP catalog browser verification timed out.')), 45000);
-  const result = await report;
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.checks, ['hydration-pinned', 'last-good-on-missing-pair', 'last-good-on-timeout', 'pinned-route-and-fallback']);
-  assert.equal(browserTimedOut, true, 'The expired browser request did not cancel its HTTP read');
-  assert.ok(browserReads.includes(`/${a.manifestPath}`) && browserReads.includes(aEn));
-  assert.ok(browserReads.every(url => pinnedUrls.has(url)));
-  console.log(`[sveltekit:http] Chromium ${releaseFormat} pinned hydration and route loading, fallback, and last-good snapshot passed.`);
+    const executable = values.browser ?? process.env.SAYLO_CHROME ?? (process.platform === 'win32'
+      ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : process.platform === 'darwin'
+        ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
+    browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      '--disable-background-networking', `--user-data-dir=${path.join(scratch, 'browser')}`, `${appOrigin}/?locale=ko&http-check=1`],
+    { windowsHide: true, stdio: 'ignore' });
+    browser.once('error', rejectReport);
+    browser.once('exit', code => rejectReport(new Error(`Chromium exited before reporting (${code}).`)));
+    timeout = setTimeout(() => rejectReport(new Error('HTTP catalog browser verification timed out.')), 45000);
+    const result = await report;
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.checks, ['hydration-pinned', 'last-good-on-missing-pair', 'last-good-on-timeout', 'pinned-route-and-fallback']);
+    assert.equal(browserTimedOut, true, 'The expired browser request did not cancel its HTTP read');
+    assert.ok(browserReads.includes(`/${a.manifestPath}`) && browserReads.includes(aEn));
+    assert.ok(browserReads.every(url => pinnedUrls.has(url)));
+    console.log(`[sveltekit:http] Chromium ${releaseFormat} pinned hydration and route loading, fallback, and last-good snapshot passed.`);
+  }
 } finally {
   clearTimeout(timeout);
   await stopBrowser();

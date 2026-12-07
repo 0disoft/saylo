@@ -14,6 +14,13 @@ export interface HttpCatalogPointerOptions extends HttpCatalogDeploymentOptions 
   readonly onError?: (error: unknown) => void;
 }
 
+export interface HttpCatalogSelectionOptions {
+  /** Serve the active release while the pointer is checked. Cold selections still wait. */
+  readonly background?: boolean;
+  /** Keep a newly started background check alive on hosts with request-scoped execution. */
+  readonly waitUntil?: (task: Promise<HttpCatalogRelease | undefined>) => void;
+}
+
 const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/;
 
 /** Manage one trusted deployment pointer. Create one instance per pointer URL and app contract. */
@@ -28,6 +35,10 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
   let checking: Promise<HttpCatalogRelease | undefined> | undefined;
   let checkedAt = -Infinity;
   let verifiedEtag: string | undefined;
+
+  function report(error: unknown) {
+    try { onError?.(error); } catch { /* A diagnostic observer does not change release selection. */ }
+  }
 
   async function check() {
     try {
@@ -56,7 +67,7 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
       verifiedEtag = tag && entityTag.test(tag) ? tag : undefined;
       return release;
     } catch (error) {
-      try { onError?.(error); } catch { /* A diagnostic observer does not change release selection. */ }
+      report(error);
       return deployment.readActive();
     }
   }
@@ -65,10 +76,25 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
     checking ??= check().finally(() => { checkedAt = performance.now(); checking = undefined; });
     return checking;
   }
+
+  function select(options: HttpCatalogSelectionOptions = {}): Promise<HttpCatalogRelease | undefined> {
+    const active = deployment.readActive();
+    const due = performance.now() - checkedAt >= interval;
+    if (!options.background || !active) return checking ?? (due ? refresh() : Promise.resolve(active));
+    if (!checking && due) {
+      const task = refresh();
+      try { options.waitUntil?.(task); }
+      catch (error) {
+        report(error);
+        return task;
+      }
+    }
+    return Promise.resolve(active);
+  }
+
   return Object.freeze({
     readActive: deployment.readActive,
     refresh,
-    /** Wait for a check when due. Call readActive separately to serve while an owned refresh runs. */
-    select: () => checking ?? (performance.now() - checkedAt < interval ? Promise.resolve(deployment.readActive()) : refresh()),
+    select,
   });
 }

@@ -192,8 +192,11 @@ try {
   clearTimeout(timer);
   rejectBrowser = undefined;
   await stopBrowser(browser);
-  if (richChecks) for (const format of ['v1', 'v2']) {
-    console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', format, '--browser', executable], app)).trim());
+  if (richChecks) {
+    for (const format of ['v1', 'v2']) {
+      console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', format, '--browser', executable], app)).trim());
+    }
+    console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', 'v2', '--background-refresh'], app)).trim());
   }
   console.log(`[pack:sveltekit] ${packed.length} tarballs: independent install, typecheck, client/SSR build, dev lifecycle and production HTTP/browser passed.`);
 } finally {

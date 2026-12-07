@@ -417,6 +417,86 @@ test('preflight keeps the read budget full behind a slow pair and finishes the b
   }));
 });
 
+test('namespace verification starts uncoupled translations while a base is held and uses one read budget', { timeout: 5000 }, async () => {
+  const slow = Promise.withResolvers(), independent = Promise.withResolvers();
+  const fastTargets = Array.from({ length: 12 }, (_, index) => ({ locale: `en-x-t${index}`, namespace: 'ready' }));
+  const keys = [...fastTargets, { locale: 'en', namespace: 'slow' }, { locale: 'ko', namespace: 'slow' },
+    { locale: 'ko', namespace: 'ready' }];
+  const bases = new Set(), started = new Set(), accepted = new Map();
+  let active = 0, peak = 0;
+  const source = {
+    readManifest: () => ({ baseLocale: 'ko', catalogs: keys.map(key => ({ key, status: 'present' })) }),
+    async loadCatalog(locale, namespace) {
+      peak = Math.max(peak, ++active);
+      started.add(`${locale}/${namespace}`);
+      await new Promise(setImmediate);
+      if (locale === 'ko') {
+        if (namespace === 'slow') await slow.promise;
+        bases.add(namespace);
+      } else {
+        assert.ok(bases.has(namespace));
+        if (namespace === 'ready') independent.resolve();
+      }
+      active--;
+      return { status: 'present', catalog: parseCatalog('{"label":"Value {name}"}', { locale, namespace }) };
+    },
+  };
+  const pending = verifyCatalogPairs(source, undefined, (catalog, index) => accepted.set(index, catalog), 'namespace');
+  try {
+    await Promise.race([independent.promise, pending.then(() => assert.fail('verification completed with its base held'))]);
+    assert.equal(bases.has('slow'), false);
+    assert.equal(started.has('en/slow'), false);
+    assert.equal(peak, 8);
+  } finally { slow.resolve(); }
+  await pending;
+  assert.equal(active, 0);
+  assert.deepEqual(keys, keys.map((_, index) => {
+    const { locale, namespace } = accepted.get(index);
+    return { locale, namespace };
+  }));
+});
+
+test('namespace activation still checks every pair and aborts outstanding reads on a failed translation', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'help', { label: 'English help' });
+  const b = await f.add(await f.publish());
+  const { assets } = JSON.parse(f.blobs.get(b));
+  const urlFor = (locale, namespace) => new URL(assets.find(asset =>
+    asset.key.locale === locale && asset.key.namespace === namespace).sha256 + '.json', b).href;
+  const slowBase = urlFor('ko', 'demo');
+  const failTarget = urlFor('en', 'help');
+  const started = Promise.withResolvers(), fail = Promise.withResolvers(), aborted = Promise.withResolvers();
+  const seen = new Set();
+  let hold = true;
+  const deployment = createHttpCatalogDeployment(f.contract, { verificationOrder: 'namespace', async fetch(url, { signal }) {
+    seen.add(url.href);
+    if (hold && url.href === slowBase) await new Promise((_, reject) => {
+      signal.addEventListener('abort', () => { aborted.resolve(); reject(signal.reason); }, { once: true });
+      started.resolve();
+    });
+    if (hold && url.href === failTarget) {
+      await fail.promise;
+      return new Response(null, { status: 404 });
+    }
+    return new Response(f.blobs.get(url.href));
+  } });
+  const a = await deployment.activate(f.a);
+  const next = deployment.activate(b);
+  const rejected = assert.rejects(next, { code: 'CATALOG_HTTP_STATUS' });
+  await started.promise;
+  assert.equal(deployment.readActive(), a);
+  fail.resolve();
+  await rejected;
+  await aborted.promise;
+  assert.equal(seen.has(urlFor('en', 'demo')), false);
+  assert.equal(deployment.readActive(), a);
+  seen.clear();
+  hold = false;
+  const active = await deployment.activate(b);
+  assert.equal(active, deployment.readActive());
+  assert.equal(seen.size, assets.length + 1);
+});
+
 test('the global activation deadline aborts pair reads and preserves the previously verified release', async t => {
   const f = await fixture(t);
   await f.save('en', 'demo', { headline: 'B English {name}' });
@@ -518,4 +598,64 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   selected = f.a; etag = '"a-again"';
   assert.equal((await manager.refresh()).manifestUrl, f.a);
   assert.equal(active.manifestUrl, b, 'previous selections remain pinned');
+});
+
+test('background pointer selection waits on cold start and serves the last good release during one host-owned refresh', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.add(await f.publish());
+  const pointer = new URL('current.json', origin).href;
+  const tasks = [], requests = [], errors = [];
+  let selected, etag, gate, missing = false;
+  const manager = createHttpCatalogPointer(f.contract, pointer, { conditionalRequests: true,
+    onError: error => errors.push(error), async fetch(url, init) {
+      if (url.href === pointer) {
+        requests.push(new Headers(init.headers).get('If-None-Match'));
+        return selected ? new Response(JSON.stringify({ manifest: selected }), { headers: { etag } })
+          : new Response(null, { status: 404 });
+      }
+      if (url.href === selected) await gate?.promise;
+      if (missing && url.href.startsWith(new URL('./', b).href) && url.href !== b)
+        return new Response(null, { status: 404 });
+      return new Response(f.blobs.get(url.href));
+    },
+  });
+  const options = { background: true, waitUntil: task => tasks.push(task) };
+  assert.equal(await manager.select(options), undefined);
+  assert.deepEqual(tasks, []);
+
+  selected = f.a; etag = '"a"'; gate = Promise.withResolvers();
+  const first = manager.select(options);
+  assert.equal(first, manager.select(options));
+  assert.equal(manager.readActive(), undefined);
+  assert.deepEqual(tasks, []);
+  gate.resolve();
+  const a = await first;
+  assert.equal(a.manifestUrl, f.a);
+
+  selected = b; etag = '"b"'; gate = Promise.withResolvers(); missing = true;
+  assert.deepEqual(await Promise.all([manager.select(options), manager.select(options)]), [a, a]);
+  assert.equal(tasks.length, 1);
+  assert.equal(manager.select(), tasks[0]);
+  gate.resolve();
+  assert.equal(await tasks[0], a);
+  assert.equal(errors.at(-1).code, 'CATALOG_HTTP_STATUS');
+  assert.equal(requests.at(-1), '"a"');
+
+  missing = false; gate = Promise.withResolvers();
+  assert.equal(await manager.select(options), a);
+  assert.equal(tasks.length, 2);
+  assert.equal(requests.at(-1), '"a"', 'a failed release must not replace the last verified ETag');
+  gate.resolve();
+  const active = await tasks[1];
+  assert.equal(active.manifestUrl, b);
+  assert.equal(a.manifestUrl, f.a);
+
+  selected = f.a; etag = '"restore"'; gate = Promise.withResolvers();
+  const rejectedHook = new Error('host declined ownership');
+  const fallback = manager.select({ background: true, waitUntil() { throw rejectedHook; } });
+  assert.equal(manager.select(), fallback);
+  gate.resolve();
+  assert.equal((await fallback).manifestUrl, f.a);
+  assert.equal(errors.at(-1), rejectedHook);
 });
