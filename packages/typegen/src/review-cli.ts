@@ -7,12 +7,14 @@ import { startReviewServer } from './review-server.js';
 export async function runReview(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: { config: { type: 'string' }, port: { type: 'string' },
     metadata: { type: 'string' }, baseline: { type: 'string' }, file: { type: 'string' }, 'key-usage': { type: 'string' },
-    resolutions: { type: 'string' },
+    resolutions: { type: 'string' }, 'batch-file': { type: 'string', multiple: true }, selection: { type: 'string' },
     help: { type: 'boolean', short: 'h' } } });
   if (values.help) {
     console.log('Usage: saylo review [--config saylo.config.json] [--metadata notes.json] [--port 0]\n'
       + '  --baseline <file.json>  Compare source changes with a saved snapshot.\n'
       + '  --file <workfile>      Compare JSON, PO or XLIFF drafts with current catalogs.\n'
+      + '  --batch-file <workfile>  Preview and apply a batch from disk. Repeat for each workfile.\n'
+      + '  --selection <file.json>  Limit the batch to an assigned selection.\n'
       + '  --key-usage <file.json>  Show locations from Vite key usage analysis.\n'
       + '  --resolutions <file.json>  Resume conflict decisions for the given --file across review runs.\n'
       + 'Local translation editor on 127.0.0.1. Preview, save and approval are separate actions. Ctrl+C stops it.');
@@ -23,6 +25,9 @@ export async function runReview(args: readonly string[]): Promise<void> {
     throw new TypeError('Review port must be an integer from 0 to 65535.');
   if (values.resolutions !== undefined && (!values.resolutions.trim() || !values.file?.trim()))
     throw new TypeError('--resolutions requires a JSON file path and --file <workfile>.');
+  if (values['batch-file']?.some(file => !file.trim())) throw new TypeError('Each --batch-file must name a translation workfile.');
+  if (values.selection !== undefined && (!values.selection.trim() || !values['batch-file']?.length))
+    throw new TypeError('Review --selection requires a JSON selection and --batch-file.');
   const project = loadProjectConfig(values.config ?? 'saylo.config.json');
   const config = values.baseline === undefined ? project : { ...project, baseline: path.resolve(values.baseline) };
   const cancellation = createCliCancellation();
@@ -31,6 +36,8 @@ export async function runReview(args: readonly string[]): Promise<void> {
     server = await startReviewServer(config, { port, signal: cancellation.signal,
       ...(values.metadata === undefined ? {} : { metadataFile: values.metadata }),
       ...(values.file === undefined ? {} : { workFile: values.file }),
+      ...(values['batch-file'] === undefined ? {} : { batchFiles: values['batch-file'] }),
+      ...(values.selection === undefined ? {} : { batchSelectionFile: values.selection }),
       ...(values.resolutions === undefined ? {} : { resolutionsFile: values.resolutions }),
       ...(values['key-usage'] === undefined ? {} : { keyUsageFile: values['key-usage'] }) });
     console.log(`[saylo:review] Open ${server.url}; Ctrl+C to stop.`);

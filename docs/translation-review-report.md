@@ -44,6 +44,15 @@ Repeat `--file` with `import` to plan all edits against one catalog inspection. 
 
 The combined plan keeps the `saylo-translation-import/v1` report and uses the existing root lock and atomic replacement per catalog file. A late write error reports completed replacements in `writtenFiles`.
 
+### Apply a reviewed plan
+
+```sh
+saylo import --file fr-ready.json --file ko-ready.xlf --dry-run --diff --plan-id --json
+saylo import --file fr-ready.json --file ko-ready.xlf --apply --expect-plan "$PLAN_ID"
+```
+
+Set `PLAN_ID` to the returned `planId`. Reuse the workfile order and selection in the same workspace. The ID covers the effective edits, exact catalog bytes checked by the writer, and selected identities. A blocked preview returns `planId: null`. If a new plan differs, the guarded apply exits 1 and reports `IMPORT_PLAN_CHANGED` before writing. After a partial apply, generate a fresh preview for any remaining work. [Local browser workflow](local-review.md#review-a-batch-of-translation-workfiles)
+
 ## Require approvals in CI
 
 ```sh

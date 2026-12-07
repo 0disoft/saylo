@@ -5,10 +5,12 @@ import path from 'node:path';
 import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
-import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationSelection } from './catalog-work-selection.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
-import { planTranslationImport } from './catalog-import.js';
-import { applyTranslationImport } from './catalog-apply.js';
+import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
+import { createImportDiff } from './catalog-diff.js';
+import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval } from './review-write.js';
 import type { ReviewWriteOptions } from './review-write.js';
@@ -23,7 +25,7 @@ import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resol
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
 import type { CatalogInspection, CatalogScanOptions } from './catalog-files.js';
-import type { TranslationWorkfile } from './catalog-workfile.js';
+import type { NamedTranslationWorkfile, TranslationWorkfile } from './catalog-workfile.js';
 
 const REVIEW_LIMITS = {
   bodyBytes: 256 * 1024,
@@ -35,7 +37,11 @@ const REVIEW_LIMITS = {
   keepAliveTimeoutMs: 3_000,
 } as const;
 const TOKEN_BYTES = 32, CSP_NONCE_BYTES = 16;
-type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve';
+type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve' | 'batch-preview' | 'batch-apply';
+interface ReviewBatch {
+  workfiles: readonly NamedTranslationWorkfile[];
+  selection: ReadonlySet<string> | undefined;
+}
 interface ReviewState {
   inspection: CatalogInspection;
   report: ReturnType<typeof analyzeCatalogs>;
@@ -45,9 +51,12 @@ interface ReviewState {
   resolutions: ReviewResolutionsSnapshot | undefined;
   catalogs: NonNullable<CatalogScanOptions['previousCatalogs']>;
   revision: string;
+  batch: ReviewBatch | undefined;
 }
 
-class RequestError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+class RequestError extends Error {
+  constructor(readonly status: number, message: string, readonly writtenFiles?: readonly string[]) { super(message); }
+}
 async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new RequestError(415, 'Use application/json.');
   const chunks: Buffer[] = []; let size = 0;
@@ -71,14 +80,20 @@ function authorizeReviewApi(headers: IncomingMessage['headers'], expected: Buffe
   if (method === 'GET' && pathname === '/api/state') return 'state';
   const action = pathname.slice('/api/'.length);
   if (method !== 'POST' || !pathname.startsWith('/api/') ||
-      (action !== 'preview' && action !== 'save' && action !== 'approve' && action !== 'resolve'))
+      (action !== 'preview' && action !== 'save' && action !== 'approve' && action !== 'resolve' &&
+       action !== 'batch-preview' && action !== 'batch-apply'))
     throw new RequestError(404, 'Unknown review endpoint.');
   if (headers.origin !== origin) throw new RequestError(403, 'Review writes require the same origin.');
   return action;
 }
 
-function readDraft(body: Readonly<Record<string, unknown>> | undefined, revision: string) {
+function requireRevision(body: Readonly<Record<string, unknown>> | undefined, revision: string):
+  asserts body is Readonly<Record<string, unknown>> {
   if (!body || body.revision !== revision) throw new RequestError(409, 'Catalogs, metadata or approvals changed. Refresh before saving.');
+}
+
+function readDraft(body: Readonly<Record<string, unknown>> | undefined, revision: string) {
+  requireRevision(body, revision);
   const input = body.entry;
   if (!input || typeof input !== 'object' || Array.isArray(input) || !('locale' in input) || !('namespace' in input) || !('id' in input) ||
       !('translation' in input) || typeof input.translation !== 'string') throw new RequestError(400, 'Invalid translation draft.');
@@ -95,38 +110,52 @@ function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, 
 export async function startReviewServer(config: SayloProjectConfig,
   options: { readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
+    readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string;
     readonly resolutionsFile?: string; readonly replaceResolution?: NonNullable<ReviewWriteOptions['replace']> } = {}) {
   options.signal?.throwIfAborted();
   const token = randomBytes(TOKEN_BYTES).toString('hex');
   const expected = Buffer.from('Bearer ' + token);
   const controller = new AbortController();
   const reviews = config.reviews ?? path.join(path.dirname(config.localesDir), '.saylo-reviews.json');
+  const batchFiles = [...(options.batchFiles ?? [])], batchSelectionFile = options.batchSelectionFile;
+  if (batchFiles.some(file => !file.trim()) || (batchSelectionFile !== undefined && (!batchFiles.length || !batchSelectionFile.trim())))
+    throw new TypeError('Review batches require workfile paths and an optional selection file.');
   if (options.resolutionsFile !== undefined && (!options.resolutionsFile.trim() || !options.workFile?.trim()))
     throw new TypeError('Review resolutions require a file path and --file <workfile>.');
   const persistence = options.resolutionsFile === undefined ? undefined
     : await openReviewResolutions(options.resolutionsFile, config, options.workFile!,
-      [reviews, config.baseline, options.metadataFile, options.keyUsageFile]);
+      [reviews, config.baseline, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile]);
   let queue = Promise.resolve(), pending = 0, origin = '';
   const acknowledged = new Map<string, string>();
   let cached: ReviewState | undefined;
   let canQueryCachedView = false;
+  async function readBatch(signal: AbortSignal): Promise<ReviewBatch | undefined> {
+    if (!batchFiles.length) return;
+    const [workfiles, selection] = await Promise.all([
+      readTranslationWorkfiles(batchFiles, config.baseLocale, signal),
+      batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale),
+    ]);
+    return { workfiles, selection };
+  }
   async function buildState(signal: AbortSignal, reuse: boolean): Promise<ReviewState> {
     signal.throwIfAborted();
     const inspection = await inspectCatalogs(config.localesDir, config.richText, { signal,
       ...(options.readCatalog ? { read: options.readCatalog } : {}), ...(reuse && cached ? { previousCatalogs: cached.catalogs } : {}) });
     signal.throwIfAborted();
-    const [ledger, metadata, baseline, drafts, usage, resolutions] = await Promise.all([
+    const [ledger, metadata, baseline, drafts, usage, resolutions, batch] = await Promise.all([
       readReviewApprovals(reviews, config.baseLocale, true),
       options.metadataFile === undefined ? undefined : readTranslationMetadata(options.metadataFile),
       config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale),
       options.workFile === undefined ? undefined : readTranslationWorkfile(options.workFile, config.baseLocale),
       options.keyUsageFile === undefined ? undefined : readReviewUsage(options.keyUsageFile, config.baseLocale),
       persistence?.read(signal),
+      readBatch(signal),
     ]);
     signal.throwIfAborted();
     const revision = createHash('sha256').update(JSON.stringify([config, inspection.root, [...inspection.localeDirectories],
       inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, drafts, usage,
-      ...(resolutions ? [resolutions.source] : [])])).digest('hex');
+      ...(resolutions ? [resolutions.source] : []),
+      ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null]] : [])])).digest('hex');
     if (reuse && cached?.revision === revision) return cached;
     const analyzed = analyzeCatalogs(config, inspection);
     const index = createCatalogWorkIndex(inspection.files, config.baseLocale);
@@ -141,12 +170,14 @@ export async function startReviewServer(config: SayloProjectConfig,
       { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
     const rows = createReviewRows(work, report.diagnostics, review, drafts);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
-    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions };
+    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch };
   }
 
   const runReviewAction = async (action: ReviewAction, body: Record<string, unknown> | undefined,
     url: URL, signal: AbortSignal) => {
     signal.throwIfAborted();
+    const batchAction = action === 'batch-preview' || action === 'batch-apply';
+    if (batchAction && !batchFiles.length) throw new RequestError(404, 'No review batch is configured.');
     const viewRevision = action === 'state' ? url.searchParams.get('snapshot') : null;
     let current: ReviewState;
     if (viewRevision === null) {
@@ -167,7 +198,25 @@ export async function startReviewServer(config: SayloProjectConfig,
       cached = current;
       canQueryCachedView = true;
       return { revision: current.revision, ...listReviewRows(current.rows, isResolved, current.report.diagnostics,
-        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength) };
+        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength), ...(current.batch ? { batchAvailable: true } : {}) };
+    }
+    if (batchAction) {
+      requireRevision(body, current.revision);
+      const { workfiles, selection } = current.batch!;
+      const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection);
+      if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
+        planId: translationImportPlanId(plan, selection), diff: createImportDiff(plan) };
+      if (typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId))
+        throw new RequestError(400, 'Preview the batch before applying it.');
+      if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
+      canQueryCachedView = false;
+      try {
+        return await applyTranslationImport(plan, { signal, expectPlan: body.planId, ...(selection ? { selection } : {}) });
+      } catch (error) {
+        if (error instanceof TranslationImportPlanChangedError) throw new RequestError(409, error.message);
+        if (error instanceof TranslationApplyError) throw new RequestError(400, error.message, error.writtenFiles);
+        throw error;
+      }
     }
 
     const draft = readDraft(body, current.revision);
@@ -247,7 +296,10 @@ export async function startReviewServer(config: SayloProjectConfig,
       const result = queue.then(() => runReviewAction(action, body, url, signal));
       queue = result.then(() => undefined, () => undefined);
       send(200, await result);
-    } catch (error) { send(error instanceof RequestError ? error.status : 400, { error: error instanceof Error ? error.message : String(error) }); }
+    } catch (error) {
+      send(error instanceof RequestError ? error.status : 400, { error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof RequestError && error.writtenFiles ? { writtenFiles: error.writtenFiles } : {}) });
+    }
     finally { if (admitted) pending--; request.off('aborted', abort); response.off('close', abort); }
   });
   server.requestTimeout = REVIEW_LIMITS.requestTimeoutMs;

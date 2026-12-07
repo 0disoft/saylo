@@ -10,6 +10,7 @@ import type { TranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationMetadata } from './translation-metadata.js';
 import { isWorkIdentity, workIdentity } from './catalog-work-selection.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
+import { mapFileTasks } from './file-tasks.js';
 
 export interface TranslationWorkEntry extends TranslationWorkIdentity {
   readonly reason: 'add' | 'review';
@@ -24,6 +25,11 @@ export interface TranslationWorkfile {
   readonly format: 'saylo-translation-work/v1' | 'saylo-translation-work/v2' | 'saylo-translation-work/v3';
   readonly baseLocale: string;
   readonly entries: readonly TranslationWorkEntry[];
+}
+
+export interface NamedTranslationWorkfile {
+  readonly file: string;
+  readonly work: TranslationWorkfile;
 }
 export interface TranslationWorkOptions {
   readonly withContext?: boolean;
@@ -95,4 +101,10 @@ export async function readTranslationWorkfile(filename: string, baseLocale: stri
       : parseTranslationWorkfile(source, baseLocale);
   }
   catch (cause) { throw new Error(`Unable to read translation workfile: ${filename}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
+}
+
+export function readTranslationWorkfiles(files: readonly string[], baseLocale: string, signal?: AbortSignal):
+  Promise<readonly NamedTranslationWorkfile[]> {
+  return mapFileTasks(files, async file => ({ file, work: await readTranslationWorkfile(file, baseLocale) }),
+    signal ? { signal } : {});
 }

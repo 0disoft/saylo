@@ -151,6 +151,58 @@ test('batch conflicts identify their workfiles and prevent all writes, including
   assert.deepEqual(await f.snapshot(), before);
 });
 
+test('a guarded import applies the exact preview and refuses changed edits, selection or guarded catalog bytes', async t => {
+  const f = await fixture(t, { checkLocales: ['fr'] });
+  await f.write('ko', 'common', { added: 'New', title: 'Title', unassigned: 'Other' });
+  await f.write('fr', 'common', '{}');
+  const work = JSON.parse(f.run(['export']).stdout);
+  const [added, title] = work.entries.map(entry => ({ ...entry, translation: `fr ${entry.source}` }));
+  const save = (name, value) => writeFile(path.join(f.root, name), JSON.stringify(value));
+  const selection = entries => save('scope.json', { format: 'saylo-translation-selection/v1', baseLocale: 'ko',
+    entries: entries.map(({ locale, namespace, id }) => ({ locale, namespace, id })) });
+  const second = entry => save('second.json', { ...work, entries: [entry] });
+  await save('first.json', { ...work, entries: [added] });
+  await second(title);
+  await selection([title, added]);
+  const args = ['import', '--file', 'first.json', '--file', 'second.json', '--selection', 'scope.json'];
+  const invoke = (status, ...extra) => {
+    const result = f.run([...args, ...extra, '--json']);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const preview = invoke(0, '--dry-run', '--diff', '--plan-id');
+  assert.match(preview.planId, /^[a-f0-9]{64}$/);
+  assert.match(preview.diff, /fr\/common.json/);
+  assert.equal(Object.hasOwn(invoke(0, '--dry-run'), 'planId'), false);
+  await selection([added, title]);
+  assert.equal(invoke(0, '--dry-run', '--plan-id').planId, preview.planId);
+  function rejectsPlan() {
+    const report = invoke(1, '--apply', '--expect-plan', preview.planId);
+    assert.deepEqual(report.diagnostics.map(issue => issue.code), ['IMPORT_PLAN_CHANGED']);
+    assert.deepEqual(report.writtenFiles, []);
+  }
+  await second({ ...title, translation: 'Nouveau titre' });
+  rejectsPlan();
+  await second(title);
+  await selection([added, title, work.entries[2]]);
+  rejectsPlan();
+  await selection([added, title]);
+  await f.write('ko', 'common', '{ "added": "New", "title": "Title", "unassigned": "Other" }');
+  rejectsPlan();
+  await f.write('ko', 'common', { added: 'New', title: 'Title', unassigned: 'Other' });
+  await f.write('fr', 'common', '{ }');
+  rejectsPlan();
+  const target = path.join(f.root, 'locales/fr/common.json');
+  assert.equal(await readFile(target, 'utf8'), '{ }');
+  await f.write('fr', 'common', '{}');
+  assert.deepEqual(invoke(0, '--apply', '--expect-plan', preview.planId).writtenFiles, ['fr/common.json']);
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), { added: 'fr New', title: 'fr Title' });
+  rejectsPlan();
+  assert.deepEqual(invoke(0, '--apply').writtenFiles, []);
+  assert.match(invoke(2, '--apply', '--expect-plan', 'invalid').error.message, /SHA-256/);
+  assert.match(invoke(2, '--apply', '--plan-id').error.message, /--dry-run --json/);
+});
+
 test('import diff previews exact planned files and preserves the default JSON report and disk', async t => {
   const f = await fixture(t, { checkLocales: ['en', 'fr'] });
   await f.write('ko', 'common', { title: 'Old' });

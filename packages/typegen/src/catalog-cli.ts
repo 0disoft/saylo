@@ -6,13 +6,12 @@ import { inspectProject } from './catalog-audit.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import { compareReviewBaseline, createReviewBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
-import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
-import { planTranslationImport, planTranslationImportBatch } from './catalog-import.js';
-import { mapFileTasks } from './file-tasks.js';
+import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
-import { applyTranslationImport, TranslationApplyError } from './catalog-apply.js';
+import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval, ReviewApprovalWriteError } from './review-write.js';
@@ -122,16 +121,24 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       console.log(json ? JSON.stringify(result) : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'import') {
-      const work = await mapFileTasks(invocation.files, async file => ({
-        file, work: await readTranslationWorkfile(file, config.baseLocale),
-      }), cancellation ? { signal: cancellation.signal } : {});
+      const work = await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal);
       cancellation?.throwIfCancelled();
       const plan = work.length === 1 ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
         : planTranslationImportBatch(inspected.inspection, report, config, work, selection);
-      const result = values.apply && !plan.report.blocked ? await applyTranslationImport(plan, { signal: cancellation!.signal }) : plan.report;
+      let result = plan.report;
+      if (values.apply && !result.blocked) {
+        try {
+          result = await applyTranslationImport(plan, { signal: cancellation!.signal,
+            ...(values['expect-plan'] === undefined ? {} : { expectPlan: values['expect-plan'], ...(selection ? { selection } : {}) }) });
+        } catch (error) {
+          if (!(error instanceof TranslationImportPlanChangedError)) throw error;
+          result = { ...result, blocked: true, diagnostics: [{ code: 'IMPORT_PLAN_CHANGED', message: error.message }] };
+        }
+      }
       cancellation?.throwIfCancelled(result.writtenFiles);
       const diff = values.diff ? createImportDiff(plan) : undefined;
-      if (json) console.log(JSON.stringify(values.diff ? { ...result, diff } : result));
+      if (json) console.log(JSON.stringify({ ...result, ...(values.diff ? { diff } : {}),
+        ...(values['plan-id'] ? { planId: translationImportPlanId(plan, selection) } : {}) }));
       else if (typeof diff === 'string') process.stdout.write(diff);
       else console.log(`${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:import] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'applied'}; ${result.changes.length} message(s); ${result.writtenFiles.length} file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;

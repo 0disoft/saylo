@@ -19,3 +19,13 @@ Approvals use `config.reviews`, or `.saylo-reviews.json` beside the locales dire
 Every mutation reloads catalogs and compares the source/translation/metadata/ledger revision with the screen's checkpoint. Changes from another editor or request return a conflict; refresh before retrying. Requests are serialized, bodies are limited to 256 KiB, and at most 32 requests may be admitted concurrently. Existing import and approval locks, contract validation and per-file atomic writes remain authoritative.
 
 The API uses a per-process token, exact host validation and same-origin checks. The page has a restrictive CSP and cannot be embedded. Catalog and metadata strings are rendered as text; screenshots are not fetched automatically. Do not proxy this tool publicly: it is intended for a trusted developer machine.
+
+## Review a batch of translation workfiles
+
+```sh
+saylo review --batch-file team-a.json --batch-file team-b.xlf --selection assigned.json
+```
+
+Pass the workfile paths when starting the server. **Preview batch** displays the combined diff or diagnostics identifying the conflicting workfiles. **Apply preview** uses the same guarded import as the CLI and checks both the reviewed plan ID and the editor's current revision. If the disk inputs changed, refresh catalogs and preview again. Apply writes across catalogs file by file and reports any completed writes if a later write fails.
+
+The optional selection applies to every workfile. Leave it out to review all edits in the batch. The batch controls share the existing local editor and keep an unsaved single-message draft until you save or discard it. Approval remains an explicit action. The existing `--file` and `--resolutions` options still handle one workfile's conflict queue.

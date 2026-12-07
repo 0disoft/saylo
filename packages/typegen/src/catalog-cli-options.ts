@@ -24,6 +24,8 @@ Options:
   --reviews <file.json>      Track explicit approvals per locale and message.
   --dry-run                 Preview sync, import, approval or init without writing files.
   --diff                    Show a unified file diff; only with import --dry-run (optional --json).
+  --plan-id                 Include a plan ID with import --dry-run --json.
+  --expect-plan <sha256>    Require the preview's plan ID with import --apply.
   --apply                   Apply init/import (atomic per file) or atomically update approval JSON.
   --file <workfile>          Translation workfile input; repeat with import to plan a batch.
   --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
@@ -61,6 +63,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'key-usage': { type: 'string' }, 'select-work': { type: 'boolean' }, selection: { type: 'string' },
     'require-approved': { type: 'boolean' },
+    'plan-id': { type: 'boolean' }, 'expect-plan': { type: 'string' },
   } });
   const { file: files = [], ...otherValues } = parsed;
   const values = { ...otherValues, file: files.at(-1) };
@@ -71,6 +74,11 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (command === 'sync' && !values['dry-run']) throw new CatalogUsageError('sync requires --dry-run; applying changes is not supported.');
   if (values.diff && (command !== 'import' || !values['dry-run'] || values.apply))
     throw new CatalogUsageError('--diff is only supported with import --dry-run.');
+  if (values['plan-id'] && (command !== 'import' || !values['dry-run'] || !values.json || values.apply))
+    throw new CatalogUsageError('--plan-id requires import --dry-run --json.');
+  if (values['expect-plan'] !== undefined && (command !== 'import' || !values.apply || values['dry-run'] ||
+      !/^[a-f0-9]{64}$/.test(values['expect-plan'])))
+    throw new CatalogUsageError('--expect-plan requires import --apply and a SHA-256 plan ID.');
   if (values['with-context'] && !['export', 'refresh'].includes(command))
     throw new CatalogUsageError('--with-context is only supported with export or refresh.');
   if (values['workfile-only'] && command !== 'refresh')

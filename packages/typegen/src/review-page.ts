@@ -4,6 +4,9 @@ export function reviewPage(token: string, nonce: string): string {
 body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#fafafa}button,input,textarea{font:inherit;padding:.55rem}button{cursor:pointer}button:disabled{cursor:default}header,nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}main{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:1.5rem;margin-top:1rem}#list{max-height:70vh;overflow:auto}#list button{display:block;width:100%;text-align:left;margin-bottom:.3rem}textarea{box-sizing:border-box;width:100%;min-height:8rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{white-space:pre-wrap}label{display:block;margin:.8rem 0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4464db}@media(max-width:650px){main{grid-template-columns:1fr}#list{max-height:30vh}}</style></head>
 <body><header><h1>Translation review</h1><button id="reload">Refresh catalogs</button></header>
 <p>Changes stay local. Saving a translation and approving it are separate actions.</p>
+<section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
+<nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
+<pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre></section>
 <header><label>Search <input id="search" type="search" placeholder="Key, source or translation"></label>
 <label><span id="queue-label">Queue</span> <select id="filter" aria-labelledby="queue-label"><option value="all">All messages</option><option value="changed">Source changes</option>
 <option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label></header>
@@ -25,10 +28,14 @@ body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#
 const token=${JSON.stringify(token)};
 const element=id=>document.getElementById(id);
 let state,selected,selectedRevision,activeRead,searchTimer,dirty=false,busy=false,editGeneration=0,page=1;
+let batchPreview;
 const identity=row=>JSON.stringify([row.locale,row.namespace,row.id]);
 async function request(path,body,signal,send=fetch){
  const response=await send('/api/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),...(signal?{signal}:{})});
- const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed');return result;
+ const result=await response.json();
+ if(!response.ok){const written=result.writtenFiles?.length?' Already written: '+result.writtenFiles.join(', ')+'.':'';
+ throw Error((result.error||'Request failed')+written);}
+ return result;
 }
 const editable=()=>!!selected&&selected.editable!==false;
 const importedDraft=()=>selected?.workDraft;
@@ -39,6 +46,9 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('save').textContent=selected?.conflict?'Save and resolve conflict':'Save translation';
  element('previous').disabled=busy||page<=1;element('next').disabled=busy||page>=(state?.pages??1);
  element('draft-status').textContent=dirty?'Unsaved draft':'';
+ element('batch').hidden=state?.batchAvailable!==true;
+ element('batch-preview').disabled=busy||state?.batchAvailable!==true;
+ element('batch-apply').disabled=busy||dirty||!batchPreview||batchPreview.revision!==state?.revision;
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
 function showSelection(){const row=selected,previous=row?.conflict?.previous;
@@ -67,7 +77,8 @@ async function load({preserveSelection=false,reuseSnapshot=false}={}){
  const query=new URLSearchParams();if(page!==1)query.set('page',page);const filter=element('filter').value;
  if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.revision);query.set('q',element('search').value);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
- state=result;page=result.page??1;if(!preserveSelection&&editAtRequest===editGeneration){selected=undefined;selectedRevision=undefined;dirty=false;showSelection();}element('list').replaceChildren();
+ state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
+ if(!preserveSelection&&editAtRequest===editGeneration){selected=undefined;selectedRevision=undefined;dirty=false;showSelection();}element('list').replaceChildren();
  element('page').textContent='Page '+page+' of '+(result.pages??1);
  element('status').textContent=result.total+' messages; showing '+result.rows.length+'. '+result.diagnostics.map(x=>x.code+': '+x.message).join('\\n');
  for(const row of result.rows){const button=document.createElement('button');button.dataset.identity=identity(row);button.textContent=row.locale+' '+row.namespace+':'+row.id+' — '+row.status;button.onclick=()=>select(row);element('list').append(button);}controls();
@@ -91,6 +102,26 @@ async function action(kind,choice){if(!selected||busy)return;busy=true;clearTime
 element('validate').onclick=()=>void action('preview');
 element('save').onclick=()=>selected?.conflict?void action('resolve','save'):void action('save');
 element('approve').onclick=()=>void action('approve');
+function clearBatch(message){
+ batchPreview=undefined;element('batch-status').textContent=message;element('batch-diff').textContent='';element('batch-diff').hidden=true;
+}
+async function batchAction(apply){
+ if(busy||!state?.batchAvailable||apply&&(dirty||!batchPreview||batchPreview.revision!==state.revision))return;
+ const revision=state.revision,planId=batchPreview?.planId;
+ busy=true;clearTimeout(searchTimer);cancelRead();clearBatch(apply?'Applying batch…':'Preparing preview…');controls();
+ try{
+ const result=await request(apply?'batch-apply':'batch-preview',{revision,...(apply?{planId}:{})});
+ if(apply){clearBatch('Applied '+result.changes.length+' translation(s) to '+result.writtenFiles.length+' file(s).');await load();return;}
+ if(state.revision!==result.revision){clearBatch('Catalogs or workfiles changed. Preview again.');return;}
+ if(result.blocked){clearBatch(result.diagnostics.map(issue=>issue.code+': '+issue.message).join('\\n'));return;}
+ if(result.planId&&result.changes.length)batchPreview={revision:result.revision,planId:result.planId};
+ element('batch-status').textContent=result.changes.length+' translation change(s).';
+ element('batch-diff').textContent=result.diff??'';element('batch-diff').hidden=!result.diff;
+ }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
+ finally{busy=false;controls();}
+}
+element('batch-preview').onclick=()=>void batchAction(false);
+element('batch-apply').onclick=()=>void batchAction(true);
 addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
 void load();
 </script></body></html>`;

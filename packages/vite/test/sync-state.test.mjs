@@ -161,17 +161,19 @@ test('lazy stopped observers can reconnect after final release and one-shot cata
   });
 });
 
-test('eager timeouts expose attempts and final failure, then reconnect recovers without stale state events', { timeout: 2000 }, async t => {
+test('eager timeouts expose attempts and final failure, then reconnect recovers without stale state events', t => {
   const { hot, store, requests, reply } = fixture(t);
   const states = [];
   const diagnostics = [];
-  let failed;
-  const done = new Promise(resolve => { failed = resolve; });
+  const clock = scheduler();
   const stop = connectDev(store, { hot, requestTimeoutMs: 10,
+    runtime: { schedule: clock.schedule, now: clock.now },
     onDiagnostic: value => diagnostics.push(value),
-    onSyncState: state => { states.push(state); if (state.status === 'failed') failed(); }
+    onSyncState: state => states.push(state)
   });
-  await done;
+  clock.tick(9);
+  assert.deepEqual(view(states), [['connecting', 1]]);
+  clock.tick(21);
   assert.deepEqual(view(states), [['connecting', 1], ['retrying', 2], ['retrying', 3], ['failed', 3]]);
   assert.equal(requests.length, 3);
   assert.equal(store.t('demo:hello'), 'last good');
@@ -189,6 +191,7 @@ test('eager timeouts expose attempts and final failure, then reconnect recovers 
   const late = hot.listeners(SNAPSHOT_EVENT)[0];
   const count = states.length;
   stop();
+  assert.equal(clock.size, 0);
   late(reply(requests[0], 'old reply'));
   assert.equal(states.length, count, 'No observer callbacks after releasing the bridge');
   assert.equal(store.t('demo:hello'), 'recovered');

@@ -5,10 +5,15 @@ import path from 'node:path';
 import { replaceGenerated } from './replace.js';
 import { assertSafePath, assertCurrent } from './catalog-io.js';
 import type { TranslationImportPlan, TranslationImportReport } from './catalog-import.js';
+import { translationImportPlanId } from './catalog-import.js';
 
 /** Atomic per file, not a multi-file transaction. Always report commits made before an I/O failure. */
 export class TranslationApplyError extends Error {
   constructor(message: string, readonly writtenFiles: readonly string[], cause: unknown) { super(message, { cause }); }
+}
+
+export class TranslationImportPlanChangedError extends Error {
+  constructor() { super('Translation import plan changed. Generate a new preview before applying.'); }
 }
 
 export interface TranslationApplyOptions {
@@ -16,8 +21,11 @@ export interface TranslationApplyOptions {
   readonly replace?: typeof replaceGenerated;
 }
 
-export async function applyTranslationImport(plan: TranslationImportPlan, options: TranslationApplyOptions = {}): Promise<TranslationImportReport> {
+export async function applyTranslationImport(plan: TranslationImportPlan,
+  options: TranslationApplyOptions & { readonly expectPlan?: string; readonly selection?: ReadonlySet<string> } = {}): Promise<TranslationImportReport> {
   if (plan.report.blocked) throw new Error('Cannot apply a blocked translation import.');
+  if (options.expectPlan !== undefined && options.expectPlan !== translationImportPlanId(plan, options.selection))
+    throw new TranslationImportPlanChangedError();
   const writtenFiles = await writeCatalogEdits(plan, options);
   return { ...plan.report, dryRun: false, writtenFiles };
 }

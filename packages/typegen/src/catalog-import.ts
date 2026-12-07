@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { CatalogError, createBaseSchema, parseCatalog, validateTranslation } from '@0disoft/saylo-core';
 import type { ParsedMessage } from '@0disoft/saylo-core';
 import { reviewSourceHash } from './catalog-review.js';
@@ -6,8 +7,9 @@ import { editCatalogJson } from './catalog-json-edit.js';
 import type { CatalogFile, CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import type { SayloProjectConfig } from './config.js';
-import type { TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
+import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
 import { workIdentity } from './catalog-work-selection.js';
+import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 
 export interface ImportGuard { readonly file: string; readonly source: string | null }
 export interface ImportFile extends ImportGuard { readonly nextSource: string; readonly sourceName: string; readonly baseFile: string }
@@ -39,11 +41,6 @@ interface ImportPatch {
   readonly base: CatalogFile;
   readonly current: CatalogFile | undefined;
   readonly values: Record<string, string>;
-}
-
-interface NamedWorkfile {
-  readonly file: string;
-  readonly work: TranslationWorkfile;
 }
 
 interface BatchEntry {
@@ -114,7 +111,7 @@ export function planTranslationImport(input: CatalogInspection, checked: Catalog
 
 /** Merge proposals by work identity and validate them against one catalog inspection. */
 export function planTranslationImportBatch(input: CatalogInspection, checked: CatalogCheckReport,
-  config: SayloProjectConfig, workfiles: readonly NamedWorkfile[], selection?: ReadonlySet<string>): TranslationImportPlan {
+  config: SayloProjectConfig, workfiles: readonly NamedTranslationWorkfile[], selection?: ReadonlySet<string>): TranslationImportPlan {
   const groups = new Map<string, BatchEntry>();
   for (const { file, work } of workfiles) for (const entry of work.entries) {
     const identity = workIdentity(entry);
@@ -149,11 +146,12 @@ export function planTranslationImportBatch(input: CatalogInspection, checked: Ca
     conflicts.push({ code: checkpointConflict ? 'BATCH_CHECKPOINT_CONFLICT' : 'BATCH_TRANSLATION_CONFLICT', id, files,
       message: `${locale} ${id}: Workfiles have ${reason}: ${files.map(file => JSON.stringify(file)).join(', ')}.` });
   }
-  return planImportEntries(input, checked, config, entries, selection, conflicts);
+  return planImportEntries(input, checked, config, entries, selection, conflicts, groups);
 }
 
 function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport, config: SayloProjectConfig,
-  entries: readonly TranslationWorkEntry[], selection?: ReadonlySet<string>, conflicts: readonly ImportDiagnostic[] = []): TranslationImportPlan {
+  entries: readonly TranslationWorkEntry[], selection?: ReadonlySet<string>, conflicts: readonly ImportDiagnostic[] = [],
+  groups?: ReadonlyMap<string, BatchEntry>): TranslationImportPlan {
   const diagnostics: ImportDiagnostic[] = checked.diagnostics
     .filter(issue => issue.severity === 'error' && !IMPORT_REPAIRABLE_ISSUES.has(issue.code))
     .map(issue => ({ code: issue.code, message: `${issue.sourceName}: ${issue.message}` }));
@@ -171,15 +169,21 @@ function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport
     hashes.set(message, hash);
     return hash;
   };
+  function addDiagnostic(issue: ImportDiagnostic, entry: TranslationWorkIdentity) {
+    const group = groups?.get(workIdentity(entry));
+    if (!group) { diagnostics.push(issue); return; }
+    const files = [...group.files];
+    diagnostics.push({ ...issue, files, message: `${issue.message} Workfiles: ${files.map(file => JSON.stringify(file)).join(', ')}.` });
+  }
   for (const entry of entries) {
     if (selection !== undefined && !selection.has(workIdentity(entry))) {
       const id = `${entry.namespace}:${entry.id}`;
-      diagnostics.push({ code: 'OUTSIDE_SELECTION', id, message: `${entry.locale} ${id}: Work entry is outside the translation selection.` });
+      addDiagnostic({ code: 'OUTSIDE_SELECTION', id, message: `${entry.locale} ${id}: Work entry is outside the translation selection.` }, entry);
       continue;
     }
     const selected = selectImportChange(entry, targets, bases, pairs, sourceHash);
     if (!selected) continue;
-    if ('error' in selected) { diagnostics.push(selected.error); continue; }
+    if ('error' in selected) { addDiagnostic(selected.error, entry); continue; }
     const { base, current, identity, change } = selected;
     let patch = patches.get(identity);
     if (!patch) {
@@ -192,10 +196,24 @@ function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport
   }
   for (const patch of patches.values()) {
     const { file, diagnostics: issues } = planImportFile(input, config, patch);
-    diagnostics.push(...issues);
+    for (const issue of issues) {
+      if (issue.id !== undefined) addDiagnostic(issue, { locale: patch.locale, namespace: patch.namespace, id: issue.id });
+      else diagnostics.push(issue);
+    }
     guards.set(file.file, { file: file.file, source: file.source });
     files.push(file);
   }
   return { root: input.root, files, guards: [...guards.values()], report: { format: 'saylo-translation-import/v1', dryRun: true,
     changes, diagnostics, writtenFiles: [], blocked: diagnostics.length > 0 } };
+}
+
+/** Bind the preview to its workspace, selected identities, exact edits and guarded source bytes. */
+export function translationImportPlanId(plan: TranslationImportPlan, selection?: ReadonlySet<string>): string | null {
+  if (plan.report.blocked) return null;
+  const hash = createHash('sha256');
+  const add = (value: unknown) => { hash.update(JSON.stringify(value)).update('\n'); };
+  add(['saylo-translation-import-plan/v1', plan.root, selection === undefined ? null : [...selection].sort()]);
+  for (const guard of plan.guards) add(['before', guard.file, guard.source]);
+  for (const file of plan.files) add(['after', file.file, file.baseFile, file.nextSource]);
+  return hash.digest('hex');
 }

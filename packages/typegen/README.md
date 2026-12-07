@@ -191,6 +191,8 @@ npx --no-install saylo export --with-context --config saylo.config.json > transl
 
 Repeat `--file` to plan work from several teams together. The same catalog snapshot and optional `--selection` apply to the entire batch. Conflicting edits or checkpoints block the batch and identify the workfiles in the diagnostics. [Batch import and CI review](../../docs/translation-review-report.md#merge-work-from-multiple-teams)
 
+Add `--plan-id` to `import --dry-run --json` to capture the reviewed plan. Pass that ID with `import --apply --expect-plan <id>` to refuse changed plans. [Guarded apply](../../docs/translation-review-report.md#apply-a-reviewed-plan)
+
 ```sh
 npx --no-install saylo import --file translation-work.json --dry-run --json
 npx --no-install saylo import --file translation-work.json --apply --json

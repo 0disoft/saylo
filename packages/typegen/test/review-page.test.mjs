@@ -43,6 +43,48 @@ function mount(t, html, fetch, clock) {
   return { window, element, input, protectedDraft };
 }
 
+test('the batch panel renders a text diff and applies only that preview without discarding a draft', async t => {
+  const calls = [];
+  let revision = 'before', blocked = true;
+  const diff = '+++ b/ko/demo.json\n+<em>Sample text</em>';
+  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+    if (options.method === 'GET') return response({ ...state(revision), batchAvailable: true });
+    calls.push({ url, body: JSON.parse(options.body) });
+    if (url === '/api/batch-preview') return response(blocked
+      ? { revision, blocked: true, diagnostics: [{ code: 'BATCH_TRANSLATION_CONFLICT', message: 'first.json and second.po' }] }
+      : { revision, blocked: false, planId: 'preview-hash', diff, changes: [{}] });
+    revision = 'after';
+    return response({ writtenFiles: ['ko/demo.json'], changes: [{}] });
+  });
+  await wait(() => !f.element('batch-preview').disabled);
+  assert.equal(f.element('batch').hidden, false);
+  assert.equal(f.element('batch-apply').disabled, true);
+  f.element('batch-preview').click();
+  await wait(() => f.element('batch-status').textContent.includes('first.json and second.po'));
+  assert.equal(f.element('batch-apply').disabled, true);
+  assert.equal(f.element('batch-diff').hidden, true);
+  blocked = false;
+  f.element('batch-preview').click();
+  await wait(() => !f.element('batch-apply').disabled);
+  assert.equal(f.element('batch-diff').textContent, diff);
+  assert.equal(f.element('batch-diff').querySelector('em'), null);
+  f.element('list').firstChild.click();
+  f.input('draft', 'Local edit');
+  assert.equal(f.element('batch-apply').disabled, true);
+  assert.equal(f.protectedDraft(), true);
+  f.element('batch-apply').click();
+  assert.equal(calls.length, 2);
+
+  f.window.confirm = () => true;
+  f.element('reload').click();
+  await wait(() => !f.element('batch-apply').disabled);
+  f.element('batch-apply').click();
+  await wait(() => f.element('batch-status').textContent === 'Applied 1 translation(s) to 1 file(s).');
+  assert.deepEqual(calls[2], { url: '/api/batch-apply', body: { revision: 'before', planId: 'preview-hash' } });
+  assert.equal(f.element('batch-apply').disabled, true);
+  assert.equal(f.element('batch-diff').hidden, true);
+});
+
 test('review page pages the queue, displays checkpoints, and submits an explicit resolution', async t => {
   const requests = [], mutations = [];
   const imported = { ...row(), workDraft: 'Work-file draft', source: 'Current source', originalTranslation: 'Current translation',
