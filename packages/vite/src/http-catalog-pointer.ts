@@ -1,7 +1,9 @@
 import { CatalogLoadError } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogDeployment } from './http-catalog-source.js';
-import type { CatalogReleaseContract, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
+import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
 import { timeoutDuration } from './scheduling.js';
+
+export type { HttpCatalogActivationMetrics } from './http-catalog-source.js';
 
 export interface HttpCatalogPointerRefreshEvent {
   readonly outcome: 'unchanged' | 'activated' | 'retained' | 'unavailable';
@@ -9,13 +11,15 @@ export interface HttpCatalogPointerRefreshEvent {
   readonly pointerMs: number;
   /** Elapsed time in deployment activation, when the pointer check reached it. */
   readonly activationMs?: number;
+  /** Opt-in aggregate work for an activation that read release artifacts. */
+  readonly activationMetrics?: HttpCatalogActivationMetrics;
   /** Elapsed time for the complete check, before observers run. */
   readonly durationMs: number;
   /** Code from a Saylo catalog error, when available. */
   readonly errorCode?: string;
 }
 
-export interface HttpCatalogPointerOptions extends HttpCatalogDeploymentOptions {
+export interface HttpCatalogPointerOptions extends Omit<HttpCatalogDeploymentOptions, 'onActivationMetrics'> {
   /** Deadline for reading the pointer, including its body. Defaults to 5000 ms. */
   readonly pointerTimeoutMs?: number;
   /** Reuse the last selection until this interval has elapsed. Defaults to 0 (check on every selection). */
@@ -26,6 +30,8 @@ export interface HttpCatalogPointerOptions extends HttpCatalogDeploymentOptions 
   readonly onError?: (error: unknown) => void;
   /** Observe each completed check once. The manager does not await the observer. */
   readonly onRefresh?: (event: HttpCatalogPointerRefreshEvent) => void | Promise<void>;
+  /** Include artifact work in onRefresh events when a release was verified or attempted. */
+  readonly activationMetrics?: boolean;
 }
 
 export interface HttpCatalogSelectionOptions {
@@ -40,12 +46,16 @@ const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/;
 /** Manage one trusted deployment pointer. Create one instance per pointer URL and app contract. */
 export function createHttpCatalogPointer(contract: CatalogReleaseContract, pointerUrl: string | URL,
   options: HttpCatalogPointerOptions = {}) {
-  const { pointerTimeoutMs, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh, ...releaseOptions } = options;
+  const { pointerTimeoutMs, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh,
+    activationMetrics = false, ...releaseOptions } = options;
   const timeout = pointerTimeoutMs === undefined ? 5000 : timeoutDuration(pointerTimeoutMs);
   const interval = refreshIntervalMs === 0 ? 0 : timeoutDuration(refreshIntervalMs);
   const address = String(pointerUrl);
   const request = releaseOptions.fetch ?? globalThis.fetch.bind(globalThis);
-  const deployment = createHttpCatalogDeployment(contract, releaseOptions);
+  let measured: HttpCatalogActivationMetrics | undefined;
+  const deployment = createHttpCatalogDeployment(contract, { ...releaseOptions,
+    // A pointer owns only one activation. Its measurement is published before activate settles.
+    ...(activationMetrics && onRefresh ? { onActivationMetrics: metrics => { measured = metrics; } } : {}) });
   let checking: Promise<HttpCatalogRelease | undefined> | undefined;
   let checkedAt = -Infinity;
   let verifiedEtag: string | undefined;
@@ -60,6 +70,7 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
     const event: HttpCatalogPointerRefreshEvent = Object.freeze({
       outcome, durationMs: finishedAt - startedAt, pointerMs: (activationAt ?? finishedAt) - startedAt,
       ...(activationAt === undefined ? {} : { activationMs: finishedAt - activationAt }),
+      ...(measured === undefined ? {} : { activationMetrics: measured }),
       ...(error instanceof CatalogLoadError ? { errorCode: error.code } : {}),
     });
     // Publish after the in-flight promise has been assigned, even for synchronous failures.
@@ -70,6 +81,7 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
   }
 
   async function check() {
+    measured = undefined;
     const startedAt = performance.now();
     let activationAt: number | undefined;
     try {

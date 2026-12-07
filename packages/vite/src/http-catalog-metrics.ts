@@ -1,0 +1,26 @@
+/** Aggregate work for a single activation. Stage times are cumulative across requests. */
+export interface HttpCatalogActivationMetrics {
+  readonly requests: number;
+  readonly receivedBytes: number;
+  readonly decodedCatalogs: number;
+  readonly reusedCatalogs: number;
+  readonly downloadMs: number;
+  readonly integrityMs: number;
+  readonly decodeMs: number;
+  readonly validationMs: number;
+}
+
+export type ActivationMeasurement = { -readonly [Key in keyof HttpCatalogActivationMetrics]: number };
+
+export function createActivationMeasurement(): ActivationMeasurement {
+  return { requests: 0, receivedBytes: 0, decodedCatalogs: 0, reusedCatalogs: 0,
+    downloadMs: 0, integrityMs: 0, decodeMs: 0, validationMs: 0 };
+}
+
+export function measureCatalogStage<T>(metrics: ActivationMeasurement | undefined,
+  stage: 'decodeMs' | 'validationMs', work: () => T): T {
+  if (!metrics) return work();
+  const started = performance.now();
+  try { return work(); }
+  finally { metrics[stage] += performance.now() - started; }
+}

@@ -1,12 +1,32 @@
 import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
 import { connectDev, createStaticCatalogSource, createSupportReport, createSupportRecorder } from '@0disoft/saylo-vite/client';
 import type { DevSyncState } from '@0disoft/saylo-vite/client';
+import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
+import type { CatalogReleaseContract } from '@0disoft/saylo-vite/http';
+import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
+import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
 import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:saylo';
 
 saylo({ localesDir: './locales', baseLocale: 'ko', astRuntime: true, requireCompleteTranslations: true, typegen: { outFile: 'generated.d.ts' } });
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: 32 });
+declare const contract: CatalogReleaseContract;
+createHttpCatalogDeployment(contract, { verificationConcurrency: 4, onActivationMetrics: metrics => {
+  console.log(metrics.decodedCatalogs);
+} });
+createHttpCatalogPointer(contract, 'https://catalog.example/current.json', {
+  activationMetrics: true, verificationConcurrency: 4, onRefresh(event) {
+    const metrics: HttpCatalogActivationMetrics | undefined = event.activationMetrics;
+    if (metrics) {
+      console.log(metrics.receivedBytes);
+      // @ts-expect-error activation measurements are immutable observations
+      metrics.requests++;
+    }
+  },
+});
+// @ts-expect-error the concurrency limit is a number
+createHttpCatalogDeployment(contract, { verificationConcurrency: '4' });
 // @ts-expect-error cache budgets are numbers
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: '32' });
 saylo({ localesDir: './locales', baseLocale: 'ko', includeKeys: ['demo:hello'] as const });

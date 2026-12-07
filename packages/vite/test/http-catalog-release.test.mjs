@@ -270,8 +270,22 @@ test('v2 activation reuses decoded blobs only after the new fetch verifies their
     return hits;
   };
 
-  const deployment = createHttpCatalogDeployment(f.contract, { fetch, verificationOrder: 'namespace' });
+  const measurements = [];
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch, verificationOrder: 'namespace',
+    onActivationMetrics(sample) {
+      measurements.push(sample);
+      if (measurements.length === 1) throw new Error('A metrics observer cannot block the first activation');
+      if (measurements.length === 2) return Promise.reject(new Error('A metrics observer cannot change activation failure'));
+    },
+  });
   const previous = await deployment.activate(urlFor(a));
+  assert.equal(await deployment.activate(urlFor(a)), previous);
+  const [cold] = measurements;
+  assert.equal(measurements.length, 1, 'An active manifest does not start a new measurement');
+  assert.equal(Object.isFrozen(cold), true);
+  assert.equal(cold.requests, 5);
+  assert.equal(cold.decodedCatalogs, 4);
+  assert.equal(cold.reusedCatalogs, 0);
   const shared = blob(unchanged[0]);
   unavailable = shared;
   await assert.rejects(deployment.activate(urlFor(b)), { code: 'CATALOG_HTTP_STATUS' });
@@ -283,6 +297,17 @@ test('v2 activation reuses decoded blobs only after the new fetch verifies their
   corrupt = undefined;
   reads.length = 0;
   const current = await deployment.activate(urlFor(b));
+  const changedSample = measurements.at(-1);
+  assert.equal(measurements.length, 4);
+  assert.equal(changedSample.requests, 5);
+  const expectedBytes = await Promise.all([b.manifestPath, ...second.assets.map(blob)]
+    .map(file => readFile(path.join(storage, file))));
+  assert.equal(changedSample.receivedBytes, expectedBytes.reduce((total, body) => total + body.byteLength, 0));
+  assert.equal(changedSample.decodedCatalogs, 1);
+  assert.equal(changedSample.reusedCatalogs, 3);
+  for (const phase of ['downloadMs', 'integrityMs', 'decodeMs', 'validationMs']) {
+    assert.ok(Number.isFinite(changedSample[phase]) && changedSample[phase] >= 0);
+  }
   assert.deepEqual(reads.sort(), [urlFor(b).href, ...second.assets.map(asset => new URL('tenant/' + blob(asset), origin).href)].sort());
   assert.deepEqual(await reused(previous, current), unchanged);
   const changed = second.assets.find(asset => !unchanged.includes(asset));
@@ -292,6 +317,7 @@ test('v2 activation reuses decoded blobs only after the new fetch verifies their
   assert.equal(newCopy.catalog.messages.headline.source, 'B English {name}');
 
   const restored = await deployment.activate(urlFor(a));
+  assert.equal(measurements.at(-1).reusedCatalogs, 3);
   assert.deepEqual(await reused(current, restored), unchanged);
   const differentPrefix = await deployment.activate(urlFor(b, 'other-tenant'));
   assert.deepEqual(await reused(restored, differentPrefix), []);
@@ -386,11 +412,13 @@ test('catalog release CLI plans and restores a manually configured pointer', asy
   const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
   const run = async (command, ...args) => (await promisify(execFile)(process.execPath,
     [cli, command, '--store', root, '--contract', contract, ...args])).stdout;
-  await writeFile(planFile, await run('plan', '--manifest', b.manifestPath));
+  for (const invalid of ['0', '33', '1.5', '1e1']) await assert.rejects(
+    run('plan', '--manifest', b.manifestPath, '--verification-concurrency', invalid), { stderr: /integer between 1 and 32/ });
+  await writeFile(planFile, await run('plan', '--manifest', b.manifestPath, '--verification-concurrency', '1'));
   assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, a.manifestPath);
-  await writeFile(receiptFile, await run('apply', '--plan', planFile));
+  await writeFile(receiptFile, await run('apply', '--plan', planFile, '--verification-concurrency', '2'));
   assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, b.manifestPath);
-  await writeFile(planFile, await run('rollback', '--receipt', receiptFile));
+  await writeFile(planFile, await run('rollback', '--receipt', receiptFile, '--verification-concurrency', '32'));
   assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, b.manifestPath);
   await run('apply', '--plan', planFile);
   assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, a.manifestPath);
@@ -525,12 +553,13 @@ test('namespace verification starts uncoupled translations while a base is held 
       return { status: 'present', catalog: parseCatalog('{"label":"Value {name}"}', { locale, namespace }) };
     },
   };
-  const pending = verifyCatalogPairs(source, undefined, (catalog, index) => accepted.set(index, catalog), 'namespace');
+  const pending = verifyCatalogPairs(source, undefined, (catalog, index) => accepted.set(index, catalog),
+    { order: 'namespace', concurrency: 3 });
   try {
     await Promise.race([independent.promise, pending.then(() => assert.fail('verification completed with its base held'))]);
     assert.equal(bases.has('slow'), false);
     assert.equal(started.has('en/slow'), false);
-    assert.equal(peak, 8);
+    assert.equal(peak, 3);
   } finally { slow.resolve(); }
   await pending;
   assert.equal(active, 0);
@@ -552,7 +581,7 @@ test('namespace activation still checks every pair and aborts outstanding reads 
   const started = Promise.withResolvers(), fail = Promise.withResolvers(), aborted = Promise.withResolvers();
   const seen = new Set();
   let hold = true;
-  const deployment = createHttpCatalogDeployment(f.contract, { verificationOrder: 'namespace', async fetch(url, { signal }) {
+  const deployment = createHttpCatalogDeployment(f.contract, { verificationOrder: 'namespace', verificationConcurrency: 2, async fetch(url, { signal }) {
     seen.add(url.href);
     if (hold && url.href === slowBase) await new Promise((_, reject) => {
       signal.addEventListener('abort', () => { aborted.resolve(); reject(signal.reason); }, { once: true });
@@ -611,17 +640,23 @@ test('promotion applies completeness to the same parsed pair reads in each plan 
   const release = await f.publish({ contract });
   const local = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
   const reads = new Map();
-  const store = { ...local, readArtifact(file, signal) {
+  let active = 0, peak = 0;
+  const store = { ...local, async readArtifact(file, signal) {
     reads.set(file, (reads.get(file) ?? 0) + 1);
-    return local.readArtifact(file, signal);
+    peak = Math.max(peak, ++active);
+    try { return await local.readArtifact(file, signal); }
+    finally { active--; }
   } };
-  const options = { store, contract };
+  const options = { store, contract, verificationConcurrency: 1 };
+  await assert.rejects(planCatalogPromotion({ ...options, verificationConcurrency: -1 }, release.manifestPath), RangeError);
+  assert.equal(reads.size, 0);
   const plan = await planCatalogPromotion(options, release.manifestPath);
   assert.equal(reads.size, 5);
   assert.ok([...reads.values()].every(value => value === 1));
   await applyCatalogPromotion(options, plan);
   assert.equal(reads.size, 5);
   assert.ok([...reads.values()].every(value => value === 2));
+  assert.equal(peak, 1);
 });
 
 test('server pointer coalesces checks, reuses verified ETags and pins last-good state across failures and rollback', async t => {
@@ -650,8 +685,11 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   };
   const manager = createHttpCatalogPointer(f.contract, pointer, {
     fetch, refreshIntervalMs: 60_000, conditionalRequests: true, onError: error => errors.push(error.code),
-    onRefresh: event => { events.push(event); },
+    activationMetrics: true, onRefresh: event => { events.push(event); },
   });
+  for (const invalid of [0, 1.5, 33, NaN, Infinity, '8']) {
+    assert.throws(() => createHttpCatalogPointer(f.contract, pointer, { verificationConcurrency: invalid }), RangeError);
+  }
   const start = manager.select();
   assert.equal(manager.select(), start, 'simultaneous selections share one check');
   const a = await start;
@@ -693,6 +731,16 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   assert.deepEqual(events.map(event => event.errorCode),
     [undefined, undefined, 'CATALOG_HTTP_STATUS', undefined, undefined, 'CATALOG_POINTER_ORIGIN', undefined, undefined]);
   assert.deepEqual(events.map(event => Object.hasOwn(event, 'activationMs')), [true, false, true, true, false, false, true, true]);
+  assert.deepEqual(events.map(event => Object.hasOwn(event, 'activationMetrics')), [true, false, true, true, false, false, true, false]);
+  const initialDocument = JSON.parse(f.blobs.get(f.a));
+  const initialSample = events[0].activationMetrics;
+  assert.equal(initialSample.requests, initialDocument.assets.length + 1);
+  assert.equal(initialSample.decodedCatalogs, initialDocument.assets.length);
+  assert.equal(initialSample.reusedCatalogs, 0);
+  const initialFiles = [f.a, ...initialDocument.assets.map(asset => new URL(asset.sha256 + '.json', f.a).href)];
+  assert.equal(initialSample.receivedBytes, initialFiles.reduce((total, file) => total + Buffer.byteLength(f.blobs.get(file)), 0));
+  assert.equal(events[2].activationMetrics.receivedBytes, Buffer.byteLength(f.blobs.get(b)));
+  assert.equal(events[2].activationMetrics.decodedCatalogs, 0);
   for (const { pointerMs, durationMs, activationMs } of events) {
     assert.ok(pointerMs >= 0 && durationMs >= pointerMs);
     if (activationMs !== undefined) assert.ok(activationMs >= 0 && durationMs >= activationMs);

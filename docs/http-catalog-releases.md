@@ -101,7 +101,9 @@ The first write uses `If-None-Match: *`. Replacements use `If-Match` with the ex
 
 The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.
 
-Pass `verificationOrder: 'namespace'` to the deployment or pointer manager to make a namespace's translations eligible for verification as soon as its base catalog passes. Independent translations can use a free slot while an unrelated base is still loading. Both activation orders use one limit of eight reads and require every present pair before switching releases. Promotion continues to verify all base catalogs before translations in both plan and apply.
+Pass `verificationOrder: 'namespace'` to the deployment or pointer manager to make a namespace's translations eligible for verification as soon as its base catalog passes. Independent translations can use a free slot while an unrelated base is still loading. Both orders use a single activation budget and require every present pair before switching releases.
+
+Set `verificationConcurrency` to an integer from 1 through 32 on a deployment, pointer manager or promotion. It defaults to 8 concurrent pair loads. The manifest is fetched first with its own request deadline. For the local promotion CLI, use `--verification-concurrency 4` with `plan`, `apply` or `rollback`. This setting controls verification work outside the saved plan and receipt, so the apply job can choose its own limit. Promotion checks all bases before translations. Timeouts, aborts, integrity checks and compare-and-swap rules apply at every limit.
 
 For v2 activation, the deployment can reuse immutable decoded catalogs from the last verified release when the full blob URL matches. Every candidate blob still goes through fetch and SHA-256 verification, and the candidate's catalog pairs and schema contracts are checked before the switch. An absent or corrupted shared blob still blocks activation.
 
@@ -132,6 +134,41 @@ export async function requestI18n(locale: string, signal: AbortSignal) {
 Serve a `manifest` URL relative to the pointer or on the same origin. `select()` shares concurrent checks and uses the last verified release on failure. By default it checks on each selection. With conditional requests enabled, a successful `304` reuses the verified release without reloading it. The manager remembers an ETag after the candidate activates successfully. `refresh()` forces a check even during the configured interval. When no HTTP release is available, serve the bundled catalogs.
 
 `onRefresh` receives one event per completed check, shared across coalesced selections. The outcome is `unchanged` for an unchanged pointer, `activated` for a newly verified release or rollback, `retained` after a failure with a last verified release, or `unavailable` after a failure without one. Times are reported in milliseconds as `pointerMs`, `durationMs`, and `activationMs` when the check reached activation. A Saylo error can also supply `errorCode`. Use `onError` for the original exception. The manager does not await `onRefresh`.
+
+Set `activationMetrics: true` with `onRefresh` to receive an immutable `event.activationMetrics` for each activation attempt. Direct deployments can supply `onActivationMetrics` to receive the same measurements. Observer return values and failures do not affect verification. An unchanged ETag or the same active manifest URL has no activation work to report.
+
+| Field | What it measures |
+| --- | --- |
+| `requests` | Manifest and catalog requests started during the activation. |
+| `receivedBytes` | Successful HTTP bodies fully read before settlement, including bodies rejected by the integrity check. This counts bytes exposed by Fetch after any HTTP decoding. |
+| `decodedCatalogs`, `reusedCatalogs` | Successful catalog decodes and decoded v2 cache hits after SHA-256 verification. |
+| `downloadMs`, `integrityMs` | Accumulated Fetch and body-read time and SHA-256 verification time. |
+| `decodeMs`, `validationMs` | Accumulated text, JSON and catalog decoding time, and manifest, pair and schema checks. |
+
+Stage times can overlap. Use `activationMs` for elapsed time. A failed activation reports work recorded by the time it settles, and a pending abort can leave an incomplete stage. The counters exclude the pointer fetch and later lazy reads from already selected releases.
+
+### Compare verification concurrency locally
+
+Build the workspace, then run the same fixture with a fresh Node process for each setting.
+
+```sh
+npm run build
+node benchmarks/http-catalog-activation.mjs --format v2 --concurrency 2 --samples 20 --delay-ms 8
+node benchmarks/http-catalog-activation.mjs --format v2 --concurrency 8 --samples 20 --delay-ms 8
+node benchmarks/http-catalog-activation.mjs --format v2 --concurrency 16 --samples 20 --delay-ms 8
+```
+
+The fixture exercises 64 catalog pairs and one changed pair. It reports p50 and p95 for cold activation, 304, an update, a rejected candidate and rollback, along with peak concurrent requests, buffered fixture bytes and process peak RSS. The mock Fetch adds a fixed delay per artifact. Its measurements describe this local fixture and depend on the host, workload and garbage collection.
+
+One Windows run on Node 24.23.0 used the commands above with 20 measured samples per setting.
+
+| v2 concurrency | Cold p95 | Update p95 | Peak buffered fixture bytes during update | Process peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 625 ms | 611 ms | 21,570 | 198,056 KiB |
+| 8 | 274 ms | 211 ms | 39,346 | 220,860 KiB |
+| 16 | 289 ms | 190 ms | 78,290 | 219,664 KiB |
+
+Each v2 update made 65 artifact requests, decoded one catalog and reused 63. In this run, raising concurrency from 8 to 16 used about twice the buffered fixture bytes for a smaller update p95 and a higher cold p95. Process peak RSS includes fixture preparation, allocation and garbage collection. Use the measured peak buffered bytes to isolate the mock transfer's contribution.
 
 Use `select({ background: true })` on a long-lived Node server to return the current release immediately when a check is due or already in flight. The first selection still waits for verification and keeps the bundled fallback on failure. Background selections share the same check and honor `refreshIntervalMs`. On a request-scoped host, pass `waitUntil: task => context.waitUntil(task)` with `background: true` to register each newly started check with the host. If the host callback throws, that selection waits for the check. Apps that already schedule their own refresh can continue to call `refresh()` and use `readActive()`.
 

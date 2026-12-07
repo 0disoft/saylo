@@ -1,9 +1,24 @@
 import { CatalogLoadError, createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
 import type { CatalogKey, CatalogSchema, CatalogSource, ParsedCatalog } from '@0disoft/saylo-core/runtime';
+import { measureCatalogStage } from './http-catalog-metrics.js';
+import type { ActivationMeasurement } from './http-catalog-metrics.js';
 
-const PREFLIGHT_CONCURRENCY = 8;
+const DEFAULT_CONCURRENCY = 8;
+const MAX_CONCURRENCY = 32;
 
 export type CatalogVerificationOrder = 'base-first' | 'namespace';
+
+interface CatalogPairVerificationOptions {
+  readonly order?: CatalogVerificationOrder;
+  readonly concurrency?: number;
+  readonly metrics?: ActivationMeasurement;
+}
+
+export function readCatalogVerificationConcurrency(value = DEFAULT_CONCURRENCY): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CONCURRENCY)
+    throw new RangeError(`verificationConcurrency must be an integer between 1 and ${MAX_CONCURRENCY}.`);
+  return value;
+}
 
 interface Pair {
   readonly key: CatalogKey;
@@ -13,7 +28,9 @@ interface Pair {
 
 /** Verify the bytes exposed by this release's source, retaining pairs only when the caller needs them. */
 export async function verifyCatalogPairs(source: CatalogSource, signal?: AbortSignal,
-  accept?: (catalog: ParsedCatalog, index: number) => void, order: CatalogVerificationOrder = 'base-first'): Promise<void> {
+  accept?: (catalog: ParsedCatalog, index: number) => void, options: CatalogPairVerificationOptions = {}): Promise<void> {
+  const { order = 'base-first', metrics } = options;
+  const concurrency = readCatalogVerificationConcurrency(options.concurrency);
   const manifest = source.readManifest();
   const schemas = new Map<string, CatalogSchema>();
   const controller = new AbortController();
@@ -33,12 +50,14 @@ export async function verifyCatalogPairs(source: CatalogSource, signal?: AbortSi
     if (result.status !== 'present')
       throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a present release catalog.');
     const { catalog } = result;
-    if (base) schemas.set(catalog.namespace, createBaseSchema(catalog));
-    else {
-      const schema = schemas.get(key.namespace);
-      if (!schema) throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a verified base catalog.');
-      validateTranslation(schema, catalog);
-    }
+    measureCatalogStage(metrics, 'validationMs', () => {
+      if (base) schemas.set(catalog.namespace, createBaseSchema(catalog));
+      else {
+        const schema = schemas.get(key.namespace);
+        if (!schema) throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Expected a verified base catalog.');
+        validateTranslation(schema, catalog);
+      }
+    });
     accept?.(catalog, index);
   }
 
@@ -48,7 +67,7 @@ export async function verifyCatalogPairs(source: CatalogSource, signal?: AbortSi
       let active = 0;
       function admit() {
         if (lifetime.aborted) { reject(lifetime.reason); return; }
-        while (active < PREFLIGHT_CONCURRENCY && next < ready.length) {
+        while (active < concurrency && next < ready.length) {
           const pair = ready[next++]!;
           active++;
           void verify(pair).then(() => {

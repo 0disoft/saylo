@@ -4,12 +4,15 @@ import { catalogId, matches } from './catalog-outcome.js';
 import { assertReleaseCompatibility, readCatalogReleaseDocument, readCatalogReleasePairs } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { catalogArtifactUrl, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
-import { verifyCatalogPairs } from './catalog-release-preflight.js';
+import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import type { CatalogVerificationOrder } from './catalog-release-preflight.js';
 import { timeoutDuration } from './scheduling.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
+import { createActivationMeasurement, measureCatalogStage } from './http-catalog-metrics.js';
+import type { ActivationMeasurement, HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
 export type { CatalogReleaseContract } from './catalog-release.js';
+export type { HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
 export interface HttpCatalogReleaseOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -38,13 +41,18 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
   readonly activationTimeoutMs?: number;
   /** Start translations after their own base is verified. Defaults to a barrier across all base catalogs. */
   readonly verificationOrder?: CatalogVerificationOrder;
+  /** Maximum concurrent pair reads during activation, 1–32. Defaults to 8. */
+  readonly verificationConcurrency?: number;
   /** Reuse live, immutable v2 catalogs after verifying the bytes again. False disables reuse. */
   readonly decodedCatalogCache?: HttpCatalogDecodeCacheOptions | false;
+  /** Observe work completed by each actual activation attempt. The observer is not awaited. */
+  readonly onActivationMetrics?: (metrics: HttpCatalogActivationMetrics) => void | Promise<void>;
 }
 
 type DecodedCatalogs = ReadonlyMap<string, WeakRef<ParsedCatalog>>;
-interface ActivationDecoder {
+interface Activation {
   read: ((url: string, bytes: ArrayBuffer) => ParsedCatalog) | undefined;
+  metrics: ActivationMeasurement | undefined;
 }
 
 function address(value: string | URL) {
@@ -55,11 +63,21 @@ function address(value: string | URL) {
   return { url, digest };
 }
 
-async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal): Promise<ArrayBuffer> {
+async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal,
+  metrics?: ActivationMeasurement): Promise<ArrayBuffer> {
+  let downloadAt = metrics ? performance.now() : undefined;
+  let integrityAt: number | undefined;
+  if (metrics) metrics.requests++;
   try {
     const response = await request(url, { signal: signal ?? null, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
     if (!response.ok) throw new CatalogLoadError('CATALOG_HTTP_STATUS', `Catalog release request returned HTTP ${response.status}.`);
     const bytes = await response.arrayBuffer();
+    if (metrics && downloadAt !== undefined) {
+      metrics.receivedBytes += bytes.byteLength;
+      integrityAt = performance.now();
+      metrics.downloadMs += integrityAt - downloadAt;
+      downloadAt = undefined;
+    }
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     signal?.throwIfAborted();
     if (Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') !== digest)
@@ -70,12 +88,21 @@ async function readArtifact(url: URL, digest: string, request: typeof fetch, sig
     if (signal?.aborted) throw new CatalogLoadError(signal.reason?.name === 'TimeoutError' ? 'TIMEOUT' : 'ABORTED',
       'Catalog release request expired or was cancelled.', { cause });
     throw new CatalogLoadError('CATALOG_HTTP', 'Unable to read the catalog release artifact.', { cause });
+  } finally {
+    if (metrics && downloadAt !== undefined) metrics.downloadMs += performance.now() - downloadAt;
+    if (metrics && integrityAt !== undefined) metrics.integrityMs += performance.now() - integrityAt;
   }
 }
 
-function parseArtifact(bytes: ArrayBuffer): unknown {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+function parseArtifact(bytes: ArrayBuffer, metrics?: ActivationMeasurement): unknown {
+  try { return measureCatalogStage(metrics, 'decodeMs', () => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
   catch (cause) { throw new CatalogLoadError('CATALOG_HTTP', 'Unable to read the catalog release artifact.', { cause }); }
+}
+
+function decodeArtifact(catalog: CompactCatalog, metrics?: ActivationMeasurement): ParsedCatalog {
+  const decoded = measureCatalogStage(metrics, 'decodeMs', () => decodeCatalog(catalog));
+  if (metrics) metrics.decodedCatalogs++;
+  return decoded;
 }
 
 function cacheLimit(value: number, name: string): number {
@@ -84,11 +111,14 @@ function cacheLimit(value: number, name: string): number {
   return value;
 }
 
-function stageDecodedCatalogs(previous: DecodedCatalogs | undefined, maxEntries: number, maxEncodedBytes: number) {
+function stageDecodedCatalogs(previous: DecodedCatalogs | undefined, maxEntries: number, maxEncodedBytes: number,
+  metrics?: ActivationMeasurement) {
   const next = new Map<string, WeakRef<ParsedCatalog>>();
   let indexedBytes = 0;
   return { next, read(url: string, bytes: ArrayBuffer) {
-    const catalog = previous?.get(url)?.deref() ?? decodeCatalog(parseArtifact(bytes) as CompactCatalog);
+    const cached = previous?.get(url)?.deref();
+    if (cached && metrics) metrics.reusedCatalogs++;
+    const catalog = cached ?? decodeArtifact(parseArtifact(bytes, metrics) as CompactCatalog, metrics);
     if (next.size < maxEntries && bytes.byteLength <= maxEncodedBytes - indexedBytes && !next.has(url)) {
       indexedBytes += bytes.byteLength;
       next.set(url, new WeakRef(catalog));
@@ -103,39 +133,49 @@ export function openHttpCatalogRelease(manifestUrl: string | URL, options: HttpC
 }
 
 async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleaseOptions,
-  decoder?: ActivationDecoder): Promise<HttpCatalogRelease> {
+  activation?: Activation): Promise<HttpCatalogRelease> {
   const { url, digest } = address(manifestUrl);
   const request = options.fetch ?? globalThis.fetch.bind(globalThis);
   const timeoutMs = timeoutDuration(options.timeoutMs);
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-  const document = readCatalogReleaseDocument(parseArtifact(await readArtifact(url, digest, request, signal)));
-  const shared = document.format === 'v2';
-  if (shared && !url.pathname.endsWith('/' + releaseManifestPath(digest)))
-    throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A v2 catalog release must be under /releases/<sha256>/manifest.json.');
-  const manifest = validateCatalogManifest(document.manifest);
-  if (options.contract) assertReleaseCompatibility(options.contract, manifest);
-  const boot = options.initialSnapshot;
-  if (boot && JSON.stringify(validateCatalogManifest(boot.manifest)) !== JSON.stringify(manifest))
-    throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'HTTP catalog release does not match the SSR boot manifest.');
-  const entries = readCatalogReleasePairs(manifest, document.assets).map(({ pair, meta, sha256 }) => {
-    const assetUrl = catalogArtifactUrl(document.format, sha256, url);
+  const metrics = activation?.metrics;
+  const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics), metrics);
+  const { format, manifest, boot, pairs } = measureCatalogStage(metrics, 'validationMs', () => {
+    const document = readCatalogReleaseDocument(payload);
+    if (document.format === 'v2' && !url.pathname.endsWith('/' + releaseManifestPath(digest)))
+      throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A v2 catalog release must be under /releases/<sha256>/manifest.json.');
+    const manifest = validateCatalogManifest(document.manifest);
+    if (options.contract) assertReleaseCompatibility(options.contract, manifest);
+    const boot = options.initialSnapshot;
+    if (boot && JSON.stringify(validateCatalogManifest(boot.manifest)) !== JSON.stringify(manifest))
+      throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'HTTP catalog release does not match the SSR boot manifest.');
+    return { format: document.format, manifest, boot, pairs: readCatalogReleasePairs(manifest, document.assets) };
+  });
+  const shared = format === 'v2';
+  const entries = pairs.map(({ pair, meta, sha256 }) => {
+    const assetUrl = catalogArtifactUrl(format, sha256, url);
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
-      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal);
+      const metrics = activation?.metrics;
+      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics);
       let catalog: ParsedCatalog;
       if (shared) {
-        catalog = decoder?.read?.(assetUrl.href, bytes) ?? decodeCatalog(parseArtifact(bytes) as CompactCatalog);
+        catalog = activation?.read?.(assetUrl.href, bytes) ?? decodeArtifact(parseArtifact(bytes, metrics) as CompactCatalog, metrics);
       } else {
-        const wire = parseArtifact(bytes) as Extract<CatalogOutcome, { status: 'present' }>;
-        if (wire?.status !== 'present' || !wire.key || catalogId(wire.key) !== pair || !matches(manifest, wire))
-          throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog outcome does not match its manifest pair.');
-        catalog = decodeCatalog(wire.catalog as unknown as CompactCatalog);
+        const wire = parseArtifact(bytes, metrics) as Extract<CatalogOutcome, { status: 'present' }>;
+        measureCatalogStage(metrics, 'validationMs', () => {
+          if (wire?.status !== 'present' || !wire.key || catalogId(wire.key) !== pair || !matches(manifest, wire))
+            throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog outcome does not match its manifest pair.');
+        });
+        catalog = decodeArtifact(wire.catalog as unknown as CompactCatalog, metrics);
       }
-      // Shared bytes carry no release stamps. The verified manifest supplies those stamps.
-      if (catalog.locale !== key.locale || catalog.namespace !== key.namespace ||
-          (key.locale === manifest.baseLocale && createBaseSchema(catalog).fingerprint !== meta.namespaceSchemaFingerprint))
-        throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog payload does not match its manifest pair or schema.');
+      measureCatalogStage(metrics, 'validationMs', () => {
+        // Shared bytes carry no release stamps. The verified manifest supplies those stamps.
+        if (catalog.locale !== key.locale || catalog.namespace !== key.namespace ||
+            (key.locale === manifest.baseLocale && createBaseSchema(catalog).fingerprint !== meta.namespaceSchemaFingerprint))
+          throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'HTTP catalog payload does not match its manifest pair or schema.');
+      });
       return { status: 'present', key, sessionId: manifest.sessionId, catalogVersion: meta.catalogVersion,
         namespaceSchemaFingerprint: meta.namespaceSchemaFingerprint, catalog };
     } };
@@ -148,9 +188,11 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
 
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
-  const { activationTimeoutMs, verificationOrder = 'base-first', decodedCatalogCache = {}, ...release } = options;
+  const { activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
+    onActivationMetrics, ...release } = options;
   if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
     throw new TypeError('verificationOrder must be base-first or namespace.');
+  const concurrency = readCatalogVerificationConcurrency(verificationConcurrency);
   const duration = activationTimeoutMs === undefined ? undefined : timeoutDuration(activationTimeoutMs);
   const maxDecodedEntries = decodedCatalogCache === false ? 0 : cacheLimit(decodedCatalogCache.maxEntries ?? 64, 'maxEntries');
   const maxEncodedBytes = decodedCatalogCache === false ? 0
@@ -173,11 +215,13 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       pending = candidate;
       const deadline = duration === undefined ? undefined : AbortSignal.timeout(duration);
       const lifetime = AbortSignal.any([candidate.signal, ...(signal ? [signal] : []), ...(deadline ? [deadline] : [])]);
-      const staged = reuseDecoded ? stageDecodedCatalogs(decoded, maxDecodedEntries, maxEncodedBytes) : undefined;
-      const decoder: ActivationDecoder = { read: staged?.read };
+      const metrics = onActivationMetrics ? createActivationMeasurement() : undefined;
+      const staged = reuseDecoded ? stageDecodedCatalogs(decoded, maxDecodedEntries, maxEncodedBytes, metrics) : undefined;
+      const activation: Activation = { read: staged?.read, metrics };
       try {
-        const release = await openRelease(url, { ...releaseOptions, signal: lifetime }, decoder);
-        await verifyCatalogPairs(release.catalogSource, lifetime, undefined, verificationOrder);
+        const release = await openRelease(url, { ...releaseOptions, signal: lifetime }, activation);
+        await verifyCatalogPairs(release.catalogSource, lifetime, undefined,
+          { order: verificationOrder, concurrency, ...(metrics ? { metrics } : {}) });
         lifetime.throwIfAborted();
         decoded = staged?.next;
         current = release;
@@ -189,8 +233,16 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
         throw error;
       } finally {
         // Pinned sources keep their own lazy loaders. Detach this activation's staging state.
-        decoder.read = undefined;
+        activation.read = undefined;
+        activation.metrics = undefined;
         if (pending === candidate) pending = undefined;
+        if (onActivationMetrics && metrics) {
+          const snapshot = Object.freeze({ ...metrics });
+          queueMicrotask(() => {
+            try { void Promise.resolve(onActivationMetrics(snapshot)).catch(() => {}); }
+            catch { /* A metrics observer does not affect activation. */ }
+          });
+        }
       }
     },
   });

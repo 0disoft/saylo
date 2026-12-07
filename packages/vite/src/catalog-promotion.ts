@@ -7,7 +7,7 @@ import type { CatalogFile } from './catalog-files.js';
 import { CONTRACT_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readCheckLocales } from './complete-translations.js';
-import { verifyCatalogPairs } from './catalog-release-preflight.js';
+import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import { openHttpCatalogRelease } from './http-catalog-source.js';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest as assertManifest,
   samePointer, stalePointer as stale } from './catalog-promotion-pointer.js';
@@ -44,6 +44,8 @@ interface PromotionOptions {
   readonly contract: CatalogReleaseContract;
   readonly reviews?: string;
   readonly signal?: AbortSignal;
+  /** Maximum concurrent pair reads during verification, 1–32. Defaults to 8. */
+  readonly verificationConcurrency?: number;
 }
 
 const origin = 'https://saylo-catalog.invalid/';
@@ -58,6 +60,7 @@ function contractId(contract: CatalogReleaseContract): string {
 
 async function verifyCandidate(options: PromotionOptions, manifest: string) {
   const { store, reviews, signal } = options;
+  const concurrency = readCatalogVerificationConcurrency(options.verificationConcurrency);
   const contract = structuredClone(options.contract);
   assertManifest(manifest);
   if (contract.requireReviewedTranslations && !reviews?.trim()) throw new TypeError('This catalog contract requires a review ledger.');
@@ -74,7 +77,7 @@ async function verifyCandidate(options: PromotionOptions, manifest: string) {
   const files: CatalogFile[] | undefined = contract.requireCompleteTranslations || contract.requireReviewedTranslations ? [] : undefined;
   await verifyCatalogPairs(verified.catalogSource, signal, files && ((catalog, index) => {
     files[index] = { file: catalog.sourceName, source: '', catalog };
-  }));
+  }), { concurrency });
   if (files) {
     // Keep manifest order for policy diagnostics, skipping missing pairs.
     await validateBuildCatalogs(files.flat(), new Map(contract.locales.map(locale => [locale, locale])), {
