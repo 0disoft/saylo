@@ -103,6 +103,10 @@ The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-r
 
 Pass `verificationOrder: 'namespace'` to the deployment or pointer manager to make a namespace's translations eligible for verification as soon as its base catalog passes. Independent translations can use a free slot while an unrelated base is still loading. Both activation orders use one limit of eight reads and require every present pair before switching releases. Promotion continues to verify all base catalogs before translations in both plan and apply.
 
+For v2 activation, the deployment can reuse immutable decoded catalogs from the last verified release when the full blob URL matches. Every candidate blob still goes through fetch and SHA-256 verification, and the candidate's catalog pairs and schema contracts are checked before the switch. An absent or corrupted shared blob still blocks activation.
+
+The index uses weak references, with a default limit of 64 entries and 4 MiB of encoded input per verified release. These limits are separate from the active source's `maxCachedCatalogs`. Use `decodedCatalogCache: { maxEntries, maxEncodedBytes }` on the deployment or pointer manager to tune the index. Set `decodedCatalogCache: false`, or set either limit to zero, to disable reuse. Standalone release opens and promotion use their own verification paths.
+
 For a mutable JSON pointer, create a server-side manager from `@0disoft/saylo-vite/http-server` and keep one instance for that pointer URL and contract.
 
 ```ts
@@ -115,6 +119,7 @@ const pointer = contract && url ? createHttpCatalogPointer(contract, url, {
   refreshIntervalMs: 5_000,
   conditionalRequests: true,
   onError: error => console.warn('Catalog release check failed', error),
+  onRefresh: event => console.info('Catalog pointer result', event),
 }) : undefined;
 
 export async function requestI18n(locale: string, signal: AbortSignal) {
@@ -125,6 +130,8 @@ export async function requestI18n(locale: string, signal: AbortSignal) {
 ```
 
 Serve a `manifest` URL relative to the pointer or on the same origin. `select()` shares concurrent checks and uses the last verified release on failure. By default it checks on each selection. With conditional requests enabled, a successful `304` reuses the verified release without reloading it. The manager remembers an ETag after the candidate activates successfully. `refresh()` forces a check even during the configured interval. When no HTTP release is available, serve the bundled catalogs.
+
+`onRefresh` receives one event per completed check, shared across coalesced selections. The outcome is `unchanged` for an unchanged pointer, `activated` for a newly verified release or rollback, `retained` after a failure with a last verified release, or `unavailable` after a failure without one. Times are reported in milliseconds as `pointerMs`, `durationMs`, and `activationMs` when the check reached activation. A Saylo error can also supply `errorCode`. Use `onError` for the original exception. The manager does not await `onRefresh`.
 
 Use `select({ background: true })` on a long-lived Node server to return the current release immediately when a check is due or already in flight. The first selection still waits for verification and keeps the bundled fallback on failure. Background selections share the same check and honor `refreshIntervalMs`. On a request-scoped host, pass `waitUntil: task => context.waitUntil(task)` with `background: true` to register each newly started check with the host. If the host callback throws, that selection waits for the check. Apps that already schedule their own refresh can continue to call `refresh()` and use `readActive()`.
 

@@ -229,6 +229,90 @@ test('v2 shares byte-identical pair objects across releases and serves both boot
   assert.equal((await legacy.catalogSource.loadCatalog('en', 'demo')).catalog.messages.headline.source, 'A English {name}');
 });
 
+test('v2 activation reuses decoded blobs only after the new fetch verifies their bytes', async t => {
+  const f = await fixture(t);
+  const storage = path.join(f.root, 'publish');
+  await f.save('en', 'help', { label: 'A help' });
+  const a = await f.publish({ releaseFormat: 'v2' });
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v2' });
+  const store = await createFileCatalogPromotionStore(storage);
+  const readRelease = async release => JSON.parse(await readFile(path.join(storage, release.manifestPath), 'utf8'));
+  const first = await readRelease(a), second = await readRelease(b);
+  const blob = asset => `blobs/${asset.sha256}.json`;
+  const unchanged = second.assets.filter(asset => first.assets.some(previous => previous.sha256 === asset.sha256));
+  assert.equal(second.assets.length, 4);
+  assert.equal(unchanged.length, 3);
+  const baseSizes = await Promise.all(first.assets.filter(asset => asset.key.locale === 'ko')
+    .map(async asset => (await readFile(path.join(storage, blob(asset)))).byteLength));
+  const sizes = new Map(await Promise.all(unchanged.map(async asset =>
+    [asset.sha256, (await readFile(path.join(storage, blob(asset)))).byteLength])));
+  const urlFor = (release, prefix = 'tenant') => new URL(`${prefix}/${release.manifestPath}`, origin);
+  const reads = [];
+  let unavailable, corrupt;
+  const fetch = async url => {
+    reads.push(url.href);
+    const file = url.pathname.split('/').slice(2).join('/');
+    if (file === unavailable) return new Response(null, { status: 404 });
+    if (file === corrupt) return new Response('{}');
+    const bytes = await store.readArtifact(file);
+    return bytes === undefined ? new Response(null, { status: 404 }) : new Response(bytes);
+  };
+  const load = (release, asset) => release.catalogSource.loadCatalog(asset.key.locale, asset.key.namespace);
+  const reused = async (previous, current) => {
+    const hits = [];
+    for (const asset of unchanged) {
+      const before = await load(previous, asset);
+      const after = await load(current, asset);
+      assert.notEqual(before.sessionId, after.sessionId);
+      if (before.catalog === after.catalog) hits.push(asset);
+    }
+    return hits;
+  };
+
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch, verificationOrder: 'namespace' });
+  const previous = await deployment.activate(urlFor(a));
+  const shared = blob(unchanged[0]);
+  unavailable = shared;
+  await assert.rejects(deployment.activate(urlFor(b)), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(deployment.readActive(), previous);
+  unavailable = undefined;
+  corrupt = shared;
+  await assert.rejects(deployment.activate(urlFor(b)), { code: 'CATALOG_INTEGRITY' });
+  assert.equal(deployment.readActive(), previous);
+  corrupt = undefined;
+  reads.length = 0;
+  const current = await deployment.activate(urlFor(b));
+  assert.deepEqual(reads.sort(), [urlFor(b).href, ...second.assets.map(asset => new URL('tenant/' + blob(asset), origin).href)].sort());
+  assert.deepEqual(await reused(previous, current), unchanged);
+  const changed = second.assets.find(asset => !unchanged.includes(asset));
+  const oldCopy = await load(previous, changed), newCopy = await load(current, changed);
+  assert.notEqual(oldCopy.catalog, newCopy.catalog);
+  assert.equal(oldCopy.catalog.messages.headline.source, 'A English {name}');
+  assert.equal(newCopy.catalog.messages.headline.source, 'B English {name}');
+
+  const restored = await deployment.activate(urlFor(a));
+  assert.deepEqual(await reused(current, restored), unchanged);
+  const differentPrefix = await deployment.activate(urlFor(b, 'other-tenant'));
+  assert.deepEqual(await reused(restored, differentPrefix), []);
+
+  const byteBudget = Math.max(...baseSizes);
+  for (const [options, expected] of [
+    [false, 0], [{ maxEntries: 0 }, 0], [{ maxEncodedBytes: 0 }, 0], [{ maxEntries: 1 }, 1], [{ maxEncodedBytes: byteBudget }, undefined],
+  ]) {
+    const bounded = createHttpCatalogDeployment(f.contract, { fetch, decodedCatalogCache: options });
+    const before = await bounded.activate(urlFor(a)), after = await bounded.activate(urlFor(b));
+    const hits = await reused(before, after);
+    if (expected !== undefined) assert.equal(hits.length, expected);
+    else {
+      assert.ok(hits.length > 0 && hits.length < unchanged.length);
+      assert.ok(hits.reduce((sum, asset) => sum + sizes.get(asset.sha256), 0) <= byteBudget);
+    }
+  }
+  assert.throws(() => createHttpCatalogDeployment(f.contract, { decodedCatalogCache: { maxEntries: -1 } }), /maxEntries/);
+  assert.throws(() => createHttpCatalogDeployment(f.contract, { decodedCatalogCache: { maxEncodedBytes: 0.5 } }), /maxEncodedBytes/);
+});
+
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {
   const f = await fixture(t);
   const a = await f.publish();
@@ -546,7 +630,7 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   const b = await f.add(await f.publish());
   const pointer = new URL('current.json', origin).href;
   const prefix = new URL('./', b).href;
-  const reads = [], errors = [];
+  const reads = [], errors = [], events = [];
   let selected = f.a, etag = 'W/"a"', incomplete = false, pending;
   const fetch = async (url, init) => {
     if (url.href === pointer) {
@@ -566,6 +650,7 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   };
   const manager = createHttpCatalogPointer(f.contract, pointer, {
     fetch, refreshIntervalMs: 60_000, conditionalRequests: true, onError: error => errors.push(error.code),
+    onRefresh: event => { events.push(event); },
   });
   const start = manager.select();
   assert.equal(manager.select(), start, 'simultaneous selections share one check');
@@ -573,6 +658,7 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   assert.equal(a.manifestUrl, f.a);
   assert.equal(await manager.select(), a);
   assert.deepEqual(reads, [null]);
+  assert.deepEqual(events.map(event => event.outcome), ['activated']);
   assert.equal(await manager.refresh(), a);
   assert.deepEqual(reads, [null, 'W/"a"']);
 
@@ -585,6 +671,7 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   const next = manager.refresh();
   assert.equal(manager.select(), next);
   assert.equal(manager.readActive(), a);
+  assert.equal(events.length, 3, 'an unfinished check does not emit a result');
   pending.resolve();
   const active = await next;
   assert.equal(active.manifestUrl, b);
@@ -596,8 +683,20 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   assert.equal(await manager.refresh(), active);
   assert.deepEqual(errors, ['CATALOG_HTTP_STATUS', 'CATALOG_POINTER_ORIGIN']);
   selected = f.a; etag = '"a-again"';
-  assert.equal((await manager.refresh()).manifestUrl, f.a);
+  const restored = await manager.refresh();
+  assert.equal(restored.manifestUrl, f.a);
   assert.equal(active.manifestUrl, b, 'previous selections remain pinned');
+  etag = '"same-url-new-etag"';
+  assert.equal(await manager.refresh(), restored);
+  assert.deepEqual(events.map(event => event.outcome),
+    ['activated', 'unchanged', 'retained', 'activated', 'unchanged', 'retained', 'activated', 'unchanged']);
+  assert.deepEqual(events.map(event => event.errorCode),
+    [undefined, undefined, 'CATALOG_HTTP_STATUS', undefined, undefined, 'CATALOG_POINTER_ORIGIN', undefined, undefined]);
+  assert.deepEqual(events.map(event => Object.hasOwn(event, 'activationMs')), [true, false, true, true, false, false, true, true]);
+  for (const { pointerMs, durationMs, activationMs } of events) {
+    assert.ok(pointerMs >= 0 && durationMs >= pointerMs);
+    if (activationMs !== undefined) assert.ok(activationMs >= 0 && durationMs >= activationMs);
+  }
 });
 
 test('background pointer selection waits on cold start and serves the last good release during one host-owned refresh', async t => {
@@ -605,9 +704,10 @@ test('background pointer selection waits on cold start and serves the last good 
   await f.save('en', 'demo', { headline: 'B English {name}' });
   const b = await f.add(await f.publish());
   const pointer = new URL('current.json', origin).href;
-  const tasks = [], requests = [], errors = [];
+  const tasks = [], requests = [], errors = [], events = [];
   let selected, etag, gate, missing = false;
   const manager = createHttpCatalogPointer(f.contract, pointer, { conditionalRequests: true,
+    onRefresh: event => { events.push(event); },
     onError: error => errors.push(error), async fetch(url, init) {
       if (url.href === pointer) {
         requests.push(new Headers(init.headers).get('If-None-Match'));
@@ -623,6 +723,7 @@ test('background pointer selection waits on cold start and serves the last good 
   const options = { background: true, waitUntil: task => tasks.push(task) };
   assert.equal(await manager.select(options), undefined);
   assert.deepEqual(tasks, []);
+  assert.deepEqual(events.map(event => [event.outcome, event.errorCode]), [['unavailable', 'CATALOG_POINTER_STATUS']]);
 
   selected = f.a; etag = '"a"'; gate = Promise.withResolvers();
   const first = manager.select(options);
@@ -637,6 +738,7 @@ test('background pointer selection waits on cold start and serves the last good 
   assert.deepEqual(await Promise.all([manager.select(options), manager.select(options)]), [a, a]);
   assert.equal(tasks.length, 1);
   assert.equal(manager.select(), tasks[0]);
+  assert.deepEqual(events.map(event => event.outcome), ['unavailable', 'activated']);
   gate.resolve();
   assert.equal(await tasks[0], a);
   assert.equal(errors.at(-1).code, 'CATALOG_HTTP_STATUS');
@@ -658,4 +760,32 @@ test('background pointer selection waits on cold start and serves the last good 
   gate.resolve();
   assert.equal((await fallback).manifestUrl, f.a);
   assert.equal(errors.at(-1), rejectedHook);
+  assert.deepEqual(events.map(event => event.outcome), ['unavailable', 'activated', 'retained', 'activated', 'activated']);
+});
+
+test('a throwing or asynchronous pointer observer cannot change a completed check', async () => {
+  const events = [], checks = [], errors = [];
+  const hold = Promise.withResolvers();
+  let requests = 0;
+  const manager = createHttpCatalogPointer({}, new URL('current.json', origin), {
+    async fetch() { requests++; return new Response(null, { status: 404 }); },
+    onError(error) { errors.push(error.code); },
+    onRefresh(event) {
+      events.push(event);
+      checks.push(manager.refresh());
+      if (events.length === 1) throw Error('Observer threw');
+      return hold.promise.then(() => { throw Error('Observer rejected'); });
+    },
+  });
+  const a = manager.refresh();
+  assert.equal(await a, undefined);
+  assert.equal(checks[0], a);
+  const b = manager.refresh();
+  assert.equal(await b, undefined, 'a pending observer must not delay selection');
+  assert.equal(checks[1], b);
+  hold.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 2);
+  assert.deepEqual(errors, ['CATALOG_POINTER_STATUS', 'CATALOG_POINTER_STATUS']);
+  assert.deepEqual(events.map(event => event.outcome), ['unavailable', 'unavailable']);
 });

@@ -3,6 +3,18 @@ import { createHttpCatalogDeployment } from './http-catalog-source.js';
 import type { CatalogReleaseContract, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
 import { timeoutDuration } from './scheduling.js';
 
+export interface HttpCatalogPointerRefreshEvent {
+  readonly outcome: 'unchanged' | 'activated' | 'retained' | 'unavailable';
+  /** Elapsed time spent reading and validating the pointer, in milliseconds. */
+  readonly pointerMs: number;
+  /** Elapsed time in deployment activation, when the pointer check reached it. */
+  readonly activationMs?: number;
+  /** Elapsed time for the complete check, before observers run. */
+  readonly durationMs: number;
+  /** Code from a Saylo catalog error, when available. */
+  readonly errorCode?: string;
+}
+
 export interface HttpCatalogPointerOptions extends HttpCatalogDeploymentOptions {
   /** Deadline for reading the pointer, including its body. Defaults to 5000 ms. */
   readonly pointerTimeoutMs?: number;
@@ -12,6 +24,8 @@ export interface HttpCatalogPointerOptions extends HttpCatalogDeploymentOptions 
   readonly conditionalRequests?: boolean;
   /** Observe a failed check or activation. The last verified release remains available. */
   readonly onError?: (error: unknown) => void;
+  /** Observe each completed check once. The manager does not await the observer. */
+  readonly onRefresh?: (event: HttpCatalogPointerRefreshEvent) => void | Promise<void>;
 }
 
 export interface HttpCatalogSelectionOptions {
@@ -26,7 +40,7 @@ const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/;
 /** Manage one trusted deployment pointer. Create one instance per pointer URL and app contract. */
 export function createHttpCatalogPointer(contract: CatalogReleaseContract, pointerUrl: string | URL,
   options: HttpCatalogPointerOptions = {}) {
-  const { pointerTimeoutMs, refreshIntervalMs = 0, conditionalRequests = false, onError, ...releaseOptions } = options;
+  const { pointerTimeoutMs, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh, ...releaseOptions } = options;
   const timeout = pointerTimeoutMs === undefined ? 5000 : timeoutDuration(pointerTimeoutMs);
   const interval = refreshIntervalMs === 0 ? 0 : timeoutDuration(refreshIntervalMs);
   const address = String(pointerUrl);
@@ -40,7 +54,24 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
     try { onError?.(error); } catch { /* A diagnostic observer does not change release selection. */ }
   }
 
+  function observe(outcome: HttpCatalogPointerRefreshEvent['outcome'], startedAt: number, activationAt?: number, error?: unknown) {
+    if (!onRefresh) return;
+    const finishedAt = performance.now();
+    const event: HttpCatalogPointerRefreshEvent = Object.freeze({
+      outcome, durationMs: finishedAt - startedAt, pointerMs: (activationAt ?? finishedAt) - startedAt,
+      ...(activationAt === undefined ? {} : { activationMs: finishedAt - activationAt }),
+      ...(error instanceof CatalogLoadError ? { errorCode: error.code } : {}),
+    });
+    // Publish after the in-flight promise has been assigned, even for synchronous failures.
+    queueMicrotask(() => {
+      try { void Promise.resolve(onRefresh(event)).catch(() => {}); }
+      catch { /* A diagnostic observer does not change release selection. */ }
+    });
+  }
+
   async function check() {
+    const startedAt = performance.now();
+    let activationAt: number | undefined;
     try {
       let pointer: URL;
       try { pointer = new URL(address); }
@@ -50,7 +81,10 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
       const signal = AbortSignal.timeout(timeout);
       const response = await request(pointer, { cache: 'no-store', redirect: 'error', credentials: 'omit', signal,
         ...(verifiedEtag ? { headers: { 'If-None-Match': verifiedEtag } } : {}) });
-      if (response.status === 304 && verifiedEtag) return deployment.readActive();
+      if (response.status === 304 && verifiedEtag) {
+        observe('unchanged', startedAt);
+        return deployment.readActive();
+      }
       if (!response.ok) {
         try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
         throw new CatalogLoadError('CATALOG_POINTER_STATUS', `Catalog release pointer returned HTTP ${response.status}.`);
@@ -62,11 +96,15 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
       const manifest = new URL(document.manifest, pointer);
       if (manifest.origin !== pointer.origin)
         throw new CatalogLoadError('CATALOG_POINTER_ORIGIN', 'Catalog release manifest must share the pointer origin.');
+      const previous = deployment.readActive();
+      activationAt = performance.now();
       const release = await deployment.activate(manifest);
       const tag = conditionalRequests ? response.headers.get('etag') : null;
       verifiedEtag = tag && entityTag.test(tag) ? tag : undefined;
+      observe(release === previous ? 'unchanged' : 'activated', startedAt, activationAt);
       return release;
     } catch (error) {
+      observe(deployment.readActive() ? 'retained' : 'unavailable', startedAt, activationAt, error);
       report(error);
       return deployment.readActive();
     }
