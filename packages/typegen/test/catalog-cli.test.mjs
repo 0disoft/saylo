@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { planCatalogSync } from '../dist/catalog-sync.js';
+import { serializeTranslationPo } from '../dist/catalog-po.js';
 
 const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
 async function fixture(t, settings = {}) {
@@ -83,6 +84,71 @@ test('import previews and applies partial completed work, preserves unrelated ke
   const again = f.run(['import', '--file', 'work.json', '--apply', '--json']);
   assert.equal(again.status, 0, again.stdout); assert.deepEqual(JSON.parse(again.stdout).writtenFiles, []);
   assert.deepEqual(await f.snapshot(), after);
+});
+
+test('batch import merges JSON and PO proposals into one diff and applies each catalog once', async t => {
+  const f = await fixture(t, { checkLocales: ['fr'] });
+  await f.write('ko', 'common', { title: 'Title', summary: 'Summary' });
+  const work = JSON.parse(f.run(['export']).stdout);
+  const [summary, title] = work.entries;
+  const translated = { ...title, translation: 'Titre' };
+  await writeFile(path.join(f.root, 'team one.json'), JSON.stringify({ ...work, entries: [summary, translated] }));
+  await writeFile(path.join(f.root, 'team-two.po'), serializeTranslationPo({
+    ...work, entries: [{ ...summary, translation: '' }, translated],
+  }));
+  await writeFile(path.join(f.root, 'selection.json'), JSON.stringify({
+    format: 'saylo-translation-selection/v1', baseLocale: 'ko', entries: [{ locale: 'fr', namespace: 'common', id: 'title' }],
+  }));
+  const files = ['import', '--file', 'team one.json', '--file=team-two.po'];
+  const before = await f.snapshot();
+  const outside = f.run([...files, '--selection', 'selection.json', '--apply', '--json']);
+  assert.equal(outside.status, 1, outside.stdout + outside.stderr);
+  assert.deepEqual(JSON.parse(outside.stdout).diagnostics.map(issue => [issue.code, issue.id]), [['OUTSIDE_SELECTION', 'common:summary']]);
+  const preview = f.run([...files, '--dry-run', '--diff', '--json']);
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  const report = JSON.parse(preview.stdout);
+  assert.equal(report.format, 'saylo-translation-import/v1');
+  assert.deepEqual(report.changes.map(({ id, translation }) => [id, translation]), [['summary', ''], ['title', 'Titre']]);
+  assert.equal(report.diff.match(/^\+\+\+ b\/fr\/common.json$/gm)?.length, 1);
+  assert.deepEqual(await f.snapshot(), before);
+  const applied = f.run([...files, '--apply', '--json']);
+  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  assert.deepEqual(JSON.parse(applied.stdout).writtenFiles, ['fr/common.json']);
+  const target = path.join(f.root, 'locales/fr/common.json');
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), { summary: '', title: 'Titre' });
+  const again = f.run([...files, '--apply', '--json']);
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout).writtenFiles, []);
+});
+
+test('batch conflicts identify their workfiles and prevent all writes, including disjoint work', async t => {
+  const f = await fixture(t, { checkLocales: ['fr'] });
+  await f.write('ko', 'common', { added: 'New', other: 'Other', title: 'Title' });
+  const work = JSON.parse(f.run(['export']).stdout);
+  const [added, other, title] = work.entries.map(entry => ({ ...entry, translation: `fr ${entry.source}` }));
+  const save = (file, entries) => writeFile(path.join(f.root, file), JSON.stringify({ ...work, entries }));
+  await save('first.json', [added, other, title]);
+  await save('second.json', [{ ...title, translation: 'Un autre titre' }]);
+  await save('stale.json', [{ ...added, originalTranslation: 'Old', translation: null }]);
+  await save('invalid.json', [{ ...title, sourceHash: 'invalid' }]);
+  const args = ['import', '--file', 'first.json', '--file', 'second.json'];
+  const before = await f.snapshot();
+  const preview = f.run([...args, '--dry-run', '--diff', '--json']);
+  assert.equal(preview.status, 1, preview.stdout + preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).diff, null);
+  const blocked = f.run([...args, '--file', 'stale.json', '--apply', '--json']);
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  const report = JSON.parse(blocked.stdout);
+  assert.deepEqual(report.diagnostics.map(({ code, id, files }) => [code, id, files]), [
+    ['BATCH_CHECKPOINT_CONFLICT', 'common:added', ['first.json', 'stale.json']],
+    ['BATCH_TRANSLATION_CONFLICT', 'common:title', ['first.json', 'second.json']],
+  ]);
+  assert.deepEqual(report.writtenFiles, []);
+  assert.deepEqual(report.changes.map(change => change.id), ['other']);
+  const invalid = f.run([...args, '--file', 'invalid.json', '--apply', '--json']);
+  assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
+  assert.match(JSON.parse(invalid.stdout).error.message, /invalid\.json/);
+  assert.deepEqual(await f.snapshot(), before);
 });
 
 test('import diff previews exact planned files and preserves the default JSON report and disk', async t => {

@@ -25,14 +25,15 @@ Options:
   --dry-run                 Preview sync, import, approval or init without writing files.
   --diff                    Show a unified file diff; only with import --dry-run (optional --json).
   --apply                   Apply init/import (atomic per file) or atomically update approval JSON.
-  --file <workfile>          Translation workfile input for import, approve, refresh or review-report.
+  --file <workfile>          Translation workfile input; repeat with import to plan a batch.
   --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
   --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
   --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
   --select-work              Emit the review's translation selection as JSON (review-report only).
-  --selection <file.json>    Limit export/refresh and check import against a translation selection.
+  --selection <file.json>    Scope export/refresh/import or review-report --require-approved.
+  --require-approved        Require current approval for every selected entry (review-report only).
   --reviewer <name>         Record operator-supplied reviewer context with approve; not authentication.
   --reviewed-at <ISO>       Optional canonical timestamp with --reviewer; defaults to the current time.
   --out-file <new-file>     Save export, snapshot, refresh or review-report --select-work output exclusively.
@@ -51,15 +52,18 @@ export type CatalogCommand = typeof commands[number];
 
 /** Validate usage before config/catalog I/O, preserving the command error precedence. */
 export function parseCatalogArguments(args: readonly string[]) {
-  const { values, positionals } = parseArgs({ args: [...args], allowPositionals: true, options: {
+  const { values: parsed, positionals } = parseArgs({ args: [...args], allowPositionals: true, options: {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     locales: { type: 'string' }, json: { type: 'boolean' }, diff: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     baseline: { type: 'string' }, reviews: { type: 'string' }, 'dry-run': { type: 'boolean' },
-    file: { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
+    file: { type: 'string', multiple: true }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'key-usage': { type: 'string' }, 'select-work': { type: 'boolean' }, selection: { type: 'string' },
+    'require-approved': { type: 'boolean' },
   } });
+  const { file: files = [], ...otherValues } = parsed;
+  const values = { ...otherValues, file: files.at(-1) };
   if (values.help) return { kind: 'help' as const, values };
   const command = positionals[0] as CatalogCommand | undefined;
   if (positionals.length !== 1 || !command || !commands.includes(command))
@@ -83,8 +87,10 @@ export function parseCatalogArguments(args: readonly string[]) {
     throw new CatalogUsageError('--key-usage is only supported with review-report.');
   if (values['select-work'] && command !== 'review-report')
     throw new CatalogUsageError('--select-work is only supported with review-report.');
-  if (values.selection !== undefined && !['export', 'refresh', 'import'].includes(command))
-    throw new CatalogUsageError('--selection is only supported with export, refresh or import.');
+  if (values['require-approved'] && (command !== 'review-report' || !values.selection || values['select-work']))
+    throw new CatalogUsageError('--require-approved requires review-report with --selection and cannot be combined with --select-work.');
+  if (values.selection !== undefined && !['export', 'refresh', 'import'].includes(command) && !values['require-approved'])
+    throw new CatalogUsageError('--selection is only supported with export, refresh, import or review-report --require-approved.');
   if (values.metadata !== undefined && !['export', 'refresh'].includes(command)) throw new CatalogUsageError('--metadata is only supported with export or refresh.');
   if ((values.reviewer !== undefined || values['reviewed-at'] !== undefined) && command !== 'approve')
     throw new CatalogUsageError('Review attribution is only supported with approve.');
@@ -98,6 +104,7 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (!['sync', 'import', 'approve'].includes(command) && values['dry-run']) throw new CatalogUsageError('--dry-run is only supported with sync, import or approve.');
   if (usesWorkfile && (!values.file || !!values.apply === !!values['dry-run']))
     throw new CatalogUsageError(`${command} requires --file and exactly one of --dry-run or --apply.`);
+  if (command === 'import' && files.includes('')) throw new CatalogUsageError('Each --file must name a translation workfile.');
   if (command === 'refresh' && !values.file) throw new CatalogUsageError('refresh requires --file.');
   if (!usesWorkfile && values.apply) throw new CatalogUsageError('--apply is only supported with import or approve.');
   if (!usesWorkfile && !['refresh', 'review-report'].includes(command) && values.file !== undefined)
@@ -106,6 +113,6 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (['import', 'snapshot'].includes(command) && values.reviews)
     throw new CatalogUsageError('--reviews is supported with check, sync, export, approve, refresh or review-report.');
   if (command === 'snapshot' && values.baseline) throw new CatalogUsageError('snapshot prints a new checkpoint; --baseline is a comparison input, not an output path.');
-  return { kind: 'command' as const, command, values,
+  return { kind: 'command' as const, command, values, files,
     writesFiles: (usesWorkfile && values.apply === true) || values['out-file'] !== undefined };
 }

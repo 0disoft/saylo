@@ -10,6 +10,7 @@ import type { TranslationWorkfile } from './catalog-workfile.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
 import { createTranslationSelection } from './catalog-work-selection.js';
+import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 import { catalogPairKey, createCatalogWorkIndex } from './catalog-work-index.js';
 
 interface UsageLocation { readonly file: string; readonly line?: number; readonly column?: number }
@@ -65,9 +66,9 @@ function classifySource(previous: string | undefined, current: string | undefine
 }
 
 export function createCatalogReviewReport(input: CatalogInspection, checked: CatalogCheckReport, baseline: CatalogReviewBaseline | undefined, options: {
-  approvals?: ReviewApprovals; work?: TranslationWorkfile; usage?: UsageEvidence;
+  approvals?: ReviewApprovals; work?: TranslationWorkfile; usage?: UsageEvidence; approvalSelection?: readonly TranslationWorkIdentity[];
 } = {}, index = createCatalogWorkIndex(input.files, checked.baseLocale)) {
-  const { approvals, work, usage } = options;
+  const { approvals, work, usage, approvalSelection } = options;
   const { baseLocale } = checked;
   const current = index.sourceHashes();
   const previous = baseline?.messages ?? current;
@@ -135,11 +136,33 @@ export function createCatalogReviewReport(input: CatalogInspection, checked: Cat
   });
   const summary = { added: 0, changed: 0, removed: 0, unchanged: 0, untracked: 0, unavailable: 0, conflicts: refresh?.conflicts.length ?? 0 };
   for (const entry of changes) summary[entry.sourceChange]++;
+  const approvalGate = approvalSelection === undefined ? undefined : checkSelectedApprovals(approvalSelection);
   return { format: 'saylo-review-report/v1' as const, baseLocale, locales: targets, reviewTracking: checked.reviewTracking,
-    blocked: plan.blocked || refresh?.blocked === true, summary, changes,
+    blocked: plan.blocked || refresh?.blocked === true || approvalGate?.passed === false, summary, changes,
     diagnostics: checked.diagnostics.filter(issue => issue.id === undefined || issue.locale === baseLocale),
     keyUsage: { status: usage ? usage.blocked ? 'partial' as const : 'reported' as const : 'not-provided' as const,
-      diagnostics: usage?.diagnostics ?? [] } };
+      diagnostics: usage?.diagnostics ?? [] }, ...(approvalGate === undefined ? {} : { approvalGate }) };
+
+  function checkSelectedApprovals(selection: readonly TranslationWorkIdentity[]) {
+    const targetLocales = new Set(targets);
+    const entries = selection.map(entry => {
+      const { locale, namespace, id } = entry;
+      const key = `${namespace}:${id}`;
+      const pair = catalogPairKey(locale, namespace);
+      if (!targetLocales.has(locale)) return { ...entry, status: 'outside-target' as const };
+      if (unavailable.has(pair) || unavailable.has(catalogPairKey(baseLocale, namespace)))
+        return { ...entry, status: 'unavailable' as const };
+      const hash = current[key];
+      if (!hash) return { ...entry, status: 'removed' as const };
+      const message = pairs.get(pair)?.messages[id];
+      if (!message) {
+        const task = rows.get(key)?.targets.get(locale)?.tasks.find(task => task.action === 'add');
+        return { ...entry, status: 'missing-translation' as const, ...(task ? { reason: task.reason } : {}) };
+      }
+      return { ...entry, status: reviewApprovalStatus(ledger.get(approvalIdentity(entry)), hash, message) };
+    });
+    return { passed: entries.every(entry => entry.status === 'approved'), entries };
+  }
 }
 
 export function printCatalogReviewReport(report: ReturnType<typeof createCatalogReviewReport>) {
@@ -156,6 +179,12 @@ export function printCatalogReviewReport(report: ReturnType<typeof createCatalog
   }
   for (const issue of report.diagnostics) lines.push(`${issue.severity} ${issue.code} ${issue.sourceName}: ${issue.message}`);
   for (const issue of report.keyUsage.diagnostics) lines.push(`usage ${issue.code}${issue.key ? ` ${issue.key}` : ''}: ${issue.message}`);
+  if (report.approvalGate) {
+    for (const entry of report.approvalGate.entries) {
+      if (entry.status !== 'approved') lines.push(`approval ${entry.locale} ${entry.namespace}:${entry.id} ${entry.status}`);
+    }
+    lines.push(`[saylo:approval-gate] ${report.approvalGate.passed ? 'passed' : 'blocked'}; ${report.approvalGate.entries.length} selected item(s).`);
+  }
   lines.push(`[saylo:review-report] ${report.changes.length} key(s), ${report.summary.conflicts} conflict(s), key usage ${report.keyUsage.status}, blocked=${report.blocked}.`);
   return lines.join('\n');
 }

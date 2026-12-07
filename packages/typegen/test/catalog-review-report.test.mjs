@@ -91,6 +91,62 @@ test('review report requires matching evidence and treats unreadable base namesp
   assert.ok(report.diagnostics.some(issue => issue.locale === 'en'));
 });
 
+test('the scoped approval gate checks every selection entry against the current catalogs and ledger', async t => {
+  const f = await fixture(t);
+  const [base, fr, ko] = f.files;
+  const ledger = path.join(f.root, 'reviews.json');
+  const approvals = JSON.parse(await readFile(ledger, 'utf8'));
+  await f.write('reviews.json', { ...approvals, entries: approvals.entries.filter(entry => !(entry.locale === 'fr' && entry.id === 'same')) });
+  await f.write(base, { title: 'After', same: 'Unchanged', added: 'New' });
+  await f.write('locales/en/extra.json', { details: 'Details' });
+  await f.write(fr, { title: 'Avant', same: 'Même' });
+  await f.write(ko, { title: '이전', same: '수정' });
+  const assign = entries => f.write('team.json', { format: 'saylo-translation-selection/v1', baseLocale: 'en',
+    entries: entries.map(([locale, id, namespace = 'common']) => ({ locale, namespace, id })) });
+  await assign([['fr', 'title'], ['fr', 'added'], ['fr', 'same'], ['ko', 'same'], ['fr', 'removed'],
+    ['fr', 'details', 'extra'], ['de', 'title']]);
+  const args = ['--selection', 'team.json', '--require-approved'];
+  const readInputs = () => Promise.all([...f.files, 'reviews.json', 'baseline.json', 'team.json'].map(file =>
+    readFile(path.join(f.root, file), 'utf8')));
+  const before = await readInputs();
+  const failed = f.run(1, ...args, '--json');
+  assert.equal(failed.format, 'saylo-review-report/v1');
+  assert.equal(failed.blocked, true);
+  assert.equal(failed.approvalGate.passed, false);
+  assert.deepEqual(failed.approvalGate.entries.map(entry => [entry.locale, entry.id, entry.status, entry.reason]), [
+    ['fr', 'title', 'stale-source', undefined], ['fr', 'added', 'missing-translation', 'MISSING_MESSAGE'],
+    ['fr', 'same', 'unapproved', undefined], ['ko', 'same', 'stale-translation', undefined], ['fr', 'removed', 'removed', undefined],
+    ['fr', 'details', 'missing-translation', 'MISSING_NAMESPACE'], ['de', 'title', 'outside-target', undefined],
+  ]);
+  assert.match(f.run(1, ...args), /approval fr common:title stale-source/);
+  const ordinary = f.run(0, '--json');
+  assert.equal(Object.hasOwn(ordinary, 'approvalGate'), false);
+  assert.deepEqual(await readInputs(), before);
+
+  await f.write(ko, { title: '이전', same: '그대로' });
+  await assign([['ko', 'same']]);
+  const passed = f.run(0, ...args, '--json');
+  assert.deepEqual(passed.approvalGate, { passed: true, entries: [
+    { locale: 'ko', namespace: 'common', id: 'same', status: 'approved' },
+  ] });
+  assert.ok(!passed.changes.some(change => change.key === 'common:same' && change.locales.some(entry => entry.locale === 'ko')));
+
+  await writeFile(path.join(f.root, ko), '{');
+  assert.equal(f.run(1, ...args, '--json').approvalGate.entries[0].status, 'unavailable');
+});
+
+test('the approval gate requires its explicit selection and a configured ledger', async t => {
+  const f = await fixture(t);
+  assert.match(f.run(2, '--require-approved', '--json').error.message, /--selection/);
+  assert.match(f.run(2, '--selection', 'team.json', '--json').error.message, /--require-approved/);
+  assert.match(f.run(2, '--selection', 'team.json', '--require-approved', '--select-work', '--json').error.message, /--select-work/);
+  await f.write('saylo.config.json', { localesDir: 'locales', baseLocale: 'en', baseline: 'baseline.json' });
+  await f.write('team.json', { format: 'saylo-translation-selection/v1', baseLocale: 'en', entries: [] });
+  const args = ['--selection', 'team.json', '--require-approved', '--json'];
+  assert.match(f.run(2, ...args).error.message, /--reviews/);
+  assert.deepEqual(f.run(0, ...args, '--reviews', 'reviews.json').approvalGate, { passed: true, entries: [] });
+});
+
 test('review selections keep JSON, PO and XLIFF work scoped through refresh and import', async t => {
   const f = await fixture(t);
   const [base, fr, ko] = f.files;

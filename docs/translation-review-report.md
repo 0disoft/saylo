@@ -32,3 +32,24 @@ By default, refresh outputs a report containing the new `workfile`. With `--work
 Export and refresh admit current tasks only for the selected identities. Refresh and import both reject workfiles containing an entry outside the selection, even if that entry has an empty draft. Import still checks each edited entry's source and translation checkpoints before `--apply`. Pass the same selection on each command to carry the assignment through the exchange.
 
 The selection works with JSON v1–v3, PO, and XLIFF. For XLIFF export, keep the existing single target option, for example `--locales fr --format xliff`, and use a selection for that locale. Catalog validation still runs with the configured project scope. Omit `--selection` to use the existing whole-workfile workflow.
+
+## Merge work from multiple teams
+
+```sh
+saylo import --file fr-ready.json --file ko-ready.xlf --dry-run --diff
+saylo import --file fr-ready.json --file ko-ready.xlf --apply --json
+```
+
+Repeat `--file` with `import` to plan all edits against one catalog inspection. You can mix JSON, PO, and XLIFF. Entries with the same locale, namespace, key, and checkpoints can supply one completed edit or the same edit more than once. A pending draft with matching checkpoints can accompany a completed edit. If the same entry has different checkpoints or completed edits, the whole batch is blocked and the diagnostic names the workfiles. An import selection applies to every file in the batch.
+
+The combined plan keeps the `saylo-translation-import/v1` report and uses the existing root lock and atomic replacement per catalog file. A late write error reports completed replacements in `writtenFiles`.
+
+## Require approvals in CI
+
+```sh
+saylo review-report --selection fr-team.json --require-approved --json
+```
+
+Use the project's configured baseline and approval ledger or pass `--baseline` and `--reviews`. The `approvalGate` field in the report lists every selected locale and key in selection order. An entry passes when the ledger matches both the current source contract and the target text. The gate distinguishes missing translations, absent approvals, changed source, changed translation, removed source keys, unreadable catalogs, and locales outside the report targets.
+
+Exit 1 means a selected entry failed the gate or the report has a blocking catalog or workfile conflict. Missing or unapproved translations outside the selection can still appear in the report and do not affect the gate. Exit 2 indicates invalid options or inputs. An empty selection passes the approval gate. Use `--select-work` in a separate command to produce a selection file.

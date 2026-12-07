@@ -17,7 +17,8 @@ export interface TranslationImportReport {
   readonly blocked: boolean;
   readonly changes: readonly { readonly locale: string; readonly namespace: string; readonly id: string;
     readonly previousTranslation: string | null; readonly translation: string }[];
-  readonly diagnostics: readonly { readonly code: string; readonly message: string; readonly id?: string }[];
+  readonly diagnostics: readonly { readonly code: string; readonly message: string; readonly id?: string;
+    readonly files?: readonly string[] }[];
   readonly writtenFiles: readonly string[];
 }
 export interface TranslationImportPlan {
@@ -40,10 +41,27 @@ interface ImportPatch {
   readonly values: Record<string, string>;
 }
 
+interface NamedWorkfile {
+  readonly file: string;
+  readonly work: TranslationWorkfile;
+}
+
+interface BatchEntry {
+  entry: TranslationWorkEntry;
+  readonly files: Set<string>;
+  checkpointConflict: boolean;
+  translationConflict: boolean;
+}
+
+function editedTranslation(entry: TranslationWorkEntry): string | null {
+  return entry.translation === entry.originalTranslation ? null : entry.translation;
+}
+
 function selectImportChange(entry: TranslationWorkEntry, targets: ReadonlySet<string>, bases: ReadonlyMap<string, CatalogFile>,
   pairs: ReadonlyMap<string, CatalogFile>, sourceHash: (message: ParsedMessage) => string) {
-  const { locale, namespace, id, translation, originalTranslation } = entry;
-  if (translation === null || translation === originalTranslation) return;
+  const translation = editedTranslation(entry);
+  if (translation === null) return;
+  const { locale, namespace, id, originalTranslation } = entry;
   const key = `${namespace}:${id}`;
   const fail = (code: string, message: string) => ({ error: { code, id: key, message: `${locale} ${key}: ${message}` } });
   if (!targets.has(locale)) return fail('UNKNOWN_TARGET', 'Locale is not a current translation target.');
@@ -91,9 +109,55 @@ function planImportFile(input: CatalogInspection, config: SayloProjectConfig, pa
 /** Validate the entire candidate before any I/O mutation; merge only explicit completed translations. */
 export function planTranslationImport(input: CatalogInspection, checked: CatalogCheckReport,
   config: SayloProjectConfig, work: TranslationWorkfile, selection?: ReadonlySet<string>): TranslationImportPlan {
+  return planImportEntries(input, checked, config, work.entries, selection);
+}
+
+/** Merge proposals by work identity and validate them against one catalog inspection. */
+export function planTranslationImportBatch(input: CatalogInspection, checked: CatalogCheckReport,
+  config: SayloProjectConfig, workfiles: readonly NamedWorkfile[], selection?: ReadonlySet<string>): TranslationImportPlan {
+  const groups = new Map<string, BatchEntry>();
+  for (const { file, work } of workfiles) for (const entry of work.entries) {
+    const identity = workIdentity(entry);
+    const group = groups.get(identity);
+    if (!group) {
+      groups.set(identity, { entry, files: new Set([file]), checkpointConflict: false, translationConflict: false });
+      continue;
+    }
+    group.files.add(file);
+    const prior = group.entry;
+    if (entry.sourceHash !== prior.sourceHash || entry.source !== prior.source || entry.originalTranslation !== prior.originalTranslation) {
+      group.checkpointConflict = true;
+      continue;
+    }
+    const translation = editedTranslation(entry);
+    if (translation === null) continue;
+    const previous = editedTranslation(prior);
+    if (previous === null) group.entry = entry;
+    else if (translation !== previous) group.translationConflict = true;
+  }
+  const entries: TranslationWorkEntry[] = [], conflicts: ImportDiagnostic[] = [];
+  for (const group of groups.values()) {
+    const { entry, checkpointConflict, translationConflict } = group;
+    if (!checkpointConflict && !translationConflict) {
+      entries.push(entry);
+      continue;
+    }
+    const { locale, namespace, id: messageId } = entry;
+    const id = `${namespace}:${messageId}`;
+    const files = [...group.files];
+    const reason = checkpointConflict ? 'different source or original translation checkpoints' : 'different proposed translations';
+    conflicts.push({ code: checkpointConflict ? 'BATCH_CHECKPOINT_CONFLICT' : 'BATCH_TRANSLATION_CONFLICT', id, files,
+      message: `${locale} ${id}: Workfiles have ${reason}: ${files.map(file => JSON.stringify(file)).join(', ')}.` });
+  }
+  return planImportEntries(input, checked, config, entries, selection, conflicts);
+}
+
+function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport, config: SayloProjectConfig,
+  entries: readonly TranslationWorkEntry[], selection?: ReadonlySet<string>, conflicts: readonly ImportDiagnostic[] = []): TranslationImportPlan {
   const diagnostics: ImportDiagnostic[] = checked.diagnostics
     .filter(issue => issue.severity === 'error' && !IMPORT_REPAIRABLE_ISSUES.has(issue.code))
     .map(issue => ({ code: issue.code, message: `${issue.sourceName}: ${issue.message}` }));
+  for (const conflict of conflicts) diagnostics.push(conflict);
   const changes: ImportChange[] = [], files: ImportFile[] = [];
   const guards = new Map<string, ImportGuard>(), patches = new Map<string, ImportPatch>();
   const targets = new Set(checked.locales);
@@ -107,7 +171,7 @@ export function planTranslationImport(input: CatalogInspection, checked: Catalog
     hashes.set(message, hash);
     return hash;
   };
-  for (const entry of work.entries) {
+  for (const entry of entries) {
     if (selection !== undefined && !selection.has(workIdentity(entry))) {
       const id = `${entry.namespace}:${entry.id}`;
       diagnostics.push({ code: 'OUTSIDE_SELECTION', id, message: `${entry.locale} ${id}: Work entry is outside the translation selection.` });

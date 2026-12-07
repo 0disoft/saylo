@@ -189,6 +189,8 @@ npx --no-install saylo export --with-context --config saylo.config.json > transl
 
 `import` requires `--file` and exactly one of `--dry-run` or `--apply`. `--dry-run --json` prints only the validation result and the list of changes, and `--apply --json` writes translations that pass validation to the catalogs.
 
+Repeat `--file` to plan work from several teams together. The same catalog snapshot and optional `--selection` apply to the entire batch. Conflicting edits or checkpoints block the batch and identify the workfiles in the diagnostics. [Batch import and CI review](../../docs/translation-review-report.md#merge-work-from-multiple-teams)
+
 ```sh
 npx --no-install saylo import --file translation-work.json --dry-run --json
 npx --no-install saylo import --file translation-work.json --apply --json
@@ -269,6 +271,8 @@ Exit codes are: `check` 0 when normal and 1 when there are diagnostics; `sync` 0
 Export one target locale per XLIFF file with `saylo export --format xliff --locales fr --out-file fr.xlf`. The same `import`, `refresh`, and `approve` commands read `.xlf` and `.xliff` workfiles. See the [XLIFF profile and roundtrip guide](../../docs/translation-xliff.md).
 
 Run `saylo review-report --baseline baseline.json --json` to see which keys and locales need attention. Supply `--file` to compare a draft and `--key-usage` to attach Vite evidence. See the [translation review report guide](../../docs/translation-review-report.md).
+
+To require current approvals in CI, use `review-report --selection team.json --require-approved` with a baseline and approval ledger. [CI approval gate](../../docs/translation-review-report.md#require-approvals-in-ci)
 
 ### Generating types with the existing arguments
 
