@@ -90,12 +90,16 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
   return value as unknown as TranslationWorkfile;
 }
 
-export async function readTranslationWorkfile(filename: string, baseLocale: string): Promise<TranslationWorkfile> {
+export async function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string): Promise<TranslationWorkfile> {
   try {
     if (/\.(?:xlf|xliff)$/i.test(filename)) {
-      const bytes = await readFile(filename);
-      return (await import('./catalog-xliff.js')).parseTranslationXliff(new TextDecoder('utf-8', { fatal: true }).decode(bytes), baseLocale);
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const source = decoder.decode(await readFile(filename));
+      const xliff = await import('./catalog-xliff.js');
+      return xliffCheckpoint === undefined ? xliff.parseTranslationXliff(source, baseLocale)
+        : xliff.parseTranslationXliffExchange(source, decoder.decode(await readFile(xliffCheckpoint)), baseLocale);
     }
+    if (xliffCheckpoint !== undefined) throw new Error('A separate XLIFF checkpoint requires an .xlf or .xliff input.');
     const source = await readFile(filename, 'utf8');
     return filename.endsWith('.po') ? (await import('./catalog-po.js')).parseTranslationPo(source, baseLocale)
       : parseTranslationWorkfile(source, baseLocale);

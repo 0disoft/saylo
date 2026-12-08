@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="fr">
+  <file id="saylo-fc7602e25f40140eed49db1c98d61fa67f42ea110ca0bf12d5d17cbe2d00b8e4">
+    <unit id="u-2b15d961b644641ba585bdf8a52523f17f983dac7b8d9160a3701681fc840dfd" canResegment="no">
+      <notes>
+        <note category="key">common:blank</note>
+      </notes>
+      <segment state="translated">
+        <source xml:space="preserve">Display label</source>
+        <target xml:space="preserve"/>
+      </segment>
+    </unit>
+    <unit id="u-e7a307dfff3c699ee15e5fe1d7690d926cf2d6ce8b6e961d489d8b7237ea3820" canResegment="no">
+      <notes>
+        <note category="key">common:pending</note>
+      </notes>
+      <segment state="initial">
+        <source xml:space="preserve">Pending action</source>
+      </segment>
+    </unit>
+    <unit id="u-6d419a750887c9c63ed33376de2f3ef37df76a7ccbee8fd65c5fde7f28ffe105" canResegment="no">
+      <notes>
+        <note category="key">common:plural</note>
+        <note category="arguments">count: number</note>
+      </notes>
+      <segment state="translated">
+        <source xml:space="preserve">{count, plural, one {One cart} other {# carts}}</source>
+        <target xml:space="preserve" state="translated">{count, plural, one {Un article} other {# articles}}</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>

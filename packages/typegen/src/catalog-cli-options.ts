@@ -32,6 +32,7 @@ Options:
   --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
   --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
+  --xliff-checkpoint <file.json> Export a separate checkpoint with --out-file or read it with one XLIFF workfile.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
   --select-work              Emit the review's translation selection as JSON (review-report only).
   --selection <file.json>    Scope export/refresh/import or review-report --require-approved.
@@ -61,7 +62,8 @@ export function parseCatalogArguments(args: readonly string[]) {
     file: { type: 'string', multiple: true }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
-    format: { type: 'string' }, 'key-usage': { type: 'string' }, 'select-work': { type: 'boolean' }, selection: { type: 'string' },
+    format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'key-usage': { type: 'string' },
+    'select-work': { type: 'boolean' }, selection: { type: 'string' },
     'require-approved': { type: 'boolean' },
     'plan-id': { type: 'boolean' }, 'expect-plan': { type: 'string' },
   } });
@@ -91,6 +93,15 @@ export function parseCatalogArguments(args: readonly string[]) {
     throw new CatalogUsageError('XLIFF export requires exactly one target locale with --locales.');
   if (values.format === 'xliff' && values.json && values['out-file'] === undefined)
     throw new CatalogUsageError('XLIFF stdout cannot also be JSON. Use --out-file for a JSON write report.');
+  if (values['xliff-checkpoint'] !== undefined) {
+    if (!values['xliff-checkpoint'].endsWith('.json')) throw new CatalogUsageError('--xliff-checkpoint must name a .json file.');
+    if (command === 'export') {
+      if (values.format !== 'xliff' || !values['out-file'])
+        throw new CatalogUsageError('Exporting a separate XLIFF checkpoint requires --format xliff and --out-file.');
+    } else if (!['import', 'approve', 'refresh', 'review-report'].includes(command) || files.length !== 1 ||
+        !/\.(?:xlf|xliff)$/i.test(files[0]!))
+      throw new CatalogUsageError('--xliff-checkpoint requires exactly one .xlf or .xliff --file on import, approve, refresh or review-report.');
+  }
   if (values['key-usage'] !== undefined && command !== 'review-report')
     throw new CatalogUsageError('--key-usage is only supported with review-report.');
   if (values['select-work'] && command !== 'review-report')

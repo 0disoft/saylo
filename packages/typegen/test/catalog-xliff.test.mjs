@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseTranslationXliff, serializeTranslationXliff } from '../dist/catalog-xliff.js';
+import { parseTranslationXliff, parseTranslationXliffExchange, serializeTranslationXliff, serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
 
 const icu = ' \t한글 😀 "\r\n<link>{count, plural, one {one} other {#}}</link> & help ';
 const work = () => ({
@@ -49,6 +49,33 @@ test('XLIFF rejects incompatible structure, altered identity and XML outside the
   assert.throws(() => serializeTranslationXliff(original, 'fr'), /XML 1.0 cannot represent/);
 });
 
+test('plain XLIFF binds the local checkpoint and retains empty, pending and ICU targets', () => {
+  const original = work();
+  const { source, checkpoint } = serializeTranslationXliffExchange(original, 'fr');
+  const read = (xml = source, local = checkpoint) => parseTranslationXliffExchange(xml, JSON.stringify(local), 'en');
+  const units = input => [...input.matchAll(/<unit .*?<\/unit>/gs)].map(match => match[0]);
+  const ids = input => [...input.matchAll(/<unit id="([^"]+)"/g)].map(match => match[1]);
+  assert.doesNotMatch(source, /mda:|originalTranslation|sourceHash/);
+  assert.deepEqual(checkpoint.work.entries.map(entry => entry.translation), [null, null, null]);
+  assert.deepEqual(read(), original);
+  assert.deepEqual(ids(source), ids(serializeTranslationXliff(original, 'fr')));
+  const blocks = units(source);
+  const reordered = source.replace(/<unit .*<\/unit>/s, blocks.toReversed().join('\n'));
+  assert.deepEqual(read(reordered.replaceAll(/<notes>[\s\S]*?<\/notes>/g, '')), original);
+  assert.throws(() => parseTranslationXliff(source, 'en'), /separate checkpoint/);
+  assert.throws(() => read(serializeTranslationXliff(original, 'fr')), /does not match/);
+  assert.throws(() => read(source.replace(blocks[0], blocks[1])), /duplicate/);
+  assert.throws(() => read(source.replace(blocks[0], '')), /missing expected/);
+  assert.throws(() => read(source.replace(ids(source)[0], 'unknown')), /unknown/i);
+  assert.throws(() => read(source.replace('trgLang="fr"', 'trgLang="de"')), /target language/);
+  assert.throws(() => read(source.replace(' &amp; help ', ' &amp; changed ')), /Source differs/);
+  original.entries[0].originalTranslation = 'Updated in another export';
+  const other = serializeTranslationXliffExchange(original, 'fr');
+  assert.deepEqual(ids(source), ids(other.source));
+  assert.throws(() => read(source, other.checkpoint), /does not match/);
+});
+
+
 test('XLIFF CLI checks both checkpoints, previews ICU changes and keeps approval explicit', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -91,4 +118,61 @@ test('XLIFF CLI checks both checkpoints, previews ICU changes and keeps approval
   assert.equal(run(0, 'check').diagnostics.length, 0);
   await writeFile(path.join(root, 'broken.xlf'), Uint8Array.of(0xC0, 0xAF));
   assert.match(run(2, 'import', '--file', 'broken.xlf', '--dry-run').error.message, /UTF-8|utf-8/);
+});
+
+test('plain XLIFF CLI pairs files before writing and requires a fresh import plan and explicit approval', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-exchange-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const locale of ['en', 'fr']) await mkdir(path.join(root, 'locales', locale), { recursive: true });
+  const write = (name, value) => writeFile(path.join(root, name), JSON.stringify(value));
+  const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
+  const run = (expected, ...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const en = 'locales/en/common.json';
+  const fr = 'locales/fr/common.json';
+  const source = '{count, plural, one {One cart} other {# carts}}';
+  const old = '{count, plural, one {Un panier} other {# paniers}}';
+  const edited = '{count, plural, one {Un article} other {# articles}}';
+  const checkpoint = ['--xliff-checkpoint', 'work.checkpoint.json'];
+  const exportArgs = ['--format', 'xliff', '--locales', 'fr'];
+  const readArgs = ['--file', 'work.xlf', ...checkpoint];
+  await write('saylo.config.json', { localesDir: 'locales', baseLocale: 'en', reviews: 'reviews.json' });
+  await write(en, { blank: 'Display label', pending: 'Pending action', plural: source });
+  await write(fr, { blank: '', plural: old });
+  assert.match(run(2, 'export', ...exportArgs, ...checkpoint).error.message, /out-file/);
+  await write('work.checkpoint.json', { existing: true });
+  assert.match(run(2, 'export', ...exportArgs, '--out-file', 'work.xlf', ...checkpoint).error.message, /exists/);
+  await assert.rejects(readFile(path.join(root, 'work.xlf')), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'work.checkpoint.json'), 'utf8')), { existing: true });
+  await rm(path.join(root, 'work.checkpoint.json'));
+  assert.deepEqual(run(0, 'export', ...exportArgs, '--out-file', 'work.xlf', ...checkpoint).writtenFiles.map(file => path.basename(file)), ['work.checkpoint.json', 'work.xlf']);
+  assert.match(run(2, 'export', ...exportArgs, '--out-file', 'work.xlf', '--xliff-checkpoint', 'other.json').error.message, /exists/);
+  await assert.rejects(readFile(path.join(root, 'other.json')), { code: 'ENOENT' });
+  assert.match(run(2, 'import', '--file', 'work.xlf', '--file', 'other.xlf', ...checkpoint, '--dry-run').error.message, /exactly one/);
+  assert.match(run(2, 'import', '--file', 'work.xlf', '--dry-run').error.message, /separate checkpoint/);
+  const returned = await readFile(new URL('./fixtures/weblate-2026.12.1-fr.xlf', import.meta.url), 'utf8');
+  const xmlWith = translation => returned.replace(edited + '</target>', translation + '</target>');
+  await writeFile(path.join(root, 'work.xlf'), xmlWith(edited));
+  const preview = run(0, 'import', ...readArgs, '--dry-run', '--diff', '--plan-id');
+  assert.equal(preview.changes.length, 1);
+  assert.ok(preview.diff.includes(edited));
+  assert.deepEqual(preview.writtenFiles, []);
+  await writeFile(path.join(root, 'work.xlf'), xmlWith(edited.replace('article', 'objet')));
+  assert.equal(run(1, 'import', ...readArgs, '--apply', '--expect-plan', preview.planId).diagnostics[0].code, 'IMPORT_PLAN_CHANGED');
+  await writeFile(path.join(root, 'work.xlf'), xmlWith(edited));
+  await write(en, { blank: 'Display label', pending: 'Pending action', plural: 'Revised ' + source });
+  assert.equal(run(1, 'import', ...readArgs, '--apply').diagnostics[0].code, 'SOURCE_CONFLICT');
+  await write(en, { blank: 'Display label', pending: 'Pending action', plural: source });
+  await write(fr, { blank: '', plural: 'Revised ' + old });
+  assert.equal(run(1, 'import', ...readArgs, '--apply').diagnostics[0].code, 'TRANSLATION_CONFLICT');
+  await write(fr, { blank: '', plural: old });
+  assert.equal(run(0, 'import', ...readArgs, '--apply', '--expect-plan', preview.planId).changes[0].translation, edited);
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, fr), 'utf8')), { blank: '', plural: edited });
+  await assert.rejects(readFile(path.join(root, 'reviews.json')), { code: 'ENOENT' });
+  assert.equal(run(0, 'approve', ...readArgs, '--apply').changes.length, 2);
+  await writeFile(path.join(root, 'invalid.json'), Uint8Array.of(0xC0, 0xAF));
+  assert.match(run(2, 'import', '--file', 'work.xlf', '--xliff-checkpoint', 'invalid.json', '--dry-run').error.message, /UTF-8|utf-8/);
 });

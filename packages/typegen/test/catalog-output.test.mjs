@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { CatalogOutputError, writeCatalogOutput } from '../dist/catalog-output.js';
+import { CatalogOutputError, writeCatalogOutput, writeXliffExchangeOutput } from '../dist/catalog-output.js';
 import { inspectProject } from '../dist/catalog-audit.js';
 import { createTranslationWorkfile } from '../dist/catalog-workfile.js';
 
@@ -150,4 +150,22 @@ test('CLI output cancellation cleans staged files and reports already-published 
     else assert.equal(JSON.parse(await readFile(path.join(f.root, filename), 'utf8')).format, 'saylo-translation-work/v1');
     await f.clean();
   }
+});
+
+test('two-file XLIFF output reports a published checkpoint when a competing writer claims the XLIFF path', async t => {
+  const f = await fixture(t);
+  const checkpoint = path.join(f.root, 'checkpoint.json');
+  const xliff = path.join(f.root, 'work.xlf');
+  const value = { complete: true };
+  await assert.rejects(writeXliffExchangeOutput(xliff, '<xliff/>', checkpoint, value, {
+    ...f.options,
+    publish: async (temp, target) => {
+      if (target === xliff) await writeFile(target, 'other writer', { flag: 'wx' });
+      await link(temp, target);
+    },
+  }), error => error instanceof CatalogOutputError && error.cause.code === 'EEXIST' &&
+    error.writtenFiles.length === 1 && error.writtenFiles[0] === checkpoint);
+  assert.deepEqual(JSON.parse(await readFile(checkpoint, 'utf8')), value);
+  assert.equal(await readFile(xliff, 'utf8'), 'other writer');
+  await f.clean();
 });

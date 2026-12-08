@@ -17,7 +17,7 @@ import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval, ReviewApprovalWriteError } from './review-write.js';
 import { refreshTranslationWorkfile } from './catalog-refresh.js';
 import { CommandInterruptedError, createCliCancellation } from './cli-cancellation.js';
-import { CatalogOutputError, writeCatalogOutput, writeCatalogTextOutput } from './catalog-output.js';
+import { CatalogOutputError, writeCatalogOutput, writeCatalogTextOutput, writeXliffExchangeOutput } from './catalog-output.js';
 import { InitApplyError } from './init-error.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { serializeTranslationPo } from './catalog-po.js';
@@ -69,10 +69,12 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       : await readTranslationSelection(values.selection, config.baseLocale, command === 'export' ? report.locales : undefined);
     const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined,
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
+    const xliffCheckpoint = values['xliff-checkpoint'];
+    const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
-      const outputText = po ? serializeTranslationPo(value as TranslationWorkfile) : canSave && xliffLocale
+      const outputText = po ? serializeTranslationPo(value as TranslationWorkfile) : canSave && xliffLocale && xliffCheckpoint === undefined
         ? (await import('./catalog-xliff.js')).serializeTranslationXliff(value as TranslationWorkfile, xliffLocale) : undefined;
       if (values['out-file'] === undefined || !canSave) {
         cancellation?.throwIfCancelled();
@@ -81,10 +83,16 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         return;
       }
       const protectedFiles = [filename, values.file, values.metadata, values.selection, values['key-usage'],
+        command === 'export' ? undefined : xliffCheckpoint,
         command === 'snapshot' ? undefined : config.baseline, approvals?.file]
         .filter((file): file is string => file !== undefined);
       const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal };
-      const writtenFiles = outputText === undefined ? await writeCatalogOutput(values['out-file'], value, options)
+      let writtenFiles: readonly string[];
+      if (xliffLocale && xliffCheckpoint !== undefined) {
+        const { serializeTranslationXliffExchange } = await import('./catalog-xliff.js');
+        const exchange = serializeTranslationXliffExchange(value as TranslationWorkfile, xliffLocale);
+        writtenFiles = await writeXliffExchangeOutput(values['out-file'], exchange.source, xliffCheckpoint, exchange.checkpoint, options);
+      } else writtenFiles = outputText === undefined ? await writeCatalogOutput(values['out-file'], value, options)
         : await writeCatalogTextOutput(values['out-file'], outputText, options, xliffLocale ? 'xliff' : 'po');
       cancellation!.throwIfCancelled(writtenFiles);
       console.log(JSON.stringify({ format: 'saylo-file-output/v1', command, writtenFiles, blocked }));
@@ -92,7 +100,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     if (command === 'review-report') {
       const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage, selectReviewWork } = await import('./catalog-review-report.js');
       const [work, usage, approvalSelection] = await Promise.all([
-        values.file === undefined ? undefined : readTranslationWorkfile(values.file, config.baseLocale),
+        values.file === undefined ? undefined : readWork(values.file),
         values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
         values['require-approved'] ? readTranslationSelectionEntries(values.selection!, config.baseLocale) : undefined,
       ]);
@@ -104,7 +112,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       else console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'refresh') {
-      const work = await readTranslationWorkfile(values.file!, config.baseLocale);
+      const work = await readWork(values.file!);
       const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions, index);
       if (values['workfile-only']) {
         const ready = result.blocked ? null : result.workfile;
@@ -112,7 +120,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       } else await emitJson(result, result.blocked, result.workfile !== null);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'approve') {
-      const work = await readTranslationWorkfile(values.file!, config.baseLocale);
+      const work = await readWork(values.file!);
       cancellation?.throwIfCancelled();
       const plan = planReviewApproval(inspected.inspection, report, work, approvals!, values.reviewer === undefined ? {} : {
         reviewer: values.reviewer, reviewedAt: values['reviewed-at'] ?? new Date().toISOString() });
@@ -121,7 +129,8 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       console.log(json ? JSON.stringify(result) : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'import') {
-      const work = await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal);
+      const work = xliffCheckpoint === undefined ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
+        : [{ file: values.file!, work: await readWork(values.file!) }];
       cancellation?.throwIfCancelled();
       const plan = work.length === 1 ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
         : planTranslationImportBatch(inspected.inspection, report, config, work, selection);

@@ -10,6 +10,14 @@ const CHECKPOINT = 'saylo-checkpoint';
 const invalid = (message: string) => new TypeError(`XLIFF 2.0: ${message}`);
 const unitId = (locale: unknown, namespace: unknown, id: unknown) =>
   'u-' + createHash('sha256').update(JSON.stringify([locale, namespace, id])).digest('hex');
+const checkpointFormat = 'saylo-xliff-checkpoint/v1';
+interface XliffCheckpoint {
+  readonly format: typeof checkpointFormat;
+  readonly locale: string;
+  readonly work: TranslationWorkfile;
+}
+const checkpointId = (checkpoint: XliffCheckpoint) =>
+  'saylo-' + createHash('sha256').update(JSON.stringify(checkpoint)).digest('hex');
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\r': '&#13;' };
 
 function xml(text: string) {
@@ -34,21 +42,38 @@ function contextNotes(entry: TranslationWorkEntry) {
   return notes;
 }
 
-/** One bilingual document and one unsegmented ICU message per unit. */
-export function serializeTranslationXliff(work: TranslationWorkfile, locale: string): string {
+function localeWork(work: TranslationWorkfile, locale: string) {
   const entries = work.entries.filter(entry => entry.locale === locale);
   if (entries.length === 0) throw invalid(`There are no translation tasks for ${JSON.stringify(locale)}.`);
-  parseTranslationWorkfile(JSON.stringify({ ...work, entries }), work.baseLocale);
+  return parseTranslationWorkfile(JSON.stringify({ ...work, entries }), work.baseLocale);
+}
+
+/** One bilingual document and one unsegmented ICU message per unit. */
+export function serializeTranslationXliff(work: TranslationWorkfile, locale: string): string {
+  return serializeDocument(localeWork(work, locale), locale);
+}
+
+/** Pair a plain bilingual file with an immutable local checkpoint. */
+export function serializeTranslationXliffExchange(work: TranslationWorkfile, locale: string) {
+  const selected = localeWork(work, locale);
+  const checkpoint: XliffCheckpoint = { format: checkpointFormat, locale,
+    work: { ...selected, entries: selected.entries.map(entry => ({ ...entry, translation: null })) } };
+  return { source: serializeDocument(selected, locale, checkpointId(checkpoint)), checkpoint };
+}
+
+function serializeDocument(work: TranslationWorkfile, locale: string, externalId?: string): string {
+  const metadataNamespace = externalId ? '' : ` xmlns:mda="${METADATA}"`;
   const lines = ['<?xml version="1.0" encoding="UTF-8"?>',
-    `<xliff xmlns="${XLIFF}" xmlns:mda="${METADATA}" version="2.0" srcLang="${xml(work.baseLocale)}" trgLang="${xml(locale)}">`,
-    '  <file id="saylo">'];
-  for (const entry of entries) {
+    `<xliff xmlns="${XLIFF}"${metadataNamespace} version="2.0" srcLang="${xml(work.baseLocale)}" trgLang="${xml(locale)}">`,
+    `  <file id="${externalId ?? 'saylo'}">`];
+  for (const entry of work.entries) {
     const { source, translation, ...checkpoint } = entry;
-    // JSON also preserves CRLF, empty targets and forbidden XML controls in the checkpoint.
-    const meta = xml(JSON.stringify({ format: work.format, baseLocale: work.baseLocale, entry: checkpoint }));
-    lines.push(`    <unit id="${unitId(entry.locale, entry.namespace, entry.id)}" canResegment="no">`,
-      `      <mda:metadata><mda:metaGroup category="${CHECKPOINT}"><mda:meta type="workfile">${meta}</mda:meta></mda:metaGroup></mda:metadata>`,
-      `      <notes><note category="key">${xml(`${entry.namespace}:${entry.id}`)}</note>`);
+    lines.push(`    <unit id="${unitId(entry.locale, entry.namespace, entry.id)}" canResegment="no">`);
+    if (!externalId) {
+      const meta = xml(JSON.stringify({ format: work.format, baseLocale: work.baseLocale, entry: checkpoint }));
+      lines.push(`      <mda:metadata><mda:metaGroup category="${CHECKPOINT}"><mda:meta type="workfile">${meta}</mda:meta></mda:metaGroup></mda:metadata>`);
+    }
+    lines.push(`      <notes><note category="key">${xml(`${entry.namespace}:${entry.id}`)}</note>`);
     for (const [category, text] of contextNotes(entry)) lines.push(`        <note category="${category}">${xml(text)}</note>`);
     lines.push('      </notes>', `      <segment state="${translation === null ? 'initial' : 'translated'}">`,
       `        <source xml:space="preserve">${xml(source)}</source>`);
@@ -114,18 +139,35 @@ function parseDocument(source: string) {
   return root;
 }
 
-export function parseTranslationXliff(source: string, baseLocale: string): TranslationWorkfile {
+function bilingualFile(source: string, baseLocale: string) {
   const root = parseDocument(source);
   const locale = attr(root, 'trgLang');
   if (attr(root, 'version') !== '2.0' || attr(root, 'srcLang') !== baseLocale || !locale || locale === baseLocale)
     throw invalid('Expected version 2.0 and matching source and target language fields.');
   const file = one(root, 'file');
-  if (attr(file, 'id') !== 'saylo' || attr(file, 'translate') === 'no' || !file.children.length)
+  if (attr(file, 'translate') === 'no' || !file.children.length)
     throw invalid('Expected the bilingual Saylo file and at least one unit.');
+  return { file, locale };
+}
+
+function readSegment(unit: Element, baseLocale: string, locale: string) {
+  if (attr(unit, 'translate') === 'no') throw invalid('A work unit cannot be marked non-translatable.');
+  one(unit, 'notes', true);
+  const segment = one(unit, 'segment');
+  const original = one(segment, 'source');
+  const target = one(segment, 'target', true);
+  const state = attr(segment, 'state') ?? 'initial';
+  if (!['initial', 'translated', 'reviewed', 'final'].includes(state) || (state !== 'initial' && !target) ||
+      (attr(original, 'xml:lang') ?? baseLocale) !== baseLocale || (target && (attr(target, 'xml:lang') ?? locale) !== locale) ||
+      (target && (attr(target, 'order') ?? '1') !== '1')) throw invalid('Invalid segment state, language or target order.');
+  return { source: original.text.join(''), translation: state === 'initial' ? null : target!.text.join('') };
+}
+
+export function parseTranslationXliff(source: string, baseLocale: string): TranslationWorkfile {
+  const { file, locale } = bilingualFile(source, baseLocale);
+  if (attr(file, 'id') !== 'saylo') throw invalid('Expected the bilingual Saylo file or its separate checkpoint.');
   let format: string | undefined;
   const entries = file.children.map(unit => {
-    if (attr(unit, 'translate') === 'no') throw invalid('A work unit cannot be marked non-translatable.');
-    one(unit, 'notes', true);
     const group = one(one(unit, 'metadata'), 'metaGroup');
     const meta = one(group, 'meta');
     if (attr(group, 'category') !== CHECKPOINT || attr(meta, 'type') !== 'workfile') throw invalid('Missing Saylo unit checkpoint.');
@@ -137,14 +179,32 @@ export function parseTranslationXliff(source: string, baseLocale: string): Trans
         attr(unit, 'id') !== unitId(entry.locale, entry.namespace, entry.id))
       throw invalid('Unit identity, language or workfile checkpoint differs.');
     format = checkpoint.format;
-    const segment = one(unit, 'segment');
-    const original = one(segment, 'source');
-    const target = one(segment, 'target', true);
-    const state = attr(segment, 'state') ?? 'initial';
-    if (!['initial', 'translated', 'reviewed', 'final'].includes(state) || (state !== 'initial' && !target) ||
-        (attr(original, 'xml:lang') ?? baseLocale) !== baseLocale || (target && (attr(target, 'xml:lang') ?? locale) !== locale) ||
-        (target && (attr(target, 'order') ?? '1') !== '1')) throw invalid('Invalid segment state, language or target order.');
-    return { ...entry, source: original.text.join(''), translation: state === 'initial' ? null : target!.text.join('') };
+    return { ...entry, ...readSegment(unit, baseLocale, locale) };
   });
   return parseTranslationWorkfile(JSON.stringify({ format, baseLocale, entries }), baseLocale);
+}
+
+export function parseTranslationXliffExchange(source: string, checkpointSource: string, baseLocale: string): TranslationWorkfile {
+  const { file, locale } = bilingualFile(source, baseLocale);
+  const raw = JSON.parse(checkpointSource.replace(/^\uFEFF/, ''));
+  if (!raw || Array.isArray(raw) || typeof raw !== 'object' || Object.keys(raw).length !== 3 ||
+      raw.format !== checkpointFormat || raw.locale !== locale || !Object.hasOwn(raw, 'work'))
+    throw invalid('Invalid external checkpoint format or target language.');
+  const work = parseTranslationWorkfile(JSON.stringify(raw.work), baseLocale);
+  if (attr(file, 'id') !== checkpointId({ format: checkpointFormat, locale, work }) ||
+      !work.entries.length || work.entries.some(entry => entry.locale !== locale || entry.translation !== null))
+    throw invalid('The XLIFF file does not match its external checkpoint.');
+  const expected = new Map(work.entries.map(entry => [unitId(entry.locale, entry.namespace, entry.id), entry]));
+  const translations = new Map<string, string | null>();
+  for (const unit of file.children) {
+    const id = attr(unit, 'id') ?? '';
+    const entry = expected.get(id);
+    if (!entry || translations.has(id)) throw invalid('Unknown or duplicate external work unit.');
+    if (one(unit, 'metadata', true)) throw invalid('External work units must use their separate checkpoint.');
+    const segment = readSegment(unit, baseLocale, locale);
+    if (segment.source !== entry.source) throw invalid(`Source differs for ${entry.namespace}:${entry.id}.`);
+    translations.set(id, segment.translation);
+  }
+  if (translations.size !== expected.size) throw invalid('The XLIFF file is missing expected work units.');
+  return { ...work, entries: [...expected].map(([id, entry]) => ({ ...entry, translation: translations.get(id)! })) };
 }
