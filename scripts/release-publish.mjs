@@ -1,22 +1,17 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { checkRelease, packageIds, releaseInput, repository } from './release-check.mjs';
+import { readVerifiedTarballs } from './pack-tarballs.mjs';
+import { assertReleaseVerification } from './release-artifacts.mjs';
 
 const input = releaseInput();
 await checkRelease(input);
 const artifacts = path.join(repository, '.release/npm');
-const packs = JSON.parse(await readFile(path.join(artifacts, 'manifest.json'), 'utf8'));
-assert.deepEqual(packs.map(pack => pack.name).sort(), packageIds.map(id => `@0disoft/saylo-${id}`).sort());
-for (const pack of packs) {
-  assert.equal(pack.version, input.version);
-  assert.equal(pack.filename, `0disoft-saylo-${pack.name.split('saylo-')[1]}-${input.version}.tgz`);
-  const bytes = await readFile(path.join(artifacts, pack.filename));
-  assert.equal(`sha512-${createHash('sha512').update(bytes).digest('base64')}`, pack.integrity, 'Artifact integrity changed.');
-}
+const { packs, manifest, files } = await readVerifiedTarballs(artifacts, input.version);
 if (!input.publish) {
   console.log(`[release] Dry run: validated ${packs.length} artifacts for ${input.tag}; no registry writes.`);
 } else {
@@ -27,6 +22,7 @@ if (!input.publish) {
   assert.ok(process.env.npm_execpath, 'Use npm run release:publish.');
   const provenance = process.env.NPM_CONFIG_PROVENANCE;
   assert.ok(['true', 'false'].includes(provenance), 'The workflow must set provenance according to repository visibility.');
+  await assertReleaseVerification(artifacts, input, manifest);
   const exec = promisify(execFile);
   const published = new Set();
   // Check every package before the first write. Only an identical artifact may be skipped.
@@ -41,12 +37,22 @@ if (!input.publish) {
     assert.equal(metadata['dist-tags']?.[input.tag], input.version, `${pack.name}: existing version has a different dist-tag. Resolve the tag before retrying.`);
     published.add(pack.name);
   }
-  for (const id of packageIds) {
-    const pack = packs.find(entry => entry.name === `@0disoft/saylo-${id}`);
-    if (published.has(pack.name)) { console.log(`[release] Skipping identical published version: ${pack.name}`); continue; }
-    const result = await exec(process.execPath, [process.env.npm_execpath, 'publish', path.join(artifacts, pack.filename),
-      '--access', 'public', '--tag', input.tag, `--provenance=${provenance}`, '--ignore-scripts', '--registry', 'https://registry.npmjs.org/'],
-      { cwd: repository, windowsHide: true, maxBuffer: 1024 * 1024 });
-    console.log(result.stdout.trim());
+  // Submit the verified bytes even if the workspace artifact directory changes during registry reads.
+  const parent = path.resolve(os.tmpdir());
+  const staged = await mkdtemp(path.join(parent, 'saylo-publish-'));
+  try {
+    for (const { filename, bytes } of files) await writeFile(path.join(staged, filename), bytes, { flag: 'wx' });
+    for (const id of packageIds) {
+      const pack = packs.find(entry => entry.name === `@0disoft/saylo-${id}`);
+      if (published.has(pack.name)) { console.log(`[release] Skipping identical published version: ${pack.name}`); continue; }
+      const result = await exec(process.execPath, [process.env.npm_execpath, 'publish', path.join(staged, pack.filename),
+        '--access', 'public', '--tag', input.tag, `--provenance=${provenance}`, '--ignore-scripts', '--registry', 'https://registry.npmjs.org/'],
+        { cwd: repository, windowsHide: true, maxBuffer: 1024 * 1024 });
+      console.log(result.stdout.trim());
+    }
+  } finally {
+    assert.equal(path.dirname(path.resolve(staged)), parent);
+    assert.ok(path.basename(staged).startsWith('saylo-publish-'));
+    await rm(staged, { recursive: true, force: true });
   }
 }

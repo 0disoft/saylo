@@ -97,3 +97,15 @@ export interface I18n<S extends Schema = Schema> {
   refresh(options?: I18nRequestOptions): Promise<void>;
   dispose(): void;
 }
+
+export interface CatalogPrefetchOptions {
+  /** Defaults to the currently rendered locale. */
+  readonly locale?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** Implemented by createI18n; existing adapters can keep accepting I18n. */
+export interface PrefetchingI18n<S extends Schema = Schema> extends I18n<S> {
+  /** Warm the catalog cache for a possible navigation without changing desired or rendered state. */
+  prefetchNamespaces(namespaces: readonly string[], options?: CatalogPrefetchOptions): Promise<void>;
+}

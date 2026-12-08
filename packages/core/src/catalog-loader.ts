@@ -1,16 +1,25 @@
 import { CatalogLoadError } from './loading-errors.js';
 import { acceptOutcome, keyId, metadata, stamp } from './loading-registry.js';
 import type { CatalogKey, CatalogManifest, CatalogOutcome, CatalogSchedule, CatalogSource } from './loading-types.js';
-import { scheduleCatalog } from './loading-runtime.js';
+import { aborted, scheduleCatalog } from './loading-runtime.js';
 import { CatalogLoadQueue } from './loading-queue.js';
+import type { BackgroundCatalogLoad } from './loading-queue.js';
 import { catalogCacheLimit } from './loading-policy.js';
 
 interface Flight {
   readonly key: CatalogKey;
   readonly version: string;
   readonly promise: Promise<CatalogOutcome>;
+  readonly priority?: BackgroundCatalogLoad;
+  foreground: boolean;
+  prefetchers: number;
   started: boolean;
   cancel(reason: unknown): void;
+}
+
+interface PrefetchRequest {
+  readonly signal: AbortSignal | undefined;
+  readonly cancellations: Set<(reason: unknown) => void>;
 }
 
 export interface CatalogLoaderCacheOptions {
@@ -49,7 +58,7 @@ export class CatalogLoader {
     if (!this.flights.size) return;
     const required = new Set(keys.map(keyId));
     for (const flight of this.flights.values()) {
-      if (!flight.started && !required.has(keyId(flight.key)))
+      if (!flight.started && !flight.prefetchers && !required.has(keyId(flight.key)))
         flight.cancel(new CatalogLoadError('SCOPE_SUPERSEDED', 'Catalog is outside the requested scope.'));
     }
   }
@@ -112,8 +121,22 @@ export class CatalogLoader {
     this.protectionSnapshot = undefined;
   }
 
-  load(key: CatalogKey): Promise<CatalogOutcome> {
+  load(key: CatalogKey): Promise<CatalogOutcome> { return this.loadPair(key); }
+
+  async prefetch(keys: readonly CatalogKey[], signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw aborted(signal);
+    const request: PrefetchRequest = { signal, cancellations: new Set() };
+    const cancel = (reason: unknown) => { for (const callback of request.cancellations) callback(reason); };
+    const abort = () => cancel(aborted(signal!));
+    signal?.addEventListener('abort', abort, { once: true });
+    try { await Promise.all(keys.map(key => this.loadPair(key, request))); }
+    catch (error) { cancel(error); throw error; }
+    finally { signal?.removeEventListener('abort', abort); }
+  }
+
+  private loadPair(key: CatalogKey, prefetch?: PrefetchRequest): Promise<CatalogOutcome> {
     if (this.stopReason) return Promise.reject(this.stopReason);
+    if (prefetch?.signal?.aborted) return Promise.reject(aborted(prefetch.signal));
     const initial = this.manifest();
     const version = stamp(initial.sessionId, metadata(initial, key));
     const cached = this.cache.get(keyId(key));
@@ -122,7 +145,12 @@ export class CatalogLoader {
       return Promise.resolve(cached);
     }
     const existing = this.flights.get(version);
-    if (existing) return existing.promise;
+    if (existing) {
+      if (prefetch) return this.waitForPrefetch(existing, prefetch.cancellations);
+      existing.foreground = true;
+      existing.priority?.promote?.();
+      return existing.promise;
+    }
     const now = this.now;
     let startedAt = 0;
     const controller = new AbortController();
@@ -136,7 +164,9 @@ export class CatalogLoader {
       this.flights.delete(version);
       cancelTimer?.();
     };
-    const flight: Flight = { key, version, promise, started: false, cancel: reason => {
+    const priority: BackgroundCatalogLoad | undefined = prefetch ? {} : undefined;
+    const flight: Flight = { key, version, promise, started: false, foreground: !prefetch, prefetchers: 0,
+      ...(priority ? { priority } : {}), cancel: reason => {
       if (done) return;
       finish();
       reject(reason);
@@ -153,17 +183,18 @@ export class CatalogLoader {
     };
     // The scheduler can cancel the owning request before returning its cleanup.
     this.flights.set(version, flight);
+    const result = prefetch ? this.waitForPrefetch(flight, prefetch.cancellations) : promise;
     try {
       startedAt = now?.() ?? 0;
-      if (done) return promise;
+      if (done) return result;
       cancelTimer = this.schedule(this.timeoutMs, timeout);
     } catch (error) {
       flight.cancel(error);
-      return promise;
+      return result;
     }
     if (done) {
       cancelTimer();
-      return promise;
+      return result;
     }
     // Timer callbacks can run after microtasks that dispatch or settle source I/O.
     this.queue.run(signal => {
@@ -171,7 +202,7 @@ export class CatalogLoader {
       if (expired) throw expired;
       flight.started = true;
       return this.source.loadCatalog(key.locale, key.namespace, signal);
-    }, controller.signal).then(result => {
+    }, controller.signal, flight.foreground ? undefined : priority).then(result => {
       if (done || expireIfDue()) return;
       try {
         if (!result || result.status === 'failed') throw new CatalogLoadError(result?.code ?? 'INVALID_RESULT', result?.message ?? 'Invalid catalog load result.');
@@ -191,6 +222,29 @@ export class CatalogLoader {
       finish();
       reject(new CatalogLoadError('LOAD_FAILED', `Catalog ${key.locale}/${key.namespace} failed to load.`, { cause: error }));
     });
-    return promise;
+    return result;
+  }
+
+  private waitForPrefetch(flight: Flight, cancellations: PrefetchRequest['cancellations']): Promise<CatalogOutcome> {
+    flight.prefetchers++;
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        pending = false;
+        flight.prefetchers--;
+        cancellations.delete(cancel);
+      };
+      let pending = true;
+      const cancel = (reason: unknown) => {
+        finish();
+        if (!flight.foreground && !flight.prefetchers) flight.cancel(reason);
+        reject(reason);
+      };
+      flight.promise.then(outcome => {
+        if (pending) { finish(); resolve(outcome); }
+      }, error => {
+        if (pending) { finish(); reject(error); }
+      });
+      cancellations.add(cancel);
+    });
   }
 }

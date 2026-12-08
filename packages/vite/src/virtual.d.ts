@@ -17,6 +17,16 @@ declare module 'virtual:saylo/lazy' {
 declare module 'virtual:saylo/server' {
   export const catalogSource: import('@0disoft/saylo-core').CatalogSource;
   export function createRequestI18n<S extends import('@0disoft/saylo-core').Schema = import('@0disoft/saylo-core').Schema>(
-    options?: Partial<Omit<import('@0disoft/saylo-core').ServerI18nOptions, 'catalogSource'>>
+    options?: Partial<Omit<import('@0disoft/saylo-core').ServerI18nOptions, 'catalogSource'>>,
+    source?: import('@0disoft/saylo-core').CatalogSource
   ): Promise<import('@0disoft/saylo-core').I18n<S>>;
+}
+
+declare module 'virtual:saylo/catalog-release-contract' {
+  const contract: import('@0disoft/saylo-vite').CatalogReleaseContract | null;
+  export default contract;
+}
+
+declare module 'virtual:saylo/route-catalog-scopes' {
+  export function catalogNamespacesForRoute(routeId: string | null | undefined, availableNamespaces?: readonly string[]): readonly string[];
 }

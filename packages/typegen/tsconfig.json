@@ -3,7 +3,7 @@
     "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
     "lib": ["ES2022"], "types": ["node"],
     "strict": true, "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true,
-    "verbatimModuleSyntax": true, "declaration": true, "noEmitOnError": true,
+    "verbatimModuleSyntax": true, "declaration": true, "noEmitOnError": true, "skipLibCheck": true,
     "rootDir": "src", "outDir": "dist"
   },
   "include": ["src/**/*.ts"]

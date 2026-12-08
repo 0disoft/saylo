@@ -1,15 +1,18 @@
 import { node, sourceTrees, visit } from './auto-key-sources.js';
 import type { SourceNode } from './auto-key-sources.js';
 import { namespaceId, memberId, moduleId, localId, linkNamespaceImports } from './auto-key-modules.js';
+import type { UnresolvedImport } from './auto-key-modules.js';
 
 type Reference = string | true | undefined;
-interface Call { callee: Reference; arguments: Reference[]; key: string | undefined; pieces: (string | null)[] | undefined }
+interface Call { callee: Reference; arguments: Reference[]; key: string | undefined; pieces: (string | null)[] | undefined; offset: number }
 export interface SourceFacts {
   readonly file: string;
   readonly edges: [string, string][];
   readonly seeds: string[];
   readonly literals: Set<string>;
-  readonly escapes: Reference[];
+  readonly literalUses: { key: string; offset: number }[];
+  readonly importOffsets: Map<string, number>;
+  readonly escapes: { ref: Reference; offset: number }[];
   readonly calls: Call[];
   readonly namespaceImports: { specifier: string; token: string }[];
   readonly exports: [string, Reference][];
@@ -52,12 +55,13 @@ const reference = (value: unknown, namespaces: ReadonlyMap<string, string>): Ref
 };
 
 /** Extract only string relationships and key usage; no AST node escapes this file's analysis. */
-export function analyzeSource(source: string, file: string, available: ReadonlySet<string>): SourceFacts {
-  const facts: SourceFacts = { file, edges: [], seeds: [], literals: new Set(), escapes: [], calls: [], namespaceImports: [], exports: [], namedImports: [], starExports: [] };
+export function analyzeSource(source: string, file: string, available: ReadonlySet<string>, locate = false): SourceFacts {
+  const facts: SourceFacts = { file, edges: [], seeds: [], literals: new Set(), literalUses: [], importOffsets: new Map(), escapes: [], calls: [],
+    namespaceImports: [], exports: [], namedImports: [], starExports: [] };
   const bindings = new WeakSet<SourceNode>();
   const trees = sourceTrees(source, file), namespaces = new Map<string, string>();
   // Imports are hoisted: an earlier use must also recognize a later declaration.
-  for (const tree of trees) for (const statement of (node(tree.program)?.body as SourceNode[] | undefined) ?? []) {
+  for (const { root } of trees) for (const statement of (node(root.program)?.body as SourceNode[] | undefined) ?? []) {
     if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type') for (const specifier of statement.specifiers as SourceNode[]) {
       const name = identifier(specifier.local);
       if (specifier.type === 'ImportNamespaceSpecifier' && name) {
@@ -69,7 +73,7 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
   }
   if (namespaces.size) {
     const dependents = new Map<string, Set<string>>();
-    for (const tree of trees) visit(tree, current => {
+    for (const { root } of trees) visit(root, current => {
       if (current.type !== 'VariableDeclarator' && current.type !== 'AssignmentExpression') return;
       const from = identifier(current.init ?? current.right), to = identifier(current.id ?? current.left);
       if (!from || !to) return;
@@ -87,7 +91,13 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
     if (!to || from === undefined) return;
     if (from === true) facts.seeds.push(to); else facts.edges.push([from, to]);
   };
-  for (const tree of trees) visit(tree, (current, parent) => {
+  for (const { root, offsetAt } of trees) visit(root, (current, parent) => {
+    const offset = (value = current) => locate && typeof value.start === 'number' ? offsetAt(value.start) : 0;
+    const escape = (ref: Reference) => { facts.escapes.push({ ref, offset: offset() }); };
+    if (locate && ['ImportDeclaration', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(current.type)) {
+      const specifier = literal(current.source);
+      if (specifier && !facts.importOffsets.has(specifier)) facts.importOffsets.set(specifier, offset(node(current.source)));
+    }
     if (current.type === 'ExportAllDeclaration' && current.exportKind !== 'type') {
       const specifier = literal(current.source);
       if (specifier) facts.starExports.push(specifier);
@@ -97,7 +107,7 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
       if (declaration?.type === 'VariableDeclaration') for (const binding of declaration.declarations as SourceNode[]) {
         const name = identifier(binding.id);
         if (name) facts.exports.push([name, reference(binding.id, namespaces)]);
-        if (namespaces.has(name ?? '')) facts.escapes.push(reference(binding.id, namespaces));
+        if (namespaces.has(name ?? '')) escape(reference(binding.id, namespaces));
       }
     }
     if (current.type === 'ExportSpecifier') {
@@ -108,8 +118,8 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
       const imported = identifier(current.local), specifier = literal(parent?.source);
       if (imported && specifier) facts.namedImports.push({ specifier, imported, local: imported });
       // Default exports cannot be followed through the named-alias graph.
-      if ((identifier(current.exported) ?? literal(current.exported)) === 'default') facts.escapes.push(identifier(current.local));
-      if (namespaces.has(identifier(current.local) ?? '')) facts.escapes.push(reference(current.local, namespaces));
+      if ((identifier(current.exported) ?? literal(current.exported)) === 'default') escape(identifier(current.local));
+      if (namespaces.has(identifier(current.local) ?? '')) escape(reference(current.local, namespaces));
     }
     if (current.type === 'ImportSpecifier') {
       if (current.importKind === 'type' || parent?.importKind === 'type') return;
@@ -125,7 +135,7 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
       bindings.add(value);
       if (namespaces.has(identifier(parent?.init ?? parent?.right) ?? '') &&
           (value.type === 'RestElement' || value.computed && literal(value.key) === undefined)) {
-        facts.escapes.push(reference(parent?.init ?? parent?.right, namespaces));
+        escape(reference(parent?.init ?? parent?.right, namespaces));
       } else if (['t', 'tParts'].includes(identifier(value.key) ?? literal(value.key) ?? '')) {
         const binding = node(value.value);
         alias(true, identifier(binding?.type === 'AssignmentPattern' ? binding.left : binding));
@@ -144,9 +154,12 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
       parent.type === 'AssignmentPattern' && parent.right === current ||
       parent.type === 'ArrowFunctionExpression' && parent.body === current ||
       storedValueParents.has(parent.type) && parent.value === current && !bindings.has(parent) ||
-      parent.type === 'AssignmentExpression' && parent.right === current && node(parent.left)?.type !== 'Identifier')) facts.escapes.push(ref);
+      parent.type === 'AssignmentExpression' && parent.right === current && node(parent.left)?.type !== 'Identifier')) escape(ref);
     const value = literal(current);
-    if (value !== undefined && available.has(value)) facts.literals.add(value);
+    if (value !== undefined && available.has(value)) {
+      facts.literals.add(value);
+      if (locate) facts.literalUses.push({ key: value, offset: offset(expression(current)) });
+    }
     if (current.type !== 'CallExpression' && current.type !== 'OptionalCallExpression' && current.type !== 'NewExpression') return;
     const callee = expression(current.callee), target = expression(callee?.object);
     let calleeRef = reference(callee, namespaces), argument = (current.arguments as unknown[])[0];
@@ -157,14 +170,15 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
     const arguments_ = (current.arguments as unknown[]).map(value => reference(value, namespaces)).filter(ref => ref !== undefined);
     if (calleeRef === undefined && !arguments_.length) return;
     const template = expression(argument);
-    facts.calls.push({ callee: calleeRef, arguments: arguments_, key: literal(argument),
+    facts.calls.push({ callee: calleeRef, arguments: arguments_, key: literal(argument), offset: offset(),
       pieces: template?.type === 'TemplateLiteral' ? (template.quasis as { value: { cooked: string | null } }[]).map(q => q.value.cooked) : undefined });
   });
   return facts;
 }
 
 /** Each newly discovered alias visits its dependents once, including reverse chains and cycles. */
-export function resolveAliases(sources: readonly SourceFacts[], resolvedImports: ReadonlyMap<string, string> = new Map()): ReadonlySet<string> {
+export function resolveAliases(sources: readonly SourceFacts[], resolvedImports: ReadonlyMap<string, string> = new Map(),
+  onUnresolved?: UnresolvedImport): ReadonlySet<string> {
   const dependents = new Map<string, Set<string>>(), aliases = new Set(['t', 'tParts', '$t']);
   const edge = (from: string, to: string) => {
     let targets = dependents.get(from);
@@ -183,7 +197,7 @@ export function resolveAliases(sources: readonly SourceFacts[], resolvedImports:
       if (ref === true) aliases.add(token); else if (typeof ref === 'string') edge(localId(source.file, ref), token);
     }
   }
-  linkNamespaceImports(sources, edge, token => { aliases.add(token); }, resolvedImports);
+  linkNamespaceImports(sources, edge, token => { aliases.add(token); }, resolvedImports, onUnresolved);
   const queue = [...aliases];
   for (let index = 0; index < queue.length; index++) for (const target of dependents.get(queue[index]!) ?? []) {
     if (aliases.has(target)) continue;

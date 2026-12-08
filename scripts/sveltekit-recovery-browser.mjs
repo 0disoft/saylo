@@ -83,6 +83,13 @@ void (async () => {
       await wait(() => !node('#render-error').textContent && !node('#rich-preview').textContent.includes('RICH_EDIT'), 'Rich repair failed');
       preserved(); checks.push('rich-restoration');
       await locale('en'); checkLanguages('en'); preserved();
+      node('#dialog-about').click();
+      await wait(() => location.pathname === '/about' && node('h1')?.textContent === 'New page. Same input.' &&
+        node('.intro')?.textContent.includes('같은 layout에서 번역 instance를 공유하며 페이지 내용만 바꿉니다.'), 'Route namespace or base fallback did not load');
+      preserved(false); field.focus(); preserved();
+      node('#home-link').click();
+      await wait(() => location.pathname === '/' && node('h1')?.textContent === 'New words. Same input.', 'Shared layout did not return to home');
+      preserved(false); field.focus(); preserved(); checks.push('route-namespace-fallback');
       await action('remove-locale');
       await wait(() => document.documentElement.lang === 'ko' && ![...node('#locale').options].some(value => value.value === 'en'), 'Removed locale did not fall back');
       checkLanguages('ko');

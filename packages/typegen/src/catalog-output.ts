@@ -21,19 +21,22 @@ const inside = (root: string, file: string) => {
 
 /** Publish a complete new JSON artifact without ever replacing an existing path. */
 export async function writeCatalogOutput(filename: string, value: unknown, options: CatalogOutputOptions): Promise<readonly string[]> {
-  return writeArtifact(filename, value, options, false);
+  return writeArtifact(filename, value, options, 'json');
 }
-export async function writeCatalogTextOutput(filename: string, source: string, options: CatalogOutputOptions): Promise<readonly string[]> {
-  return writeArtifact(filename, source, options, true);
+export async function writeCatalogTextOutput(filename: string, source: string, options: CatalogOutputOptions,
+  format: 'po' | 'xliff' = 'po'): Promise<readonly string[]> {
+  return writeArtifact(filename, source, options, format);
 }
-async function writeArtifact(filename: string, value: unknown, options: CatalogOutputOptions, po: boolean): Promise<readonly string[]> {
+async function writeArtifact(filename: string, value: unknown, options: CatalogOutputOptions,
+  format: 'json' | 'po' | 'xliff'): Promise<readonly string[]> {
   const writtenFiles: string[] = [];
   let temp: string | undefined, owned = false, failure: unknown, failed = false;
   const cleanupErrors: unknown[] = [];
   try {
     options.signal?.throwIfAborted();
-    const extension = po ? '.po' : '.json';
-    if (!filename.trim() || !filename.endsWith(extension)) throw new Error(`--out-file must name a new ${extension} file.`);
+    const extension = format === 'xliff' ? '.xlf or .xliff' : `.${format}`;
+    if (!(format === 'xliff' ? /\.(?:xlf|xliff)$/i.test(filename) : filename.endsWith(extension)))
+      throw new Error(`--out-file must name a new ${extension} file.`);
     const target = path.resolve(filename), directory = path.dirname(target), parent = await realpath(directory);
     if (path.relative(directory, parent)) throw new Error('Output parent must be an existing, non-symlink directory.');
     if (options.localesDir !== undefined) {
@@ -46,8 +49,8 @@ async function writeArtifact(filename: string, value: unknown, options: CatalogO
     assertSafePath(parent, target);
     try { await lstat(target); throw new Error(`Output already exists: ${target}`); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    const source = po ? value : JSON.stringify(value, null, 2);
-    if (typeof source !== 'string') throw new Error('Output must be JSON serializable or PO text.');
+    const source = format === 'json' ? JSON.stringify(value, null, 2) : value;
+    if (typeof source !== 'string') throw new Error('Output must be JSON serializable or text.');
     options.signal?.throwIfAborted();
     temp = path.join(parent, `.${path.basename(target)}.saylo-output-${randomUUID()}.tmp`);
     const handle = await open(temp, 'wx', 0o666);

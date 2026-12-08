@@ -1,0 +1,112 @@
+# HTTP catalog releases
+
+An app can ship a fixed catalog contract and load compatible translations from a separate HTTP origin. Vite's default production source uses bundled dynamic imports. Set `emitCatalogRelease: true` to generate an additional set of deployable artifacts from the same validated production catalogs and resolved `includeKeys` selection.
+
+```js
+import saylo from '@0disoft/saylo-vite';
+
+export default {
+  plugins: [saylo({ localesDir: 'locales', baseLocale: 'en', emitCatalogRelease: true })],
+};
+```
+
+The Vite client output contains `saylo-catalogs/contract.json` and a seed release under `saylo-catalogs/releases/<sha256>/`. The contract records the base locale, available locales, selected keys and base namespace fingerprints. A fingerprint covers key IDs, accepted argument types and rich-text tags. The contract also carries the build's completeness and review requirements. Existing locale and namespace topology and the contracts of the selected keys must match. Adding a translation for an existing locale and namespace pair is compatible. Removing or changing a selected base key's contract requires a new app build.
+
+## Publish a translation revision
+
+Keep the app build's `contract.json` as an input to the catalog release job. Run the release job against the edited source catalogs. Pass the app's `richText` configuration if it uses one and its current `reviews` ledger if the contract requires approval.
+
+```js
+import { readFile } from 'node:fs/promises';
+import { writeCatalogRelease } from '@0disoft/saylo-vite';
+
+const contract = JSON.parse(await readFile('dist/saylo-catalogs/contract.json', 'utf8'));
+const { manifestPath } = await writeCatalogRelease({ localesDir: 'locales', outDir: 'catalog-output', contract });
+console.log(manifestPath);
+```
+
+This job writes `catalog-output/releases/<sha256>/manifest.json` and the matching SHA-256 named catalog JSON files. It verifies the app contract before writing and can repeat an identical publication. Upload the whole release directory to a public HTTPS origin, allow CORS for the app origin when it differs, and serve successful release files as immutable. Preserve previous releases for open browsers and rollback. A mutable deployment pointer should use a separate uncached URL. Change that pointer after upload, and point it at the prior manifest to roll back. The pointer is a trusted deployment input and controls which schema-compatible text the app presents.
+
+## Plan and apply a promotion
+
+For a catalog origin backed by a local directory, use `saylo-catalog-release` from `@0disoft/saylo-vite`. The store contains `releases/` and the optional `current.json` pointer. Set `MANIFEST` to the relative `manifestPath` returned by `writeCatalogRelease`.
+
+```sh
+saylo-catalog-release plan --store catalog-output --contract dist/saylo-catalogs/contract.json --manifest "$MANIFEST" > promotion.json
+saylo-catalog-release apply --store catalog-output --contract dist/saylo-catalogs/contract.json --plan promotion.json > receipt.json
+```
+
+The plan records the candidate and the exact pointer revision it expects. Both steps verify the release manifest, all present pairs and the app contract. For a contract that requires reviews, pass `--reviews <file.json>` at both steps. Use the ledger appropriate for the candidate release. Apply takes a local lock and atomically replaces `current.json` with the existing `{ "manifest": "releases/…/manifest.json" }` format when the pointer still matches. A stale plan fails and should be regenerated against the current state. Keep the JSON receipt to record the prior manifest and the revision that was applied.
+
+```sh
+saylo-catalog-release rollback --store catalog-output --contract dist/saylo-catalogs/contract.json --receipt receipt.json > rollback.json
+saylo-catalog-release apply --store catalog-output --contract dist/saylo-catalogs/contract.json --plan rollback.json
+```
+
+`rollback` creates a read-only plan to restore the previous manifest. It requires an earlier manifest in the receipt and the receipt's applied revision must still be current. An approval-enforcing app can supply the previous release's saved ledger. The local adapter coordinates Saylo writers that share the directory. Keep manual edits separate from concurrent applies. Remote or shared stores can implement atomic compare-and-swap through `CatalogPromotionStore` from `@0disoft/saylo-vite/catalog-promotion`.
+
+### Promote on S3
+
+In the deployment job, point `createS3CatalogPromotionStore` at the S3 bucket and key prefix containing `releases/` and `current.json`. Use the S3 data endpoint with a trailing slash, and pass the job's SigV4-authenticated fetch. The transport must preserve conditional headers and send each pointer PUT at most once. Here is an example with `aws4fetch` and temporary AWS credentials supplied to the job.
+
+```js
+import { AwsClient } from 'aws4fetch';
+import {
+  applyCatalogPromotion,
+  createS3CatalogPromotionStore,
+  planCatalogPromotion,
+} from '@0disoft/saylo-vite/catalog-promotion';
+
+const aws = new AwsClient({
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  sessionToken: process.env.AWS_SESSION_TOKEN,
+  region: process.env.AWS_REGION,
+  service: 's3',
+  retries: 0,
+});
+const store = createS3CatalogPromotionStore({
+  baseUrl: 'https://my-bucket.s3.us-east-1.amazonaws.com/catalogs/',
+  fetch: aws.fetch.bind(aws),
+});
+const options = { store, contract };
+const plan = await planCatalogPromotion(options, manifestPath);
+const receipt = await applyCatalogPromotion(options, plan);
+```
+
+Upload the immutable release objects before planning. The job needs read access to the release objects and the pointer, write access to the pointer, and an HTTP 404 for a missing pointer. On Amazon S3, the response for a missing object depends on `s3:ListBucket` permission. Pass `reviews` in the options for contracts that require approval.
+
+The first write uses `If-None-Match: *`. Replacements use `If-Match` with the exact ETag read from S3. The pointer retains its `manifest` field and includes an operation ID to identify the write if its response is lost. A stale plan fails with `CATALOG_POINTER_CHANGED`. If a write cannot be confirmed, the adapter reports `CATALOG_POINTER_WRITE_UNKNOWN`. Read the current pointer before making another plan. Roll back with `planCatalogRollback(options, receipt)` and apply the returned plan through the same store. [Amazon S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+
+## Use a release for SSR and hydration
+
+The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.
+
+For a mutable JSON pointer, create a server-side manager from `@0disoft/saylo-vite/http-server` and keep one instance for that pointer URL and contract.
+
+```ts
+import contract from 'virtual:saylo/catalog-release-contract';
+import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
+import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
+
+const url = process.env.SAYLO_CATALOG_RELEASE_POINTER;
+const pointer = contract && url ? createHttpCatalogPointer(contract, url, {
+  refreshIntervalMs: 5_000,
+  conditionalRequests: true,
+  onError: error => console.warn('Catalog release check failed', error),
+}) : undefined;
+
+export async function requestI18n(locale: string, signal: AbortSignal) {
+  const release = await pointer?.select();
+  const instance = await createRequestI18n({ locale, signal }, release?.catalogSource ?? catalogSource);
+  return { instance, manifestUrl: release?.manifestUrl };
+}
+```
+
+Serve a `manifest` URL relative to the pointer or on the same origin. `select()` shares concurrent checks and uses the last verified release on failure. By default it checks on each selection. With conditional requests enabled, a successful `304` reuses the verified release without reloading it. The manager remembers an ETag after the candidate activates successfully. `refresh()` forces a check even during the configured interval. To serve requests while a refresh runs, let the application own that refresh and use `readActive()` in the request path. When no HTTP release is available, serve the bundled catalogs.
+
+The SvelteKit demo and the SvelteKit preset generated by `saylo init --framework sveltekit` use `SAYLO_CATALOG_RELEASE_POINTER` at server startup. For a generated app, enable `emitCatalogRelease: true` in the options passed to Saylo in `saylo.vite.mjs` before building. The demo already sets it. [SvelteKit example](../examples/sveltekit/README.md)
+
+Serialize the ordinary Saylo boot snapshot and send the chosen immutable manifest URL alongside it. Hydrate from the boot and attach the source returned by `openHttpCatalogRelease(manifestUrl, { initialSnapshot: boot })` from `@0disoft/saylo-vite/http`. It verifies that the release matches the boot manifest and reuses the boot pairs. Later locale or namespace loads verify the file's SHA-256 and the expected session, pair version and schema stamp. Both boot v1 and boot v2 use the same API. The browser requires a secure context for SHA-256, including HTTPS and loopback during local verification.
+
+The example keeps a mounted layout on its boot release. A new request and hydration can adopt a later release or a rollback without changing the JavaScript bundle. If a lazy catalog declared present becomes unavailable, the load fails and the mounted instance keeps its committed snapshot. Pairs declared absent in the manifest use the configured fallback.

@@ -4,14 +4,15 @@ import { lstat, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { packageIds } from './release-check.mjs';
 
-// Consume the exact validated bytes instead of creating a second pack from source.
-export async function copyVerifiedTarballs(directory, destination) {
-  const packs = JSON.parse(await readFile(path.join(directory, 'manifest.json'), 'utf8'));
+export async function readVerifiedTarballs(directory, expectedVersion) {
+  const manifest = await readFile(path.join(directory, 'manifest.json'));
+  const packs = JSON.parse(manifest);
   assert.ok(Array.isArray(packs), 'Tarball manifest must be an array.');
   assert.deepEqual(packs.map(pack => pack.name).sort(), packageIds.map(id => `@0disoft/saylo-${id}`).sort(),
     'Tarball manifest must contain exactly the current public packages.');
   const version = packs[0].version;
   assert.match(version, /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/, 'Invalid tarball version.');
+  if (expectedVersion !== undefined) assert.equal(version, expectedVersion, 'Tarballs must use the requested release version.');
   const verified = [];
   for (const pack of packs) {
     assert.equal(pack.version, version, 'Tarballs must share one version.');
@@ -24,7 +25,13 @@ export async function copyVerifiedTarballs(directory, destination) {
       `${filename}: tarball integrity differs from manifest.`);
     verified.push({ filename, bytes });
   }
+  return { packs, manifest, files: verified };
+}
+
+// Consume the exact validated bytes instead of creating a second pack from source.
+export async function copyVerifiedTarballs(directory, destination) {
+  const { packs, files } = await readVerifiedTarballs(directory);
   // Do not copy a partial set if a later artifact fails verification.
-  for (const { filename, bytes } of verified) await writeFile(path.join(destination, filename), bytes, { flag: 'wx' });
+  for (const { filename, bytes } of files) await writeFile(path.join(destination, filename), bytes, { flag: 'wx' });
   return packs;
 }

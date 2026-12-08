@@ -50,27 +50,49 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ...(values.reviews === undefined ? {} : { reviews: values.reviews }),
     });
     if (command === 'approve' && !config.reviews) throw new CatalogUsageError('approve requires --reviews <file.json> or config.reviews.');
+    if (command === 'review-report' && !config.baseline) throw new CatalogUsageError('review-report requires --baseline <file.json> or config.baseline.');
+    const xliffLocale = values.format === 'xliff' ? config.checkLocales?.[0] : undefined;
+    if (values.format === 'xliff' && (!xliffLocale || xliffLocale === config.baseLocale))
+      throw new CatalogUsageError('XLIFF export requires a target locale different from the base locale.');
     const baseline = !['snapshot', 'import', 'approve'].includes(command) && config.baseline ? await readReviewBaseline(config.baseline, config.baseLocale) : undefined;
     const inspected = await inspectProject(config);
     const compared = baseline ? compareReviewBaseline(inspected.inspection, inspected.report, baseline) : inspected.report;
-    const approvals = ['check', 'sync', 'export', 'approve', 'refresh'].includes(command) && config.reviews
+    const approvals = ['check', 'sync', 'export', 'approve', 'refresh', 'review-report'].includes(command) && config.reviews
       ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command)) : undefined;
     const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals) : compared;
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
-    const workOptions = { withContext: values['with-context'] === true, ...(metadata ? { metadata } : {}) };
+    const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined, ...(metadata ? { metadata } : {}) };
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
-      const output = po ? serializeTranslationPo(value as TranslationWorkfile) : value;
-      if (values['out-file'] === undefined || !canSave) { cancellation?.throwIfCancelled(); console.log(po ? output : JSON.stringify(output)); return; }
+      const outputText = po ? serializeTranslationPo(value as TranslationWorkfile) : canSave && xliffLocale
+        ? (await import('./catalog-xliff.js')).serializeTranslationXliff(value as TranslationWorkfile, xliffLocale) : undefined;
+      if (values['out-file'] === undefined || !canSave) {
+        cancellation?.throwIfCancelled();
+        if (outputText !== undefined && xliffLocale) process.stdout.write(outputText);
+        else console.log(outputText ?? JSON.stringify(value));
+        return;
+      }
       const protectedFiles = [filename, values.file, values.metadata, command === 'snapshot' ? undefined : config.baseline, approvals?.file]
         .filter((file): file is string => file !== undefined);
-      const writtenFiles = await (po ? writeCatalogTextOutput : writeCatalogOutput)(values['out-file'], output as string,
-        { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal });
+      const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal };
+      const writtenFiles = outputText === undefined ? await writeCatalogOutput(values['out-file'], value, options)
+        : await writeCatalogTextOutput(values['out-file'], outputText, options, xliffLocale ? 'xliff' : 'po');
       cancellation!.throwIfCancelled(writtenFiles);
       console.log(JSON.stringify({ format: 'saylo-file-output/v1', command, writtenFiles, blocked }));
     };
-    if (command === 'refresh') {
+    if (command === 'review-report') {
+      const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage } = await import('./catalog-review-report.js');
+      const [work, usage] = await Promise.all([
+        values.file === undefined ? undefined : readTranslationWorkfile(values.file, config.baseLocale),
+        values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
+      ]);
+      const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
+        ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
+      });
+      console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
+      process.exitCode = result.blocked ? 1 : 0;
+    } else if (command === 'refresh') {
       const work = await readTranslationWorkfile(values.file!, config.baseLocale);
       const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions);
       await emitJson(result, result.blocked, result.workfile !== null);

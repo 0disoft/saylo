@@ -26,12 +26,15 @@ assert.ok(!(saveRelease && fromRegistry), 'Registry verification cannot replace 
 assert.ok(fromRegistry || !values['registry-version'], '--registry-version requires --registry.');
 const bootstrap = fromRegistry ? await approvedRegistryRelease(values['registry-version']) : [];
 const supportChecks = !fromRegistry || registryConsumerContract(values['registry-version']).support;
+// Run the same consumer with the published baseline and every local release candidate.
+const checkStableConsumer = !fromRegistry || values['registry-version'] === '0.1.4';
 // Historical registry checks use their approved package set, excluding unpublished additions.
 const names = fromRegistry ? bootstrap.map(pack => pack.name) : Object.keys(packages);
 const hasSvelte = names.includes('@0disoft/saylo-svelte');
 const hasVue = names.includes('@0disoft/saylo-vue');
 const license = await readFile(path.join(repository, 'LICENSE'), 'utf8');
 const notice = await readFile(path.join(repository, 'NOTICE'), 'utf8');
+const checkoutText = text => fromRegistry ? text.replaceAll('\r\n', '\n') : text;
 // npm run can export .npmrc allow-scripts as an env override, which newer npm
 // rejects for project installs. Install scripts are disabled explicitly below.
 const childEnv = { ...Object.fromEntries(Object.entries(process.env)
@@ -120,7 +123,9 @@ try {
   }
   for (const language of ['js', 'ts']) {
     const app = path.join(root, language);
+    const stableConsumer = checkStableConsumer && language === 'ts';
     await cp(path.join(fixtures, 'shared'), app, { recursive: true });
+    if (stableConsumer) await cp(path.join(fixtures, 'consumer-0.1.4'), path.join(app, 'consumer-0.1.4'), { recursive: true });
     if (fromRegistry && !supportsAstRuntime) await cp(path.join(fixtures, 'registry-smoke.mjs'), path.join(app, 'smoke.mjs'));
     await cp(path.join(fixtures, language), path.join(app, 'src'), { recursive: true });
     // Published alpha.1 predates the runtime subpath; exercise it only in local tarballs.
@@ -143,7 +148,8 @@ try {
       module: 'NodeNext', moduleResolution: 'NodeNext', lib: ['ES2022', 'DOM'], strict: true,
       allowJs: true, checkJs: true, noEmit: true, jsx: 'react-jsx', types: ['node', 'vite/client', '@0disoft/saylo-vite/virtual'] },
       include: [`src/**/*.${language}`, ...(hasSvelte ? ['src/consumer-svelte*.js'] : []),
-        ...(hasVue ? ['src/consumer-vue.js'] : []), 'readme-*.ts', 'readme-*.tsx', 'generated.d.ts', 'vite.config.mjs'] }, null, 2));
+        ...(hasVue ? ['src/consumer-vue.js'] : []), ...(stableConsumer ? ['consumer-0.1.4/*.ts'] : []),
+        'readme-*.ts', 'readme-*.tsx', 'generated.d.ts', 'vite.config.mjs'] }, null, 2));
     console.log(`[pack] ${language}: installing tarballs and declared peer/tool major ranges outside the workspace`);
     await npm(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--workspaces=false'], app);
     if (!fromRegistry && language === 'js') {
@@ -161,8 +167,10 @@ try {
       const shippedReadme = await readFile(path.join(installed, 'README.md'), 'utf8');
       if (fromRegistry) expected.readme = shippedReadme;
       else assert.equal(shippedReadme, expected.readme, `${name} shipped a stale README`);
-      assert.equal(await readFile(path.join(installed, 'LICENSE'), 'utf8'), license);
-      assert.equal(await readFile(path.join(installed, 'NOTICE'), 'utf8'), notice);
+      // The approved registry tarball's bytes are already checked above. Git
+      // may use different line endings for the source comparison on Windows.
+      assert.equal(checkoutText(await readFile(path.join(installed, 'LICENSE'), 'utf8')), checkoutText(license));
+      assert.equal(checkoutText(await readFile(path.join(installed, 'NOTICE'), 'utf8')), checkoutText(notice));
     }
     if (supportChecks && language === 'js') {
       const cli = path.join(app, 'node_modules/@0disoft/saylo-typegen/dist/cli.js');
@@ -178,6 +186,11 @@ try {
       await writeFile(path.join(initialized, 'package.json'), JSON.stringify({ type: 'module', devDependencies: { vite: majors.vite } }));
       await writeFile(path.join(initialized, 'vite.config.mjs'), 'export default { plugins: [] };\n');
       const cli = path.join(app, 'node_modules/@0disoft/saylo-typegen/dist/catalog-cli.js');
+      const reviewHelp = await exec(process.execPath, [cli, 'review', '--help'], { cwd: app, env: childEnv, windowsHide: true });
+      assert.match(reviewHelp.stdout, /--key-usage <file\.json>/);
+      assert.match(reviewHelp.stdout, /--resolutions <file\.json>/);
+      const promotionHelp = await npm(['exec', '--offline', '--yes=false', '--', 'saylo-catalog-release', '--help'], app);
+      assert.match(promotionHelp, /<plan\|apply\|rollback>/);
       const preview = await exec(process.execPath, [cli, 'init', '--json'], { cwd: initialized, env: childEnv, windowsHide: true });
       assert.equal(JSON.parse(preview.stdout).changes.length, 7);
       const applied = await exec(process.execPath, [cli, 'init', '--apply', '--json'], { cwd: initialized, env: childEnv, windowsHide: true });
@@ -198,6 +211,59 @@ const app = createAppI18n(); document.body.textContent = app.store.getSnapshot()
         { cwd: initialized, env: childEnv, windowsHide: true });
       assert.equal(JSON.parse(migrated.stdout).blocked, false);
       assert.equal(JSON.parse(await readFile(path.join(initialized, 'migrated.json'), 'utf8')).hello, 'Hello {name}');
+      await mkdir(path.join(initialized, 'review-locales/en'), { recursive: true });
+      await mkdir(path.join(initialized, 'review-locales/fr'), { recursive: true });
+      const baseCatalog = path.join(initialized, 'review-locales/en/common.json');
+      await writeFile(baseCatalog, '{"cart":"Before {count, plural, one {# item} other {# items}}"}');
+      await writeFile(path.join(initialized, 'review-locales/fr/common.json'), '{}');
+      await writeFile(path.join(initialized, 'src/cart.ts'), 'export const cartKey = "common:cart";');
+      const workflowOptions = { cwd: initialized, env: childEnv, windowsHide: true };
+      const runWorkflow = async (...args) => JSON.parse((await exec(process.execPath,
+        [cli, ...args, '--locales-dir', 'review-locales', '--base-locale', 'en', '--json'], workflowOptions)).stdout);
+      await runWorkflow('snapshot', '--out-file', 'before.json');
+      await writeFile(baseCatalog, '{"cart":"After {count, plural, one {# item} other {# items}}"}');
+      await runWorkflow('export', '--format', 'xliff', '--locales', 'fr', '--out-file', 'cart.xlf');
+      const exchange = path.join(initialized, 'cart.xlf');
+      const xml = await readFile(exchange, 'utf8');
+      const translation = 'Après {count, plural, one {# article} other {# articles}}';
+      await writeFile(exchange, xml.replace('state="initial"', 'state="translated"')
+        .replace('</source>', '</source><target>' + translation + '</target>'));
+      const previewed = await runWorkflow('import', '--file', 'cart.xlf', '--dry-run', '--diff');
+      assert.equal(previewed.changes[0].translation, translation);
+      const usage = await npm(['exec', '--offline', '--yes=false', '--', 'saylo-key-usage', '--root', initialized,
+        '--locales-dir', 'review-locales', '--base-locale', 'en', '--from', 'src/cart.ts'], app);
+      assert.equal(JSON.parse(usage).format, 'saylo-key-usage/v1');
+      await writeFile(path.join(initialized, 'usage.json'), usage);
+      const review = await runWorkflow('review-report', '--baseline', 'before.json', '--file', 'cart.xlf', '--key-usage', 'usage.json');
+      assert.equal(review.keyUsage.status, 'reported');
+      assert.equal(review.changes[0].sourceChange, 'changed');
+      assert.equal(review.changes[0].usages[0].location.file, 'src/cart.ts');
+      console.log('[pack] Installed XLIFF export and import preview, and review report with Vite key usage passed.');
+      await writeFile(path.join(initialized, 'src/register.ts'), 'const tr = store.t; tr("common:notice");');
+      await writeFile(path.join(initialized, 'registrations.json'), '[{"key":"common:notice","source":"Hello {name}"}]');
+      const register = async (...args) => JSON.parse(await npm(['exec', '--offline', '--yes=false', '--', 'saylo-key-usage',
+        '--root', initialized, '--locales-dir', 'review-locales', '--base-locale', 'en', '--from', 'src/register.ts',
+        '--register', 'registrations.json', ...args], app));
+      const registration = await register();
+      assert.equal(registration.dryRun, true);
+      assert.deepEqual(registration.changes.map(entry => entry.key), ['common:notice']);
+      assert.equal(Object.hasOwn(JSON.parse(await readFile(baseCatalog, 'utf8')), 'notice'), false);
+      assert.deepEqual((await register('--apply', '--expect-plan', registration.planId)).writtenFiles, ['en/common.json']);
+      const work = await runWorkflow('export', '--locales', 'fr');
+      assert.ok(work.entries.some(entry => entry.id === 'notice' && entry.source === 'Hello {name}' && entry.translation === null));
+      console.log('[pack] Installed key registration preview/apply and translation workfile handoff passed.');
+      await exec(process.execPath, ['--input-type=module', '-e', `import assert from 'node:assert/strict';
+import { createS3CatalogPromotionStore } from '@0disoft/saylo-vite/catalog-promotion';
+const store = createS3CatalogPromotionStore({
+  baseUrl: 'https://fixture.invalid/catalogs/',
+  fetch: async url => {
+    assert.equal(url.pathname, '/catalogs/current.json');
+    return new Response(null, { status: 404 });
+  },
+});
+assert.deepEqual(await store.readPointer(), { manifest: null, revision: null });`],
+        { cwd: initialized, env: childEnv, windowsHide: true });
+      console.log('[pack] Installed review resolution option and S3 promotion export passed.');
       await exec(process.execPath, ['--input-type=module', '-e', `import { migrateI18next } from '@0disoft/saylo-typegen/migrate';
 import { encodeCatalog, decodeCatalog, createTranslator } from '@0disoft/saylo-core/runtime';
 import { parseCatalog } from '@0disoft/saylo-core';
@@ -277,6 +343,13 @@ if (createTranslator({ locale: 'en', baseCatalogs: [catalog] }).t('demo:hello', 
     }
     console.log((await npm(['run', 'typegen'], app)).trim());
     assert.match(await readFile(path.join(app, 'generated.d.ts'), 'utf8'), /"demo:items": \{ "count": number;/);
+    if (stableConsumer) {
+      const typegen = packageDocs.get('@0disoft/saylo-typegen').manifest;
+      const cli = path.join(app, 'node_modules', typegen.name, typegen.bin.saylo);
+      const result = await exec(process.execPath, ['verify.mjs', cli], { cwd: path.join(app, 'consumer-0.1.4'),
+        windowsHide: true, env: childEnv });
+      console.log(result.stdout.trim());
+    }
     await npm(['run', 'typecheck'], app);
     if (language === 'ts') {
       await exec(process.execPath, ['readme-core.mjs'], { cwd: app, windowsHide: true, env: childEnv });

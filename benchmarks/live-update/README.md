@@ -33,6 +33,20 @@ Uses an installed Chrome or Edge in headless mode and creates a separate tempora
 
 In `edit` mode, the wire receipt accepts both `saylo:catalog` requests and `saylo:catalog-push` pushes without a separate option. The push receipt starts when it enters the hot listener that Vite registered after parsing the JSON.
 
+Use `--transport lazy` (the default), `--transport eager` for whole-registry updates, or `--transport eager-delta` for negotiated eager updates. Run each in a separate browser session using the same `--scenario`, sample count and warmup. The React view, edit fixture, readiness handshake, timing and acknowledgement are shared. Every acknowledged edit checks the same input element, its entered value, focus and component state. `wire.editBytes` sums the uncompressed UTF-8 catalog and manifest event JSON addressed to this one browser. It excludes WebSocket headers, handshake and HTTP control traffic. For the 10k × 20 fixture, eager preload and the full snapshot on connection can take longer than the default 30 seconds. Use `--timeout-ms 90000` for this comparison.
+
+For 1k keys × 3 locales on Windows, Node 24.23.0 and headless Chrome 158, two runs per transport with 25 edits and five warmups gave these p95s.
+
+| Transport | Edit bytes | Save to DOM acknowledgement |
+| --- | ---: | ---: |
+| Eager full | 1,311,846 B | 190.39 ms / 170.53 ms |
+| Eager delta | 1,726 B | 52.29 ms / 42.60 ms |
+| Lazy | 2,487 B / 2,486 B | 50.01 ms / 44.64 ms |
+
+The measured window ends when the server receives the acknowledgement over HTTP following the DOM commit. The eager delta experiment uses a full registry for the initial connection and for recovery.
+
+For 10k keys × 20 locales, the full update sent 88,418,024 B per edit. A three-edit run after one warmup recorded a median of 4,349 ms. Two delta runs with 25 measured edits each sent 5,233 B per edit at p95 and recorded p95s of 103 ms and 303 ms. The eager delta client took 21–22 seconds to become ready in these runs, including its initial full snapshot.
+
 ## Fixtures and measurement
 
 ### Locale-add mode

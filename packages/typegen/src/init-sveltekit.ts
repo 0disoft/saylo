@@ -1,71 +1,57 @@
 /** Complete, isolated route preset; application hooks and existing layouts remain owned by the app. */
 export function svelteKitFiles(): Readonly<Record<string, string>> {
   return {
-    'src/saylo/i18n.ts': `import { createI18n } from '@0disoft/saylo-core/runtime';
-import type { BootSnapshot, CatalogSource } from '@0disoft/saylo-core';
-import { createSayloSvelte } from '@0disoft/saylo-svelte';
+    'src/saylo/i18n.ts': `import { createSayloSvelte } from '@0disoft/saylo-svelte';
+import { createBootClient } from '@0disoft/saylo-vite/client';
 import type { AppSchema } from './generated';
 
 export const { setSayloContext, getI18n } = createSayloSvelte<AppSchema>();
 
-export function createBootInstance(boot: BootSnapshot) {
-  let source: CatalogSource = {
-    readManifest: () => boot.manifest,
-    loadCatalog: async (locale, namespace) => boot.catalogOutcomes.find(outcome =>
-      outcome.key.locale === locale && outcome.key.namespace === namespace)
-      ?? { status: 'failed', code: 'SSR_SCOPE', message: 'Catalog is outside the prepared SSR scope.' },
-  };
-  const instance = createI18n<AppSchema>({ initialSnapshot: boot, catalogSource: {
-    readManifest: () => source.readManifest(),
-    loadCatalog: (locale, namespace, signal) => source.loadCatalog(locale, namespace, signal),
-  } });
-  return { instance, attachSource: (next: CatalogSource) => { source = next; } };
-}
+export const createBootInstance = createBootClient<AppSchema>;
 `,
-    'src/saylo/client.ts': `import { connectDev, createDevCatalogSource } from '@0disoft/saylo-vite/client';
-import type { BootSnapshot, CatalogSource, I18n } from '@0disoft/saylo-core';
+    'src/saylo/client.ts': `import type { BootClient } from '@0disoft/saylo-vite/client';
 import type { AppSchema } from './generated';
 
-export function connectBootClient(boot: BootSnapshot, instance: I18n<AppSchema>,
-  attachSource: (source: CatalogSource) => void, hot?: NonNullable<ImportMeta['hot']>) {
-  let active = true;
-  let disconnect: (() => void) | undefined;
-  const owned = hot ? createDevCatalogSource(boot.manifest, boot.catalogOutcomes, { hot }) : undefined;
-  const source = owned ? Promise.resolve(owned) : import('virtual:saylo/lazy').then(module => module.catalogSource);
-  const stop = () => {
-    if (!active) return;
-    active = false;
-    try { disconnect?.(); } finally { owned?.dispose(); }
-  };
-  const ready = source.then(async catalogSource => {
-    if (!active) return false;
-    attachSource(catalogSource);
-    disconnect = connectDev(instance, { catalogSource });
-    await instance.refresh();
-    return active;
-  }).catch(error => { stop(); throw error; });
-  return { ready, stop };
+export function connectBootClient(client: BootClient<AppSchema>, hot?: NonNullable<ImportMeta['hot']>, manifestUrl?: string) {
+  const boot = client.instance.getBootSnapshot();
+  return client.connect({
+    hot: manifestUrl ? undefined : hot,
+    loadSource: signal => manifestUrl
+      ? import('@0disoft/saylo-vite/http').then(async ({ openHttpCatalogRelease }) =>
+        (await openHttpCatalogRelease(manifestUrl, { initialSnapshot: boot, signal })).catalogSource)
+      : import('virtual:saylo/lazy').then(module => module.catalogSource),
+  });
 }
 `,
     'src/routes/saylo/+layout.server.ts': `import { resolveLocale, resolveAcceptLanguage } from '@0disoft/saylo-core';
 import { resolve as resolvePath } from '$app/paths';
 import { serializeBootSnapshot } from '@0disoft/saylo-core/runtime';
+import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
+import contract from 'virtual:saylo/catalog-release-contract';
 import type { LayoutServerLoad } from './$types';
 import type { AppSchema } from '../../saylo/generated';
 
 export const prerender = false;
 
+const pointerUrl = globalThis.process?.env.SAYLO_CATALOG_RELEASE_POINTER;
+const pointer = contract && pointerUrl ? createHttpCatalogPointer(contract, pointerUrl, {
+  onError(error) { console.warn('[saylo] Catalog release unavailable:', error instanceof Error ? error.message : String(error)); },
+}) : undefined;
+
 export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders }) => {
-  const manifest = catalogSource.readManifest();
+  const release = await pointer?.select();
+  const source = release?.catalogSource ?? catalogSource;
+  const manifest = source.readManifest();
   const negotiated = resolveAcceptLanguage(request.headers.get('accept-language'), manifest.availableLocales, manifest.baseLocale);
   const locale = resolveLocale([url.searchParams.get('locale') ?? '', cookies.get('SAYLO_LOCALE') ?? '', negotiated],
     manifest.availableLocales, manifest.baseLocale);
-  const instance = await createRequestI18n<AppSchema>({ locale, signal: request.signal });
+  const instance = await createRequestI18n<AppSchema>({ locale, signal: request.signal }, source);
   try {
     setHeaders({ 'cache-control': 'no-store' });
     cookies.set('SAYLO_LOCALE', locale, { path: resolvePath('/saylo'), httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:' });
-    return { sayloBoot: serializeBootSnapshot(instance.getBootSnapshot(), { compact: true }) };
+    return { sayloBoot: serializeBootSnapshot(instance.getBootSnapshot(), { compact: true }),
+      ...(release ? { sayloManifestUrl: release.manifestUrl } : {}) };
   } finally { instance.dispose(); }
 };
 `,
@@ -80,7 +66,9 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
 
   let { data, children }: LayoutProps = $props();
   const boot = untrack(() => decodeBootSnapshot(data.sayloBoot));
-  const { instance, attachSource } = createBootInstance(boot);
+  const manifestUrl = untrack(() => data.sayloManifestUrl);
+  const client = createBootInstance(boot);
+  const { instance } = client;
   const i18n = setSayloContext(instance);
   let name = $state('Saylo');
   let dialog: HTMLDialogElement;
@@ -90,7 +78,7 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
   onDestroy(() => { generation++; instance.dispose(); });
   onMount(() => {
     let active = true;
-    const connection = connectBootClient(boot, instance, attachSource, import.meta.hot);
+    const connection = connectBootClient(client, import.meta.hot, manifestUrl);
     void connection.ready.then(connected => { if (active) ready = connected; })
       .catch(cause => { if (active) error = String(cause); });
     return () => { active = false; connection.stop(); };

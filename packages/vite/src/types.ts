@@ -3,6 +3,11 @@ import type { CatalogStamp } from './catalog-patch.js';
 import type { CatalogWireResult } from './catalog-wire.js';
 import type { AutoIncludeKeys } from './auto-keys.js';
 
+export interface RouteCatalogScopesOptions {
+  readonly shared?: readonly string[];
+  readonly routes: Readonly<Record<string, readonly string[]>>;
+}
+
 export interface SayloViteOptions {
   /** Relative to Vite root: <localesDir>/<locale>/<namespace>.json. */
   readonly localesDir: string;
@@ -10,6 +15,8 @@ export interface SayloViteOptions {
   readonly initialLocale?: string;
   /** Scope exported by virtual:saylo/lazy. Defaults to every base namespace. */
   readonly initialNamespaces?: readonly string[];
+  /** Route IDs are supplied by the app. Each route extends the shared namespace list. */
+  readonly routeCatalogScopes?: RouteCatalogScopesOptions;
   readonly timeZone?: string;
   /** Namespace -> message ID -> allowed rich text tags. E.g. { common: { terms: ['link'] } }. */
   readonly richText?: Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>;
@@ -19,6 +26,8 @@ export interface SayloViteOptions {
   readonly compactCatalogs?: boolean;
   /** Production static source soft decoded-catalog LRU; inline boot outcomes stay pinned. */
   readonly maxCachedCatalogs?: number;
+  /** Emit an app contract and a seed HTTP release in production client output. Defaults to false. */
+  readonly emitCatalogRelease?: boolean;
   /** Build-only exact namespace:messageId list. Undefined keeps all messages; [] keeps none. */
   readonly includeKeys?: readonly string[] | AutoIncludeKeys;
   /** Completeness targets shared with the CLI; omitted means discovered locales. */
@@ -33,10 +42,13 @@ export interface SayloViteOptions {
   readonly typegen?: { readonly outFile: string };
 }
 
-interface EagerRegistry {
+interface EagerRevision {
   readonly sessionId: string;
   readonly revision: number;
   readonly baseLocale: string;
+}
+
+interface EagerRegistry extends EagerRevision {
   readonly catalogs: readonly ParsedCatalog[];
 }
 
@@ -47,6 +59,8 @@ export interface EagerSnapshotRequest {
   readonly generation: number;
   readonly locale: string;
   readonly namespaces: readonly string[];
+  /** Optional client capability. Requests without it retain whole-registry updates. */
+  readonly eagerUpdates?: 'delta-v1';
 }
 
 /** Whole-registry replacement until lazy catalog transport is introduced. */
@@ -61,6 +75,12 @@ export interface EagerCatalogUpdate extends EagerRegistry {
 }
 
 export type EagerCatalogEvent = EagerCatalogSnapshot | EagerCatalogUpdate;
+
+export interface EagerCatalogDelta extends EagerRevision {
+  readonly kind: 'delta';
+  readonly baseRevision: number;
+  readonly outcomes: readonly CatalogWireResult[];
+}
 
 export function isSnapshotRequest(value: unknown): value is EagerSnapshotRequest {
   if (!value || typeof value !== 'object') return false;
@@ -83,6 +103,7 @@ export interface LiveDiagnostic {
 }
 
 export const SNAPSHOT_EVENT = 'saylo:eager-snapshot';
+export const EAGER_DELTA_EVENT = 'saylo:eager-delta';
 export const REQUEST_EVENT = 'saylo:request-eager-snapshot';
 export const DIAGNOSTIC_EVENT = 'saylo:eager-diagnostic';
 

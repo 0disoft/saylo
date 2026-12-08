@@ -35,7 +35,11 @@ try {
   await writeFile(configFile, (await readFile(configFile, 'utf8')).replace('./node_modules/', '../node_modules/'));
   const koFile = path.join(root, 'locales/ko/demo.json');
   const enFile = path.join(root, 'locales/en/demo.json');
+  const aboutFile = path.join(root, 'locales/en/about.json');
   const ko = await readFile(koFile, 'utf8'), en = await readFile(enFile, 'utf8');
+  const { body: _fallback, ...about } = JSON.parse(await readFile(aboutFile, 'utf8'));
+  const partialAbout = JSON.stringify(about);
+  await writeFile(aboutFile, partialAbout);
   const probe = await readFile(new URL('./sveltekit-recovery-browser.mjs', import.meta.url), 'utf8');
   const htmlFile = path.join(root, 'src/app.html');
   const capture = `<script>globalThis.__sayloRecoveryErrors=[];
@@ -54,8 +58,8 @@ try {
       req.on('error', error => rejectReport?.(error));
       req.on('end', () => { void (async () => {
         if (req.url === '/__recovery_result') { resolveReport(JSON.parse(body)); res.end('ok'); return; }
-        if (body === 'remove-locale') await rm(enFile);
-        else if (body === 'restore-locale') await writeFile(enFile, en);
+        if (body === 'remove-locale') { await rm(enFile); await rm(aboutFile); }
+        else if (body === 'restore-locale') { await writeFile(enFile, en); await writeFile(aboutFile, partialAbout); }
         else if (body === 'empty-base') await writeFile(koFile, '{}');
         else if (body === 'rich-edit' || body === 'rich-invalid') await writeFile(koFile, JSON.stringify({ ...JSON.parse(ko),
           rich: body === 'rich-edit' ? 'RICH_EDIT <strong>{name}</strong> <link>Order</link>' : '<strong>{name}</link>' }));
@@ -99,6 +103,8 @@ try {
         if (!empty) {
           assert.equal(dom.window.document.querySelector('#rich-preview strong')?.textContent, 'Saylo');
           assert.equal(dom.window.document.querySelector('#rich-preview a')?.getAttribute('href'), '#order-form');
+          if (page.startsWith('/about')) assert.ok(html.includes('같은 layout에서 번역 instance를 공유하며 페이지 내용만 바꿉니다.'),
+            `${page}: missing base-language fallback in the route catalog`);
         }
       } finally { dom.window.close(); }
       return { page, status: response.status, setupHint: empty };
@@ -122,7 +128,7 @@ try {
     assert.deepEqual(report.errors, [], 'Browser runtime/hydration errors');
     assert.deepEqual(report.checks, cold ? ['cold-empty-hydration', 'cold-interaction', 'cold-restoration']
       : ['rich-live-edit', 'rich-invalid', 'rich-fallback-input', 'rich-restoration',
-        'locale-removal', 'locale-restoration', 'empty-base', 'navigation-during-error', 'base-restoration', 'namespace-removal', 'namespace-restoration']);
+        'route-namespace-fallback', 'locale-removal', 'locale-restoration', 'empty-base', 'navigation-during-error', 'base-restoration', 'namespace-removal', 'namespace-restoration']);
     clearTimeout(timer); rejectReport = undefined;
     await stopBrowser();
   }

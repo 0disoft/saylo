@@ -2,19 +2,26 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
-import { inspectProject } from './catalog-audit.js';
+import { analyzeCatalogs } from './catalog-audit.js';
+import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
-import { createTranslationWorkfile } from './catalog-workfile.js';
+import { createTranslationWorkfile, readTranslationWorkfile } from './catalog-workfile.js';
 import { planTranslationImport } from './catalog-import.js';
 import { applyTranslationImport } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval } from './review-write.js';
+import type { ReviewWriteOptions } from './review-write.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { reviewPage } from './review-page.js';
 import { planCatalogSync } from './catalog-sync.js';
+import { compareReviewBaseline, readReviewBaseline } from './catalog-review.js';
+import { createCatalogReviewReport, readReviewUsage } from './catalog-review-report.js';
+import { createReviewRows, listReviewRows, reviewConflictVersion, reviewIdentity } from './review-state.js';
+import { openReviewResolutions, reviewResolutionVersion } from './review-resolutions.js';
+import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resolutions.js';
+import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
-import type { CatalogScanOptions } from './catalog-files.js';
-import type { CatalogCheckReport } from './catalog-audit.js';
+import type { CatalogInspection, CatalogScanOptions } from './catalog-files.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 
 const REVIEW_LIMITS = {
@@ -27,7 +34,17 @@ const REVIEW_LIMITS = {
   keepAliveTimeoutMs: 3_000,
 } as const;
 const TOKEN_BYTES = 32, CSP_NONCE_BYTES = 16;
-type ReviewAction = 'state' | 'preview' | 'save' | 'approve';
+type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve';
+interface ReviewState {
+  inspection: CatalogInspection;
+  report: ReturnType<typeof analyzeCatalogs>;
+  ledger: Awaited<ReturnType<typeof readReviewApprovals>>;
+  work: TranslationWorkfile | undefined;
+  rows: ReturnType<typeof createReviewRows>;
+  resolutions: ReviewResolutionsSnapshot | undefined;
+  catalogs: NonNullable<CatalogScanOptions['previousCatalogs']>;
+  revision: string;
+}
 
 class RequestError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -43,7 +60,6 @@ async function readBody(request: IncomingMessage): Promise<Record<string, unknow
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new RequestError(400, 'Invalid draft request.');
   return value as Record<string, unknown>;
 }
-const identity = (entry: { locale: unknown; namespace: unknown; id: unknown }) => JSON.stringify([entry.locale, entry.namespace, entry.id]);
 
 function authorizeReviewApi(headers: IncomingMessage['headers'], expected: Buffer, origin: string,
   method: string | undefined, pathname: string): ReviewAction {
@@ -52,89 +68,152 @@ function authorizeReviewApi(headers: IncomingMessage['headers'], expected: Buffe
     throw new RequestError(403, 'Review authorization required.');
   if (headers.origin !== undefined && headers.origin !== origin) throw new RequestError(403, 'Invalid review origin.');
   if (method === 'GET' && pathname === '/api/state') return 'state';
-  if (method !== 'POST' || (pathname !== '/api/preview' && pathname !== '/api/save' && pathname !== '/api/approve'))
+  const action = pathname.slice('/api/'.length);
+  if (method !== 'POST' || !pathname.startsWith('/api/') ||
+      (action !== 'preview' && action !== 'save' && action !== 'approve' && action !== 'resolve'))
     throw new RequestError(404, 'Unknown review endpoint.');
   if (headers.origin !== origin) throw new RequestError(403, 'Review writes require the same origin.');
-  return pathname === '/api/preview' ? 'preview' : pathname === '/api/save' ? 'save' : 'approve';
+  return action;
 }
 
-function reviewStateResponse(revision: string, work: TranslationWorkfile | undefined,
-  diagnostics: CatalogCheckReport['diagnostics'], rawQuery: string) {
-  const query = rawQuery.slice(0, REVIEW_LIMITS.queryLength).toLowerCase();
-  const issues = new Map<string, string>();
-  for (const issue of diagnostics) {
-    if (issue.id !== undefined) issues.set(identity({ ...issue, id: issue.id }), issue.code);
-  }
-  const rows: (TranslationWorkfile['entries'][number] & { status: string })[] = [];
-  let total = 0;
-  for (const entry of work?.entries ?? []) {
-    if (query && !`${entry.locale} ${entry.namespace}:${entry.id} ${entry.source} ${entry.originalTranslation ?? ''}`.toLowerCase().includes(query)) continue;
-    total++;
-    if (rows.length === REVIEW_LIMITS.pageSize) continue;
-    const status = entry.originalTranslation === null ? 'untranslated' : issues.get(identity(entry)) ?? 'approved';
-    rows.push({ ...entry, status });
-  }
-  return { revision, rows, total, diagnostics: diagnostics.slice(0, REVIEW_LIMITS.pageSize) };
-}
-
-function prepareReviewDraft(body: Readonly<Record<string, unknown>> | undefined, revision: string,
-  work: TranslationWorkfile | undefined): TranslationWorkfile {
+function readDraft(body: Readonly<Record<string, unknown>> | undefined, revision: string) {
   if (!body || body.revision !== revision) throw new RequestError(409, 'Catalogs, metadata or approvals changed. Refresh before saving.');
   const input = body.entry;
   if (!input || typeof input !== 'object' || Array.isArray(input) || !('locale' in input) || !('namespace' in input) || !('id' in input) ||
       !('translation' in input) || typeof input.translation !== 'string') throw new RequestError(400, 'Invalid translation draft.');
-  const original = work?.entries.find(entry => identity(entry) === identity(input));
+  return { key: reviewIdentity(input), translation: input.translation };
+}
+
+function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, work: TranslationWorkfile | undefined): TranslationWorkfile {
+  const original = work?.entries.find(entry => reviewIdentity(entry) === key);
   if (!original || !work) throw new RequestError(409, 'The selected message is no longer available.');
-  return { ...work, entries: [{ ...original, translation: input.translation }] };
+  return { ...work, entries: [{ ...original, translation }] };
 }
 
 /** Loopback-only, authenticated local editor; all writes reuse guarded CLI import/approval plans. */
 export async function startReviewServer(config: SayloProjectConfig,
   options: { readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
-    readonly readCatalog?: CatalogScanOptions['read'] } = {}) {
+    readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
+    readonly resolutionsFile?: string; readonly replaceResolution?: NonNullable<ReviewWriteOptions['replace']> } = {}) {
   options.signal?.throwIfAborted();
   const token = randomBytes(TOKEN_BYTES).toString('hex');
   const expected = Buffer.from('Bearer ' + token);
   const controller = new AbortController();
   const reviews = config.reviews ?? path.join(path.dirname(config.localesDir), '.saylo-reviews.json');
+  if (options.resolutionsFile !== undefined && (!options.resolutionsFile.trim() || !options.workFile?.trim()))
+    throw new TypeError('Review resolutions require a file path and --file <workfile>.');
+  const persistence = options.resolutionsFile === undefined ? undefined
+    : await openReviewResolutions(options.resolutionsFile, config, options.workFile!,
+      [reviews, config.baseline, options.metadataFile, options.keyUsageFile]);
   let queue = Promise.resolve(), pending = 0, origin = '';
-  const load = async (signal: AbortSignal) => {
+  const acknowledged = new Map<string, string>();
+  let cached: ReviewState | undefined;
+  let canQueryCachedView = false;
+  async function buildState(signal: AbortSignal, reuse: boolean): Promise<ReviewState> {
     signal.throwIfAborted();
-    const inspected = await inspectProject(config, { signal, ...(options.readCatalog ? { read: options.readCatalog } : {}) });
+    const inspection = await inspectCatalogs(config.localesDir, config.richText, { signal,
+      ...(options.readCatalog ? { read: options.readCatalog } : {}), ...(reuse && cached ? { previousCatalogs: cached.catalogs } : {}) });
     signal.throwIfAborted();
-    const ledger = await readReviewApprovals(reviews, config.baseLocale, true);
+    const [ledger, metadata, baseline, drafts, usage, resolutions] = await Promise.all([
+      readReviewApprovals(reviews, config.baseLocale, true),
+      options.metadataFile === undefined ? undefined : readTranslationMetadata(options.metadataFile),
+      config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale),
+      options.workFile === undefined ? undefined : readTranslationWorkfile(options.workFile, config.baseLocale),
+      options.keyUsageFile === undefined ? undefined : readReviewUsage(options.keyUsageFile, config.baseLocale),
+      persistence?.read(signal),
+    ]);
     signal.throwIfAborted();
-    const metadata = options.metadataFile === undefined ? undefined : await readTranslationMetadata(options.metadataFile);
-    signal.throwIfAborted();
-    const report = applyReviewApprovals(inspected.inspection, inspected.report, ledger.approvals);
+    const revision = createHash('sha256').update(JSON.stringify([config, inspection.root, [...inspection.localeDirectories],
+      inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, drafts, usage,
+      ...(resolutions ? [resolutions.source] : [])])).digest('hex');
+    if (reuse && cached?.revision === revision) return cached;
+    const analyzed = analyzeCatalogs(config, inspection);
+    const compared = baseline ? compareReviewBaseline(inspection, analyzed, baseline) : analyzed;
+    const report = applyReviewApprovals(inspection, compared, ledger.approvals);
     // An empty ledger enumerates all current messages, including already-approved translations.
-    const all = applyReviewApprovals(inspected.inspection, inspected.report, { ...ledger.approvals, entries: [] });
-    const work = planCatalogSync(inspected.inspection, all).blocked ? undefined
-      : createTranslationWorkfile(inspected.inspection, all, { withContext: true, ...(metadata ? { metadata } : {}) });
-    const revision = createHash('sha256').update(JSON.stringify([inspected.inspection.files.map(file => [file.file, file.source]),
-      report.locales, ledger.source, metadata ?? null])).digest('hex');
-    return { ...inspected, report, ledger, work, revision };
-  };
+    const all = applyReviewApprovals(inspection, analyzed, { ...ledger.approvals, entries: [] });
+    const work = planCatalogSync(inspection, all).blocked ? undefined
+      : createTranslationWorkfile(inspection, all, { withContext: true, ...(metadata ? { metadata } : {}) });
+    const review = baseline || drafts || usage ? createCatalogReviewReport(inspection, report, baseline,
+      { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }) : undefined;
+    const rows = createReviewRows(work, report.diagnostics, review, drafts);
+    const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
+    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions };
+  }
 
   const runReviewAction = async (action: ReviewAction, body: Record<string, unknown> | undefined,
     url: URL, signal: AbortSignal) => {
     signal.throwIfAborted();
-    const current = await load(signal);
-    if (action === 'state')
-      return reviewStateResponse(current.revision, current.work, current.report.diagnostics, url.searchParams.get('q') ?? '');
+    const viewRevision = action === 'state' ? url.searchParams.get('snapshot') : null;
+    let current: ReviewState;
+    if (viewRevision === null) {
+      current = await buildState(signal, action === 'state');
+    } else {
+      if (!canQueryCachedView || cached?.revision !== viewRevision)
+        throw new RequestError(409, 'Review snapshot expired. Refresh to read the current catalogs.');
+      current = cached;
+    }
+    const resolutionVersion = (key: string, conflict: TranslationRefreshConflict, translation?: string) =>
+      reviewResolutionVersion(reviewConflictVersion(conflict,
+        translation ?? current.rows.get(key)?.row.originalTranslation ?? null));
+    const isResolved = (key: string, conflict: TranslationRefreshConflict) => {
+      return acknowledged.get(key) === reviewConflictVersion(conflict) ||
+        current.resolutions?.entries.get(key)?.version === resolutionVersion(key, conflict);
+    };
+    if (action === 'state') {
+      cached = current;
+      canQueryCachedView = true;
+      return { revision: current.revision, ...listReviewRows(current.rows, isResolved, current.report.diagnostics,
+        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength) };
+    }
 
-    const work = prepareReviewDraft(body, current.revision, current.work);
+    const draft = readDraft(body, current.revision);
+    const conflict = current.rows.get(draft.key)?.row.conflict;
+    const writeOptions = { signal, ...(options.replaceResolution ? { replace: options.replaceResolution } : {}) };
+    if (action === 'resolve') {
+      if (!conflict || isResolved(draft.key, conflict))
+        throw new RequestError(409, 'The selected conflict is no longer open. Refresh the queue.');
+      if (body?.choice === 'keep') {
+        canQueryCachedView = false;
+        if (persistence && current.resolutions) await persistence.write(current.resolutions, {
+          key: draft.key, version: resolutionVersion(draft.key, conflict), choice: 'keep', state: 'resolved',
+        }, writeOptions);
+        else acknowledged.set(draft.key, reviewConflictVersion(conflict));
+        return { blocked: false, resolution: 'kept-current' };
+      }
+      if (body?.choice !== 'save') throw new RequestError(400, 'Choose whether to keep the current translation or save the draft.');
+    }
+    const work = prepareReviewDraft(draft, current.work);
     if (action === 'approve') {
       if (typeof body?.reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
       const plan = planReviewApproval(current.inspection, current.report, work, current.ledger,
         { reviewer: body.reviewer, reviewedAt: new Date().toISOString() });
       if (plan.report.blocked) return plan.report;
+      canQueryCachedView = false;
       return await writeReviewApproval(plan, { signal });
     }
 
     const plan = planTranslationImport(current.inspection, current.report, config, work);
     if (action === 'preview' || plan.report.blocked) return plan.report;
-    return await applyTranslationImport(plan, { signal });
+    // A write may partially succeed. The next view must come from a fresh disk read.
+    canQueryCachedView = false;
+    if (action === 'resolve' && conflict && persistence && current.resolutions) {
+      // Record the expected saved translation first. A pending checkpoint only
+      // matches when a later catalog read actually observes that translation.
+      const resolution: ReviewResolution = { key: draft.key, choice: 'save', state: 'pending',
+        version: resolutionVersion(draft.key, conflict, draft.translation) };
+      const pending = await persistence.write(current.resolutions, resolution, writeOptions);
+      const result = await applyTranslationImport(plan, { signal });
+      try { await persistence.write(pending, { ...resolution, state: 'resolved' }, writeOptions); }
+      catch {
+        return { ...result, resolution: 'saved-record-pending',
+          resolutionWarning: 'The catalog was saved. Review will verify the pending resolution against the current catalog.' };
+      }
+      return result;
+    }
+    const result = await applyTranslationImport(plan, { signal });
+    if (action === 'resolve' && conflict) acknowledged.set(draft.key, reviewConflictVersion(conflict, draft.translation));
+    return result;
   };
 
   const server = createServer(async (request, response) => {

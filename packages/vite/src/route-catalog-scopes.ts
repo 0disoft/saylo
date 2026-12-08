@@ -1,0 +1,48 @@
+interface RouteCatalogScopes {
+  readonly shared: readonly string[];
+  readonly routes: readonly (readonly [string, readonly string[]])[];
+}
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const ordered = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+
+function namespaces(value: unknown, field: string): readonly string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${field} must be an array of catalog namespace names.`);
+  const names = [...value];
+  if (names.some(name => typeof name !== 'string' || !name || name === '.' || name === '..' || /[:/\\\x00-\x1f]/.test(name)))
+    throw new TypeError(`${field} must be an array of catalog namespace names.`);
+  if (new Set(names).size !== names.length) throw new TypeError(`${field} contains duplicate namespaces.`);
+  return names.sort(ordered);
+}
+
+export function readRouteCatalogScopes(value: unknown): RouteCatalogScopes | undefined {
+  if (value === undefined) return;
+  if (!record(value) || !record(value.routes) || Object.keys(value).some(key => key !== 'shared' && key !== 'routes'))
+    throw new TypeError('routeCatalogScopes requires a routes object and accepts an optional shared namespace array.');
+  const shared = value.shared === undefined ? [] : namespaces(value.shared, 'routeCatalogScopes.shared');
+  const routes = Object.entries(value.routes).sort(([a], [b]) => ordered(a, b)).map(([id, declared]) => {
+    if (!id.trim()) throw new TypeError('routeCatalogScopes route IDs must be nonempty strings.');
+    const local = namespaces(declared, `routeCatalogScopes.routes[${JSON.stringify(id)}]`);
+    return [id, [...new Set([...shared, ...local])].sort(ordered)] as const;
+  });
+  return { shared, routes };
+}
+
+export function assertRouteCatalogScopes(scopes: RouteCatalogScopes, available: ReadonlyMap<string, unknown>) {
+  const names = new Set([...scopes.shared, ...scopes.routes.flatMap(([, namespaces]) => namespaces)]);
+  const missing = [...names].filter(name => !available.has(name)).sort(ordered);
+  if (missing.length) throw new RangeError(`routeCatalogScopes references namespaces absent from the base catalogs: ${missing.map(name => JSON.stringify(name)).join(', ')}.`);
+}
+
+export function renderRouteCatalogScopes(scopes: RouteCatalogScopes | undefined): string {
+  if (!scopes) throw new Error('virtual:saylo/route-catalog-scopes requires the routeCatalogScopes plugin option.');
+  const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
+  return `const shared = Object.freeze(${encode(scopes.shared)});
+const routes = new Map(${encode(scopes.routes)}.map(([id, scope]) => [id, Object.freeze(scope)]));
+export function catalogNamespacesForRoute(routeId, availableNamespaces) {
+  const declared = routes.get(routeId) ?? shared;
+  if (availableNamespaces === undefined) return declared;
+  const available = declared.filter(namespace => availableNamespaces.includes(namespace));
+  return available.length === declared.length ? declared : Object.freeze(available);
+}`;
+}

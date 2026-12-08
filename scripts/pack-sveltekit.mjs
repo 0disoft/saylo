@@ -67,7 +67,7 @@ async function stopBrowser(child) {
 // Fail before an expensive install if this machine has no browser.
 const executable = await browserExecutable();
 const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-pack-sveltekit-'));
-const app = path.join(root, 'app');
+const app = path.join(root, 'examples', 'sveltekit');
 const packs = path.join(root, 'packs');
 let server, browser, timer, rejectBrowser;
 const interrupted = () => {
@@ -93,7 +93,7 @@ try {
     assert.equal(integrity, expected.integrity, `${pack.name}: registry artifact differs from approved release`);
   }
   // Copy only app inputs. Never carry node_modules, build outputs or the file:-based lockfile.
-  await mkdir(app);
+  await mkdir(app, { recursive: true });
   // Registry smoke exercises the published contract. The evolving local demo
   // intentionally imports APIs that may not exist in any approved release yet.
   const fixture = contract?.sveltekitFixture ?? (values['consumer-fixture']
@@ -104,10 +104,17 @@ try {
   for (const name of ['src', 'locales', 'vite.config.mjs', 'tsconfig.json', 'verify-ssr.mjs', '.npmrc'])
     await cp(path.join(example, name), path.join(app, name), { recursive: true });
   const manifest = JSON.parse(await readFile(path.join(example, 'package.json'), 'utf8'));
+  if (richChecks && manifest.scripts['verify:security']) {
+    for (const input of ['vendor/deepmerge', 'vendor/picomatch', 'scripts/pack-fixtures/picomatch-security.mjs']) {
+      await mkdir(path.dirname(path.join(root, input)), { recursive: true });
+      await cp(path.join(repository, input), path.join(root, input), { recursive: true });
+    }
+    await cp(path.join(example, 'test'), path.join(app, 'test'), { recursive: true });
+  }
   manifest.name = 'saylo-packed-sveltekit';
   for (const pack of packed) {
     const section = manifest.dependencies[pack.name] ? 'dependencies' : 'devDependencies';
-    manifest[section][pack.name] = `file:../packs/${pack.filename}`;
+    manifest[section][pack.name] = `file:../../packs/${pack.filename}`;
   }
   await writeFile(path.join(app, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   console.log(`[pack:sveltekit] Installing ${packed.length} ${approved ? 'approved registry' : values['tarballs-dir'] ? 'integrity-verified candidate' : 'local'} tarballs and declared tool/peer major ranges outside the workspace.`);
@@ -156,9 +163,16 @@ try {
   process.env.ORIGIN = origin;
   ({ handler } = await import(pathToFileURL(path.join(app, 'build/handler.js')).href));
   console.log((await npm(['run', 'verify:ssr', '--', origin], app)).trim());
+  const browserUrl = new URL('/?locale=ko&pack-check=1', origin);
+  if (richChecks) {
+    browserUrl.searchParams.set('rich-check', '1');
+    const assets = JSON.parse(await readFile(path.join(app, '.svelte-kit/output/client/.vite/manifest.json'), 'utf8'));
+    browserUrl.searchParams.set('about-catalog', `/${assets['virtual:saylo/catalog/ko/about'].file}`);
+  }
+  if (supportChecks) { browserUrl.searchParams.set('support-check', '1'); browserUrl.searchParams.set('focus-check', '1'); }
   browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', `--user-data-dir=${path.join(root, 'browser-profile')}`,
-    `${origin}/?locale=ko&pack-check=1${richChecks ? '&rich-check=1' : ''}${supportChecks ? '&support-check=1&focus-check=1' : ''}`], { windowsHide: true, stdio: 'ignore' });
+    browserUrl.href], { windowsHide: true, stdio: 'ignore' });
   browser.once('error', error => rejectBrowser?.(error));
   browser.once('exit', code => rejectBrowser?.(new Error(`Chromium exited before completion (${code}).`)));
   timer = setTimeout(() => rejectBrowser?.(new Error('Browser verification timed out after 30s.')), 30000);
@@ -166,7 +180,9 @@ try {
   assert.equal(report.ok, true, report.error);
   assert.deepEqual(report.errors, [], 'Browser reported runtime errors or warnings.');
   assert.deepEqual(report.checks, ['hydration', ...(richChecks ? ['rich-hydration', 'rich-input'] : []), 'ko-en-ko',
-    ...(supportChecks ? ['support-report', 'modal-navigation-focus'] : []), 'shared-layout', 'exit-reentry']);
+    ...(richChecks ? ['scoped-catalog-omitted'] : []), ...(supportChecks ? ['support-report'] : []),
+    ...(richChecks ? ['scoped-catalog-loaded'] : []), ...(supportChecks ? ['modal-navigation-focus'] : []), 'shared-layout',
+    ...(richChecks ? ['rapid-route-scope'] : []), 'exit-reentry']);
   if (supportChecks) console.log('[pack:sveltekit] Navigation inside the shared modal retained the focused link.');
   if (supportChecks) console.log('[pack:sveltekit] Support report generation, private form content exclusion, review/reset and input preservation passed.');
   console.log(`[pack:sveltekit] Chromium ${report.browser}: hydration, ko/en/ko switching, shared-layout state and exit/re-entry passed.`);

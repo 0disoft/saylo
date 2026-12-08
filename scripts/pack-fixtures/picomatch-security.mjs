@@ -8,8 +8,10 @@ export function registerPicomatchSecurityTests(require) {
   const expected = readFileSync(new URL('../../vendor/picomatch/lib/parse.js', import.meta.url), 'utf8');
   const pm = require('picomatch');
   test('Vite, tinyglobby and fdir resolve the maintained picomatch security fork', () => {
-    for (const consumer of ['vite', 'tinyglobby', 'fdir']) {
-      const consumerRequire = createRequire(require.resolve(consumer));
+    const vite = createRequire(require.resolve('vite'));
+    const tinyglobby = createRequire(vite.resolve('tinyglobby'));
+    const fdir = createRequire(tinyglobby.resolve('fdir'));
+    for (const consumerRequire of [vite, tinyglobby, fdir]) {
       const manifest = consumerRequire('picomatch/package.json');
       assert.equal(manifest.name, '@saylo-internal/picomatch');
       assert.equal(readFileSync(consumerRequire.resolve('picomatch/lib/parse'), 'utf8'), expected);

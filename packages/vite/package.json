@@ -28,6 +28,18 @@
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js"
     },
+    "./http": {
+      "types": "./dist/http-catalog-source.d.ts",
+      "import": "./dist/http-catalog-source.js"
+    },
+    "./http-server": {
+      "types": "./dist/http-catalog-pointer.d.ts",
+      "import": "./dist/http-catalog-pointer.js"
+    },
+    "./catalog-promotion": {
+      "types": "./dist/catalog-promotion.d.ts",
+      "import": "./dist/catalog-promotion.js"
+    },
     "./server": {
       "types": "./dist/server-source.d.ts",
       "import": "./dist/server-source.js"
@@ -35,6 +47,10 @@
     "./virtual": {
       "types": "./dist/virtual.d.ts"
     }
+  },
+  "bin": {
+    "saylo-key-usage": "./dist/key-usage-cli.js",
+    "saylo-catalog-release": "./dist/catalog-promotion-cli.js"
   },
   "files": [
     "dist",
@@ -44,7 +60,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/virtual.d.ts', 'dist/virtual.d.ts')\" && node ../../scripts/build-package-docs.mjs",
-    "test": "node --test test/compact-production.test.mjs test/plugin.test.mjs test/client.test.mjs test/lazy.test.mjs test/patch.test.mjs test/push.test.mjs test/scope-scaling.test.mjs test/wire.test.mjs test/production.test.mjs test/review-build.test.mjs test/build-keys.test.mjs test/auto-keys.test.mjs test/auto-key-reexports.test.mjs test/server.test.mjs test/disk-rechecks.test.mjs test/live-registry.test.mjs test/sync-state.test.mjs test/support-report.test.mjs",
+    "test": "node --test test/compact-production.test.mjs test/plugin.test.mjs test/client.test.mjs test/lazy.test.mjs test/patch.test.mjs test/push.test.mjs test/scope-scaling.test.mjs test/wire.test.mjs test/production.test.mjs test/review-build.test.mjs test/build-keys.test.mjs test/auto-keys.test.mjs test/auto-key-reexports.test.mjs test/key-usage-cli.test.mjs test/server.test.mjs test/disk-rechecks.test.mjs test/live-registry.test.mjs test/sync-state.test.mjs test/support-report.test.mjs test/http-catalog-release.test.mjs test/s3-promotion.test.mjs",
     "typecheck:consumers": "tsc -p test/tsconfig.json"
   },
   "dependencies": {

@@ -1,0 +1,7 @@
+{
+  "format": "saylo-project/v1",
+  "localesDir": "locales",
+  "baseLocale": "en",
+  "initialNamespaces": ["demo"],
+  "typegen": { "outFile": "generated.d.ts" }
+}

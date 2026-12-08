@@ -1,12 +1,13 @@
 // Uses the already-installed SvelteKit example toolchain; no dependency installation or server subprocess.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { planInit } from '../packages/typegen/dist/init.js';
 import { applyInit } from '../packages/typegen/dist/init-write.js';
+import { writeCatalogRelease } from '../packages/vite/dist/index.js';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const initialDirectory = process.cwd();
@@ -14,8 +15,10 @@ const parent = path.join(repository, '.release');
 await mkdir(parent, { recursive: true });
 const root = await mkdtemp(path.join(parent, 'init-kit-'));
 let server;
+let catalogServer;
 let browser;
 let devServer;
+const previousPointer = process.env.SAYLO_CATALOG_RELEASE_POINTER;
 const links = [];
 const run = (file, args) => execFileSync(process.execPath, [path.join(root, 'node_modules', file), ...args],
   { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
@@ -44,10 +47,34 @@ export default defineConfig({ plugins: [sveltekit({ adapter: adapter(), paths: {
   await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ extends: '$app/tsconfig', compilerOptions: {
     strict: true, types: ['$app/types', 'node', 'vite/client', '@0disoft/saylo-vite/virtual'] }, include: ['src'] }));
   await applyInit(planInit(root, 'en', { framework: 'sveltekit' }));
+  await writeFile(path.join(root, 'saylo.vite.mjs'), `import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
+export default saylo({ ...loadProjectConfig('saylo.config.json'), emitCatalogRelease: true });`);
   run('@sveltejs/kit/svelte-kit.js', ['sync']);
   console.log(run('svelte-check/bin/svelte-check', ['--tsconfig', './tsconfig.json']));
   const log = run('vite/bin/vite.js', ['build']);
   console.log(log.split('\n').filter(line => /built in|done|adapter-node/.test(line)).join('\n'));
+  const contract = JSON.parse(await readFile(path.join(root, '.svelte-kit/output/client/saylo-catalogs/contract.json'), 'utf8'));
+  for (const locale of ['en', 'ko']) await mkdir(path.join(root, 'remote-locales', locale), { recursive: true });
+  async function publish(label) {
+    for (const locale of ['en', 'ko']) await writeFile(path.join(root, 'remote-locales', locale, 'saylo.json'),
+      JSON.stringify({ greeting: `Release ${label} ${locale} {name}` }));
+    return writeCatalogRelease({ root, localesDir: 'remote-locales', outDir: 'catalog-origin', contract });
+  }
+  const a = await publish('A'), b = await publish('B');
+  let pointer;
+  catalogServer = createServer(async (request, response) => {
+    response.setHeader('access-control-allow-origin', '*');
+    response.setHeader('cache-control', 'no-store');
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/current.json' && pointer) { response.end(JSON.stringify({ manifest: pointer })); return; }
+    if (/^\/releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})\.json$/.test(request.url ?? '')) {
+      const body = await readFile(path.join(root, 'catalog-origin', request.url.slice(1))).catch(() => undefined);
+      if (body) { response.end(body); return; }
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise(resolve => catalogServer.listen(0, '127.0.0.1', resolve));
+  process.env.SAYLO_CATALOG_RELEASE_POINTER = `http://127.0.0.1:${catalogServer.address().port}/current.json`;
   const { handler } = await import(pathToFileURL(path.join(root, 'build/handler.js')));
   server = createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -85,6 +112,37 @@ export default defineConfig({ plugins: [sveltekit({ adapter: adapter(), paths: {
     assert.equal(await page.evaluate(() => window.__sayloDocument === document), true);
     assert.deepEqual(errors, []);
     console.log('PASS production hydration and query navigation preserve input, dialog and document');
+  }
+  pointer = a.manifestPath;
+  const remote = await fetch(`${origin}/saylo?locale=en`);
+  assert.equal(remote.status, 200);
+  assert.match(await remote.text(), /Release A en Saylo/);
+  if (browser) {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${origin}/saylo?locale=en`);
+    await page.waitForFunction(() => !document.querySelector('#saylo-locale').disabled);
+    await page.locator('#saylo-name').fill('Pinned');
+    pointer = b.manifestPath;
+    assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release B en Saylo/);
+    await page.locator('#saylo-locale').selectOption('ko');
+    await page.waitForFunction(() => document.querySelector('#saylo-greeting').textContent === 'Release A ko Pinned');
+    assert.equal(await page.locator('#saylo-name').inputValue(), 'Pinned');
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log('PASS starter hydration and language switches stay pinned after HTTP promotion');
+  } else {
+    pointer = b.manifestPath;
+    assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release B en Saylo/);
+  }
+  pointer = a.manifestPath;
+  assert.match(await (await fetch(`${origin}/saylo?locale=en`)).text(), /Release A en Saylo/);
+  console.log('PASS starter bundled fallback, HTTP promotion and rollback');
+  if (browser) {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     process.chdir(root);
     const { createServer: createViteServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')));
     devServer = await createViteServer({ root, configFile: path.join(root, 'vite.config.mjs'),
@@ -109,6 +167,9 @@ export default defineConfig({ plugins: [sveltekit({ adapter: adapter(), paths: {
   await devServer?.close();
   process.chdir(initialDirectory);
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  if (catalogServer) await new Promise(resolve => { catalogServer.close(resolve); catalogServer.closeAllConnections(); });
+  if (previousPointer === undefined) delete process.env.SAYLO_CATALOG_RELEASE_POINTER;
+  else process.env.SAYLO_CATALOG_RELEASE_POINTER = previousPointer;
   assert.equal(path.dirname(root), parent);
   assert.ok(path.basename(root).startsWith('init-kit-'));
   // Remove only the owned junction before recursively cleaning the verified fixture directory.

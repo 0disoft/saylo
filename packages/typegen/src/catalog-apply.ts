@@ -16,10 +16,16 @@ export interface TranslationApplyOptions {
   readonly replace?: typeof replaceGenerated;
 }
 
-/** The root lock serializes Saylo imports; byte checks detect edits by non-cooperating editors. */
 export async function applyTranslationImport(plan: TranslationImportPlan, options: TranslationApplyOptions = {}): Promise<TranslationImportReport> {
   if (plan.report.blocked) throw new Error('Cannot apply a blocked translation import.');
-  if (!plan.files.length) return { ...plan.report, dryRun: false };
+  const writtenFiles = await writeCatalogEdits(plan, options);
+  return { ...plan.report, dryRun: false, writtenFiles };
+}
+
+/** The shared root lock serializes catalog edits; byte checks detect edits outside Saylo. */
+export async function writeCatalogEdits(plan: Pick<TranslationImportPlan, 'root' | 'files' | 'guards'>,
+  options: TranslationApplyOptions & { readonly assertInputs?: () => void }, operation = 'Translation import'): Promise<readonly string[]> {
+  if (!plan.files.length) return [];
   const writtenFiles: string[] = [], temps = new Set<string>(), directories = new Set<string>();
   const guards = new Map(plan.guards.map(guard => [guard.file, guard]));
   const staged: { temp: string; index: number }[] = [];
@@ -34,6 +40,7 @@ export async function applyTranslationImport(plan: TranslationImportPlan, option
     catch (cause) { throw new Error(`Cannot acquire import lock: ${lockFile}. Verify its owner has stopped before removing a stale lock.`, { cause }); }
     options.signal?.throwIfAborted();
     await lock.writeFile(JSON.stringify({ pid: process.pid }));
+    options.assertInputs?.();
     assertCurrent(plan.root, plan.guards, options.signal);
     for (const [index, file] of plan.files.entries()) {
       options.signal?.throwIfAborted();
@@ -53,12 +60,13 @@ export async function applyTranslationImport(plan: TranslationImportPlan, option
       if (errors.length > 1) throw new AggregateError(errors, 'Import staging and handle cleanup failed', { cause: errors[0] });
       staged.push({ temp, index });
     }
+    options.assertInputs?.();
     assertCurrent(plan.root, plan.guards, options.signal);
     for (const { temp, index } of staged) {
       const file = plan.files[index]!;
       const current = () => { assertCurrent(plan.root, [guards.get(file.baseFile)!, file], options.signal); return true; };
       if (await (options.replace ?? replaceGenerated)(temp, file.file, current, undefined, options.signal) !== 'written')
-        throw new Error(`Translation import cancelled before committing ${file.sourceName}`);
+        throw new Error(`${operation} cancelled before committing ${file.sourceName}`);
       temps.delete(temp);
       writtenFiles.push(file.sourceName);
     }
@@ -72,7 +80,7 @@ export async function applyTranslationImport(plan: TranslationImportPlan, option
   }
   if (failed || cleanupErrors.length) {
     const cause = cleanupErrors.length ? new AggregateError([...(failed ? [failure] : []), ...cleanupErrors], 'Import cleanup failed') : failure;
-    throw new TranslationApplyError(`Translation import failed: ${failure instanceof Error ? failure.message : 'Resource cleanup failed'}`, writtenFiles, cause);
+    throw new TranslationApplyError(`${operation} failed: ${failure instanceof Error ? failure.message : 'Resource cleanup failed'}`, writtenFiles, cause);
   }
-  return { ...plan.report, dryRun: false, writtenFiles };
+  return writtenFiles;
 }

@@ -22,6 +22,8 @@ and optional React, Svelte, and Vue renderer checks.
 
 Generate `AppSchema` type declarations (`.d.ts`) from the Saylo base catalog. Run the `saylo-typegen` CLI, or let `@0disoft/saylo-vite` run it in the background during development.
 
+The built-in background worker renders each namespace on the first run and reuses its declarations until the base schema changes. Text edits that preserve the keys, argument types, and rich text contracts skip rendering. Namespace additions and removals are reflected in the same single declaration file, which is still replaced atomically. The standalone CLI generates the full file in one run.
+
 ## Status
 
 On Windows, if a rename fails with `EPERM`, `EACCES`, or `EBUSY`, the writer retries up to five times. The total retry wait is at most 620ms, and if a newer job arrives or the generator is stopped while waiting, replacement of the earlier job is canceled. It does not delete the existing file first. This change is included in the `0.1.0-alpha.2` release.
@@ -261,6 +263,12 @@ Leave translation strings you have verified after reviewing the work file as the
 The ledger must be a `.json` file outside `locales`. When writing, the parent directory must actually exist and must not be a symlink, and a symlink ledger path is rejected. The same ledger is serialized by a per-ledger lock and replaced with an atomic rename. A lock left by a forced termination is deleted after checking that the owning pid has ended.
 
 Exit codes are: `check` 0 when normal and 1 when there are diagnostics; `sync` 0 when the plan is generated and 1 when blocked, for example by an invalid catalog; `snapshot` 0 when normal and 1 for an invalid catalog. `export` exits 0 when the work file is created and 1 for an invalid catalog; `import` and `approve` exit 0 when a preview is available or the apply completes and 1 when blocked by a conflict or validation failure. Cancellation of `--apply` or `--out-file` is SIGINT 130 and SIGTERM 143, and other general errors are 2. `refresh` exits 0 for a candidate with no conflicts, 1 for conflicts or an invalid catalog, and 2 for usage, filesystem, or work file format errors. Without `--json`, the whole stdout of `refresh` is a single JSON report. `--json` errors from other commands are also returned as a single JSON document on stdout, and help does not read the disk. The existing `saylo-typegen` exit codes of 0 and 1 are preserved.
+
+### XLIFF 2.0 exchange and change-driven review
+
+Export one target locale per XLIFF file with `saylo export --format xliff --locales fr --out-file fr.xlf`. The same `import`, `refresh`, and `approve` commands read `.xlf` and `.xliff` workfiles. See the [XLIFF profile and roundtrip guide](../../docs/translation-xliff.md).
+
+Run `saylo review-report --baseline baseline.json --json` to see which keys and locales need attention. Supply `--file` to compare a draft and `--key-usage` to attach Vite evidence. See the [translation review report guide](../../docs/translation-review-report.md).
 
 ### Generating types with the existing arguments
 

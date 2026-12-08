@@ -25,7 +25,10 @@ if (new URL(location.href).searchParams.has('pack-check')) {
     element(selector).dispatchEvent(new Event('input', { bubbles: true }));
   };
   const checks = [];
-  const richChecks = new URL(location.href).searchParams.has('rich-check');
+  const query = new URL(location.href).searchParams;
+  const richChecks = query.has('rich-check');
+  const aboutCatalog = query.get('about-catalog');
+  const aboutRequests = () => performance.getEntriesByName(new URL(aboutCatalog, location.href).href, 'resource').length;
   const strong = document.querySelector('#rich-preview strong'), link = document.querySelector('#rich-preview a');
   void (async () => {
     try {
@@ -65,7 +68,11 @@ if (new URL(location.href).searchParams.has('pack-check')) {
         sameInputs();
       }
       checks.push('ko-en-ko');
-      if (new URL(location.href).searchParams.has('support-check')) {
+      if (aboutCatalog) {
+        check(aboutRequests() === 0, 'The about catalog loaded on the home route');
+        checks.push('scoped-catalog-omitted');
+      }
+      if (query.has('support-check')) {
         element('#support-panel').open = true;
         element('#support-export').click();
         await wait(() => element('#support-report').value.length > 0, 'Support report did not generate');
@@ -87,11 +94,15 @@ if (new URL(location.href).searchParams.has('pack-check')) {
       await wait(() => document.querySelector('#confirmation')?.open, 'Dialog did not open');
       fill('#confirmation-note', 'Keep this confirmation');
       const dialog = element('#confirmation');
-      const focusCheck = new URL(location.href).searchParams.has('focus-check');
+      const focusCheck = query.has('focus-check');
       if (focusCheck) element('#dialog-about').focus();
       element('#dialog-about').click();
       await wait(() => location.pathname === '/about' && document.querySelector('h1')?.textContent === '페이지를 이동해도, 입력은 그대로',
         'About page did not render');
+      if (aboutCatalog) {
+        check(aboutRequests() === 1, 'The about route did not load exactly one catalog chunk');
+        checks.push('scoped-catalog-loaded');
+      }
       sameInputs();
       check(element('#confirmation') === dialog && dialog.open, 'Navigation reset the open dialog');
       check(element('#confirmation-note').value === 'Keep this confirmation', 'Confirmation was reset');
@@ -102,6 +113,18 @@ if (new URL(location.href).searchParams.has('pack-check')) {
       checks.push('shared-layout');
       element('#close-dialog').click();
       await wait(() => !dialog.open, 'Dialog did not close');
+      if (aboutCatalog) {
+        element('#home-link').click();
+        await wait(() => location.pathname === '/', 'Home route did not return');
+        element('#about-link').click();
+        element('#home-link').click();
+        element('#about-link').click();
+        await wait(() => location.pathname === '/about' && document.querySelector('h1')?.textContent === '페이지를 이동해도, 입력은 그대로',
+          'Rapid navigation did not converge on the about route');
+        check(aboutRequests() === 1, 'The about catalog was fetched again on the same layout');
+        sameInputs();
+        checks.push('rapid-route-scope');
+      }
       element('#leave-link').click();
       await wait(() => document.querySelector('#plain-page') && !document.querySelector('#saylo-layout'), 'Layout did not exit');
       element('#return-link').click();

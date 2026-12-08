@@ -76,10 +76,10 @@ function renderDevServer({ sessionId, initialLocale, timeZone, initialNamespaces
   return `import { getServerCatalogSource } from '@0disoft/saylo-vite/server';
 import { createServerI18n } from '@0disoft/saylo-core';
 export const catalogSource = getServerCatalogSource(${encode(sessionId)});
-export const createRequestI18n = (options = {}) => createServerI18n({
+export const createRequestI18n = (options = {}, source = catalogSource) => createServerI18n({
   locale: ${encode(initialLocale)}, timeZone: ${encode(timeZone)},
-  initialNamespaces: ${initialNamespaces ? encode(initialNamespaces) : 'catalogSource.readManifest().availableNamespaces'},
-  ...options, catalogSource });`;
+  initialNamespaces: ${initialNamespaces ? encode(initialNamespaces) : 'source.readManifest().availableNamespaces'},
+  ...options, catalogSource: source });`;
 }
 
 function renderLazyModule(context: VirtualModuleContext, server: boolean): string {
@@ -105,8 +105,8 @@ export const timeZone = ${encode(timeZone)};
 export const catalogSource = ${production ? `createStaticCatalogSource(${encode(manifest)}, initialCatalogs, [${loaders.join(',\n')}]${cacheOptions})`
     : `createDevCatalogSource(${encode(manifest)}, initialCatalogs, { hot: import.meta.hot, push: true })`};
 ${server ? `import { createServerI18n } from '@0disoft/saylo-core';
-export const createRequestI18n = (options = {}) => createServerI18n({ locale: initialLocale, timeZone,
-  initialNamespaces, ...options, catalogSource });` : ''}`;
+export const createRequestI18n = (options = {}, source = catalogSource) => createServerI18n({ locale: initialLocale, timeZone,
+  initialNamespaces, ...options, catalogSource: source });` : ''}`;
 }
 
 /** Source generation owns no watcher, worker, transport or Vite plugin lifetime. */

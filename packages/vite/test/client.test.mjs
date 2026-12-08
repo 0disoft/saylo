@@ -5,7 +5,9 @@ import { createBaseSchema, createStore, parseCatalog, freezeCatalogs as freezeCo
 import { connectDev, freezeCatalogs } from '../dist/client.js';
 import { acceptOutcome, readManifest } from '../../core/dist/loading-registry.js';
 import { isDeepFrozen } from '../../core/dist/diagnostics.js';
-import { DIAGNOSTIC_EVENT, REQUEST_EVENT, SNAPSHOT_EVENT } from '../dist/types.js';
+import { DIAGNOSTIC_EVENT, EAGER_DELTA_EVENT, REQUEST_EVENT, SNAPSHOT_EVENT } from '../dist/types.js';
+import { createEagerDelta } from '../dist/eager-catalog-delta.js';
+import { CatalogRegistry } from '../dist/catalog-registry.js';
 
 const catalog = text => parseCatalog(JSON.stringify({ hello: text }), { locale: 'ko', namespace: 'demo' });
 const payload = (revision, text, sessionId = 'one') => JSON.parse(JSON.stringify({ kind: 'update', baseRevision: revision - 1, sessionId, revision, baseLocale: 'ko', catalogs: [catalog(text)] }));
@@ -97,6 +99,83 @@ test('disconnect ignores late packets and reconnect requests the current snapsho
   pruners[0]();
   assert.equal(hot.listenerCount(SNAPSHOT_EVENT), 0);
   assert.equal(hot.listenerCount(DIAGNOSTIC_EVENT), 0);
+});
+
+test('opt-in eager deltas commit complete catalogs atomically, and recover gaps and reconnects with snapshots', t => {
+  const { hot, store, requests } = fixture(t);
+  const foreign = text => parseCatalog(JSON.stringify({ hello: text }), { locale: 'en', namespace: 'demo' });
+  let current = [catalog('base'), foreign('old')];
+  const registry = new CatalogRegistry('one', 'ko', current);
+  const errors = [];
+  const updates = [];
+  const advance = next => {
+    const previous = registry.manifest();
+    current = next;
+    registry.replace(next);
+    return JSON.parse(JSON.stringify(createEagerDelta(registry, previous)));
+  };
+  const receive = delta => hot.emit(EAGER_DELTA_EVENT, delta);
+  const answer = request => hot.emit(SNAPSHOT_EVENT, {
+    kind: 'snapshot', request, baseLocale: 'ko', sessionId: 'one', revision: registry.manifest().registryRevision,
+    catalogs: JSON.parse(JSON.stringify(current)),
+  });
+  hot.send = (event, request) => { assert.equal(event, REQUEST_EVENT); requests.push(request); };
+  const stop = connectDev(store, { hot, eagerUpdates: 'delta-v1', onUpdate: catalogs => updates.push(catalogs),
+    onDiagnostic: diagnostic => errors.push(diagnostic) });
+  assert.equal(requests[0].eagerUpdates, 'delta-v1');
+  answer(requests[0]);
+  store.setLocale('en');
+  const nearest = advance([current[0], foreign('edited')]);
+  assert.equal(nearest.outcomes[0].status, 'patch');
+  receive(nearest);
+  assert.equal(store.t('demo:hello'), 'edited');
+  assert.equal(updates[1][0], updates[0][0], 'Unchanged catalog objects stay shared');
+  assert.ok(Object.isFrozen(updates[1]));
+
+  const deletion = advance([current[0]]);
+  assert.equal(deletion.outcomes[0].status, 'missing');
+  receive(deletion);
+  assert.equal(store.t('demo:hello'), 'base');
+  assert.deepEqual(store.getSnapshot().availableLocales, ['ko']);
+  receive(nearest);
+  assert.equal(updates.length, 3, 'An out-of-order update must not undo a deletion');
+
+  const addition = advance([current[0], foreign('recreated')]);
+  assert.equal(addition.outcomes[0].status, 'compact');
+  const afterGap = advance([current[0], foreign('later')]);
+  receive(afterGap);
+  receive(addition);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(store.getSnapshot().availableLocales, ['ko'], 'Hold last good state during recovery');
+  answer(requests[1]);
+  store.setLocale('en');
+  assert.equal(store.t('demo:hello'), 'later');
+
+  const invalid = advance([catalog('new base'), foreign('latest')]);
+  invalid.outcomes[1].base.catalogVersion = 99;
+  const before = store.getSnapshot();
+  receive(invalid);
+  assert.equal(store.getSnapshot(), before, 'A bad outcome cannot commit another changed pair');
+  assert.match(errors[0].message, /immutable baseline/);
+  assert.equal(requests.length, 3);
+  hot.emit('vite:ws:disconnect');
+  answer(requests[2]);
+  receive(invalid);
+  assert.equal(store.getSnapshot(), before);
+  hot.emit('vite:ws:connect');
+  assert.equal(requests[3].eagerUpdates, 'delta-v1');
+  answer(requests[3]);
+  assert.equal(store.t('demo:hello'), 'latest');
+  receive(advance([current[0], foreign('after reconnect')]));
+  assert.equal(store.t('demo:hello'), 'after reconnect');
+  const { baseRevision, revision } = advance([current[0], foreign('legacy full update')]);
+  hot.emit(SNAPSHOT_EVENT, { kind: 'update', sessionId: 'one', baseLocale: 'ko', baseRevision, revision,
+    catalogs: JSON.parse(JSON.stringify(current)) });
+  assert.equal(store.t('demo:hello'), 'legacy full update');
+  receive(advance([current[0], foreign('patch from full baseline')]));
+  assert.equal(store.t('demo:hello'), 'patch from full baseline');
+  stop();
+  assert.equal(hot.listenerCount(EAGER_DELTA_EVENT), 0);
 });
 
 test('failed initial request releases binding so connect can be retried', t => {

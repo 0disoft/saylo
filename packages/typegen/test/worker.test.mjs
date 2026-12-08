@@ -10,7 +10,7 @@ import { serializeFailure, restoreFailure } from '../dist/worker-errors.js';
 import { scheduler } from '../../../scripts/test/helpers/scheduler.mjs';
 
 const acquireLock = target => ({ target, active: true, release: async () => {} });
-const schema = name => [createBaseSchema(parseCatalog(JSON.stringify({ [name]: name }), { locale: 'ko', namespace: 'demo' }))];
+const schema = (name, namespace = 'demo') => [createBaseSchema(parseCatalog(JSON.stringify({ [name]: name }), { locale: 'ko', namespace }))];
 class Worker extends EventEmitter {
   jobs = []; terminations = 0;
   ref() {} unref() {}
@@ -20,6 +20,23 @@ class Worker extends EventEmitter {
 }
 
 const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
+
+test('custom workers keep receiving the complete schema and returning a declaration', async t => {
+  const worker = new Worker(), writes = [];
+  const generator = new TypeGenerator('generated.d.ts', { acquireLock, createWorker: () => worker,
+    write: async (_file, source) => { writes.push(source); return 'written'; } });
+  t.after(() => generator.stop());
+  const stable = schema('stable', 'other');
+  for (const name of ['first', 'second']) {
+    const current = [...schema(name), ...stable];
+    const pending = generator.update(current);
+    assert.deepEqual(worker.jobs.at(-1), { generation: worker.jobs.length,
+      schemas: current.map(({ namespace, keys }) => ({ namespace, keys })) });
+    worker.reply(name);
+    await pending;
+  }
+  assert.deepEqual(writes, ['first', 'second']);
+});
 
 test('worker deadlines ignore wrong and late replies, release timers, and allow a fresh worker', async t => {
   const clock = scheduler(), workers = [], writes = [];

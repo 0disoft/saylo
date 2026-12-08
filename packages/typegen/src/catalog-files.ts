@@ -23,6 +23,8 @@ export interface CatalogInspection {
 export interface CatalogScanOptions {
   readonly signal?: AbortSignal;
   readonly read?: (file: string, signal?: AbortSignal) => Promise<string>;
+  /** Prior parsed catalogs, matched by file. The current scan still reads and checks disk bytes. */
+  readonly previousCatalogs?: ReadonlyMap<string, ParsedCatalog>;
 }
 
 /** Only direct locale/namespace JSON files are owned by Saylo. */
@@ -48,8 +50,13 @@ export async function readCatalogFile(root: string, file: string, locale: string
 }
 
 export async function scanCatalogs(directory: string, richText?: Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>): Promise<{ root: string; files: CatalogFile[] }> {
-  const result = await scanDirectory(directory, richText, false);
+  const result = await scanCatalogsStrict(directory, richText);
   return { root: result.root, files: [...result.files] };
+}
+
+/** Preserve strict parse failures while returning directory names from the same scan. */
+export function scanCatalogsStrict(directory: string, richText?: Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>): Promise<CatalogInspection> {
+  return scanDirectory(directory, richText, false);
 }
 
 /** Collect catalog diagnostics in disk order; filesystem/containment failures still reject. */
@@ -96,7 +103,7 @@ async function scanDirectory(directory: string, richText: Readonly<Record<string
           const source = await read(file, signal);
           signal?.throwIfAborted();
           return source;
-        }, undefined,
+        }, options.previousCatalogs?.get(file),
           { richText: richText && Object.hasOwn(richText, namespace) ? richText[namespace] : undefined }) };
       } catch (error) {
         if (!collectErrors || !(error instanceof CatalogError)) throw error;

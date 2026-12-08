@@ -82,6 +82,10 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
 
 export async function readTranslationWorkfile(filename: string, baseLocale: string): Promise<TranslationWorkfile> {
   try {
+    if (/\.(?:xlf|xliff)$/i.test(filename)) {
+      const bytes = await readFile(filename);
+      return (await import('./catalog-xliff.js')).parseTranslationXliff(new TextDecoder('utf-8', { fatal: true }).decode(bytes), baseLocale);
+    }
     const source = await readFile(filename, 'utf8');
     return filename.endsWith('.po') ? (await import('./catalog-po.js')).parseTranslationPo(source, baseLocale)
       : parseTranslationWorkfile(source, baseLocale);

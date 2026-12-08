@@ -18,6 +18,22 @@ Existing `serializeBootSnapshot(boot)` calls still emit v1. To opt in, use `seri
 
 Both server and client must use a release containing the new decoder before enabling v2. A framework that serializes a `BootSnapshot` object itself continues to send the expanded object; explicitly serialize/decode the compact string at that boundary to reduce its payload. Vite build compaction alone does not change framework-owned SSR data serialization.
 
+## Measure key selection and first-route scope
+
+Run `node benchmarks/catalog-scope/run.mjs` after building the workspaces. The probe checks `inspectKeyUsage()` against a Vite build with `includeKeys`, then builds that same selection with an explicit `initialNamespaces` scope. The emitted initial JavaScript includes the inline catalog expression. The probe also measures the emitted dynamic catalog chunks and the serialized SSR boot. The gzip figures apply to each asset independently.
+
+The probe runs the output, checks the initial namespace list, loads a second namespace with `setNamespaces()`, checks its base-language fallback and switches to another locale. Omitting `initialNamespaces` includes every base namespace. An explicit scope loads additional namespaces through dynamic imports. The SvelteKit example scopes SSR boot by route and keeps one instance across its translated pages. [SvelteKit example](../examples/sveltekit/README.md)
+
+One run on Node 24.23.0 and Vite 8.3.4 selected two referenced keys from two synthetic namespaces with 100 unused keys each. Sizes below are raw UTF-8 bytes / gzip bytes.
+
+| Build | Inline catalog expression | Initial JS | Dynamic catalog JS | SSR boot |
+| --- | ---: | ---: | ---: | ---: |
+| All keys and namespaces | 138,715 / 22,745 | 277,928 / 45,029 | 97,366 / 11,903 | 143,171 / 23,306 |
+| Selected keys, all namespaces | 2,070 / 480 | 76,386 / 21,593 | 1,584 / 877 | 3,946 / 668 |
+| Selected keys, `home` initially | 1,133 / 384 | 75,450 / 21,578 | 2,848 / 1,638 | 2,845 / 611 |
+
+The last build emitted four dynamic catalog chunks instead of two because it moved the remaining `details` catalogs out of the initial bundle. Gzip savings for the initial bundle were small after key selection in this fixture.
+
 ## Measurements
 
 Measured on 2026-10-25 with Node 24 and synthetic messages. These are payload/build sizes, not browser paint or interaction timings.

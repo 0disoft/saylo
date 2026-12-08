@@ -5,28 +5,68 @@ import path from 'node:path';
 import test from 'node:test';
 import { request as httpRequest } from 'node:http';
 import { startReviewServer } from '../dist/review-server.js';
+import { inspectCatalogs } from '../dist/catalog-files.js';
+import { createReviewBaseline } from '../dist/catalog-review.js';
+import { applyBaseCatalogRegistration, planBaseCatalogRegistration } from '../dist/catalog-registration.js';
+import { replaceGenerated } from '../dist/replace.js';
 
+async function connectReview(server) {
+  const html = await (await fetch(server.url)).text();
+  const token = /const token="([a-f0-9]+)"/.exec(html)[1];
+  const headers = { Authorization: 'Bearer ' + token, Origin: server.url, 'Content-Type': 'application/json' };
+  const state = async (parameters = {}) => (await fetch(server.url + '/api/state?' + new URLSearchParams(parameters), { headers })).json();
+  const post = (action, data, extra = {}) => fetch(server.url + '/api/' + action,
+    { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(data) });
+  return { server, html, headers, state, post };
+}
 async function fixture(t, options) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-review-server-'));
   const localesDir = path.join(root, 'locales');
   for (const locale of ['en', 'ko']) await mkdir(path.join(localesDir, locale), { recursive: true });
   await writeFile(path.join(localesDir, 'en/common.json'), JSON.stringify({ title: 'Hello {name}' }));
   await writeFile(path.join(localesDir, 'ko/common.json'), JSON.stringify({}));
-  const server = await startReviewServer({ localesDir, baseLocale: 'en', checkLocales: ['ko'] }, options);
+  const config = { localesDir, baseLocale: 'en', checkLocales: ['ko'] };
+  const configured = typeof options === 'function' ? await options(root, config) : options;
+  const sessions = [];
+  const open = async (override = {}) => {
+    const server = await startReviewServer(config, { ...configured, ...override });
+    sessions.push(server);
+    return await connectReview(server);
+  };
   t.after(async () => {
-    await server.close();
+    await Promise.all(sessions.map(session => session.close()));
     assert.equal(path.dirname(root), os.tmpdir()); assert.ok(path.basename(root).startsWith('saylo-review-server-'));
     await rm(root, { recursive: true, force: true });
   });
-  const html = await (await fetch(server.url)).text();
-  const token = /const token="([a-f0-9]+)"/.exec(html)[1];
-  const headers = { Authorization: 'Bearer ' + token, Origin: server.url, 'Content-Type': 'application/json' };
-  const state = async () => (await fetch(server.url + '/api/state', { headers })).json();
-  const post = (action, data, extra = {}) => fetch(server.url + '/api/' + action,
-    { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(data) });
-  return { root, localesDir, server, html, headers, state, post };
+  return { root, localesDir, open, ...await open() };
 }
 const draft = (state, translation) => ({ revision: state.revision, entry: { ...state.rows[0], translation }, reviewer: 'Reviewer' });
+
+async function resolutionFixture(t, options = {}) {
+  return fixture(t, async (root, config) => {
+    const input = await inspectCatalogs(config.localesDir);
+    const additions = [{ key: 'common:registered', source: 'Registered {name}' }, { key: 'common:keep', source: 'Keep' }];
+    await applyBaseCatalogRegistration(planBaseCatalogRegistration(input, config, additions), () => {});
+    const baseline = createReviewBaseline(await inspectCatalogs(config.localesDir), 'en');
+    const workFile = path.join(root, 'work.json');
+    const target = path.join(config.localesDir, 'ko/common.json');
+    await writeFile(workFile, JSON.stringify({ format: 'saylo-translation-work/v1', baseLocale: 'en', entries: [
+      { locale: 'ko', namespace: 'common', id: 'registered', reason: 'review', source: 'Registered {name}',
+        sourceHash: baseline.messages['common:registered'], originalTranslation: '기존 {name}', translation: '새 초안 {name}' },
+      { locale: 'ko', namespace: 'common', id: 'keep', reason: 'review', source: 'Keep',
+        sourceHash: baseline.messages['common:keep'], originalTranslation: '기존', translation: '유지 초안' },
+    ] }));
+    await writeFile(path.join(config.localesDir, 'en/common.json'), JSON.stringify({
+      title: 'Hello {name}', registered: 'Changed after registration {name}', keep: 'Keep',
+    }));
+    await writeFile(target, JSON.stringify({ registered: '기존 {name}', keep: '현재' }));
+    return { workFile, resolutionsFile: path.join(root, 'resolutions.json'), ...options };
+  });
+}
+
+function resolveConflict(session, state, id, choice, translation) {
+  return session.post('resolve', { revision: state.revision, choice, entry: { locale: 'ko', namespace: 'common', id, translation } });
+}
 
 test('local review authenticates API requests, rejects foreign origins/hosts, and bounds bodies', async t => {
   const f = await fixture(t);
@@ -80,6 +120,117 @@ test('review counts all search matches and returns the first 200 in catalog orde
   const last = await search('KEY200');
   assert.equal(last.total, 1);
   assert.deepEqual(last.rows.map(row => row.id), [ids.at(-1)]);
+  assert.equal(first.page, 1);
+  assert.equal(first.pages, 2);
+  const second = await f.state({ q: 'COMMON TEXT', page: '2' });
+  assert.equal(second.revision, first.revision);
+  assert.equal(second.page, 2);
+  assert.deepEqual(second.rows.map(row => row.id), [ids.at(-1)]);
+  assert.equal((await f.state({ page: '900' })).page, 2);
+});
+
+test('snapshot search uses no catalog reads and fresh writes reject revisions older than disk', async t => {
+  let reads = 0;
+  const f = await fixture(t, { readCatalog(file) { reads++; return readFile(file, 'utf8'); } });
+  const lookup = parameters => fetch(f.server.url + '/api/state?' + new URLSearchParams(parameters), { headers: f.headers });
+  assert.equal((await lookup({ snapshot: 'unknown' })).status, 409);
+  assert.equal(reads, 0);
+  const target = path.join(f.localesDir, 'ko/common.json');
+  await writeFile(target, '{"title":"Original {name}"}');
+  const old = await f.state();
+  const initialReads = reads;
+  assert.ok(initialReads > 0);
+  const legacyShape = await f.state({ snapshot: old.revision, q: 'ORIGINAL', page: '2' });
+  assert.equal(legacyShape.rows[0].originalTranslation, 'Original {name}');
+  assert.deepEqual(Object.keys(legacyShape.rows[0]), Object.keys(old.rows[0]));
+  assert.equal((await f.state({ snapshot: old.revision, filter: 'conflict' })).total, 0);
+  assert.equal(reads, initialReads);
+
+  await writeFile(target, '{"title":"External {name}"}');
+  assert.equal((await f.state({ snapshot: old.revision, q: 'EXTERNAL' })).total, 0);
+  assert.equal(reads, initialReads);
+  assert.equal((await f.post('save', draft(old, 'Overwrite {name}'))).status, 409);
+  assert.ok(reads > initialReads);
+  assert.equal(JSON.parse(await readFile(target, 'utf8')).title, 'External {name}');
+
+  // Calls without a snapshot still read disk, even when they supply a search filter.
+  const fresh = await f.state({ q: 'EXTERNAL' });
+  assert.notEqual(fresh.revision, old.revision);
+  assert.equal(fresh.rows[0].originalTranslation, 'External {name}');
+  const refreshedReads = reads;
+  assert.equal((await lookup({ snapshot: old.revision })).status, 409);
+  assert.equal(reads, refreshedReads);
+
+  assert.equal((await f.post('preview', draft(fresh, 'Saved {name}'))).status, 200);
+  assert.equal((await lookup({ snapshot: fresh.revision })).status, 200);
+  assert.equal((await f.post('save', draft(fresh, 'Saved {name}'))).status, 200);
+  const writeReads = reads;
+  assert.equal((await lookup({ snapshot: fresh.revision })).status, 409);
+  assert.equal(reads, writeReads);
+  assert.equal((await f.state()).rows[0].originalTranslation, 'Saved {name}');
+});
+
+test('review queues use baseline, approval, work-file and source usage evidence without rewriting the inputs', async t => {
+  let checkpoint, keyUsage, work;
+  const f = await fixture(t, async (root, config) => {
+    checkpoint = config.baseline = path.join(root, 'baseline.json');
+    work = path.join(root, 'work.json');
+    keyUsage = path.join(root, 'usage.json');
+    const bases = { title: 'Old {name}', keep: 'Keep', retired: 'Older' };
+    const saved = { title: '이전 {name}', keep: '기록', retired: '이전' };
+    await writeFile(path.join(config.localesDir, 'en/common.json'), JSON.stringify(bases));
+    await writeFile(path.join(config.localesDir, 'ko/common.json'), JSON.stringify(saved));
+    const baseline = createReviewBaseline(await inspectCatalogs(config.localesDir), 'en');
+    await writeFile(checkpoint, JSON.stringify(baseline));
+    await writeFile(work, JSON.stringify({ format: 'saylo-translation-work/v1', baseLocale: 'en',
+      entries: Object.keys(bases).map(id => ({ locale: 'ko', namespace: 'common', id, reason: 'review',
+        source: bases[id], sourceHash: baseline.messages['common:' + id], originalTranslation: saved[id],
+        translation: id === 'title' ? '새 번역 {name}' : '초안' })) }));
+    await writeFile(keyUsage, JSON.stringify({ format: 'saylo-key-usage/v1', baseLocale: 'en', blocked: false,
+      usages: [{ key: 'common:title', kind: 'call', file: 'src/main.ts', line: 3, column: 7 }], diagnostics: [] }));
+    return { workFile: work, keyUsageFile: keyUsage };
+  });
+  const originals = await Promise.all([checkpoint, work, keyUsage].map(file => readFile(file, 'utf8')));
+  const base = path.join(f.localesDir, 'en/common.json'), target = path.join(f.localesDir, 'ko/common.json');
+  await writeFile(base, JSON.stringify({ title: 'New {name}', keep: 'Keep', addition: 'New key' }));
+  await writeFile(target, JSON.stringify({ title: '이전 {name}', keep: '현재 번역' }));
+  const changed = await f.state({ filter: 'changed' });
+  assert.deepEqual(changed.rows.map(row => [row.id, row.sourceChange]), [['addition', 'added'], ['title', 'changed'], ['retired', 'removed']]);
+  assert.deepEqual((await f.state({ filter: 'approval' })).rows.map(row => row.id), ['keep', 'title']);
+  const conflicts = await f.state({ filter: 'conflict' });
+  assert.deepEqual(conflicts.rows.map(row => [row.id, row.conflict.code]),
+    [['keep', 'TRANSLATION_CONFLICT'], ['title', 'SOURCE_CONFLICT'], ['retired', 'SOURCE_REMOVED']]);
+  const byId = (id, state = conflicts) => state.rows.find(row => row.id === id);
+  const title = byId('title'), kept = byId('keep'), retired = byId('retired');
+  assert.equal(title.conflict.previous.source, 'Old {name}');
+  assert.equal(title.source, 'New {name}');
+  assert.equal(title.originalTranslation, '이전 {name}');
+  assert.equal(title.workDraft, '새 번역 {name}');
+  assert.equal(title.usages[0].location.file, 'src/main.ts');
+  assert.equal(retired.editable, false);
+  const resolve = (state, row, choice, translation) => f.post('resolve', { revision: state.revision,
+    choice, entry: { locale: row.locale, namespace: row.namespace, id: row.id, translation } });
+  const invalid = await (await resolve(conflicts, title, 'save', '{name, number}')).json();
+  assert.equal(invalid.blocked, true);
+  assert.equal((await f.state({ filter: 'conflict' })).total, 3);
+  assert.equal((await resolve(conflicts, retired, 'save', 'Retired')).status, 409);
+  assert.equal((await resolve(conflicts, kept, 'keep', '')).status, 200);
+  assert.equal((await resolve(conflicts, kept, 'keep', '')).status, 409);
+  assert.equal((await resolve(conflicts, retired, 'keep', '')).status, 200);
+  const result = await (await resolve(conflicts, title, 'save', title.workDraft)).json();
+  assert.equal(result.blocked, false);
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), { title: '새 번역 {name}', keep: '현재 번역' });
+  assert.equal((await f.state({ filter: 'conflict' })).total, 0);
+  assert.equal((await resolve(conflicts, title, 'save', title.workDraft)).status, 409);
+  await assert.rejects(readFile(path.join(f.root, '.saylo-reviews.json')), { code: 'ENOENT' });
+  assert.deepEqual(await Promise.all([checkpoint, work, keyUsage].map(file => readFile(file, 'utf8'))), originals);
+
+  await writeFile(base, JSON.stringify({ title: 'Another change {name}', keep: 'Keep', addition: 'New key' }));
+  const reopened = await f.state({ filter: 'conflict' });
+  assert.deepEqual(reopened.rows.map(row => row.id), ['title']);
+  assert.notEqual(reopened.revision, conflicts.revision);
+  await writeFile(work, JSON.stringify({ ...JSON.parse(originals[1]), entries: [] }));
+  assert.equal((await f.state({ filter: 'conflict' })).total, 0, 'External work-file replacement invalidates the cached queue');
 });
 
 test('review preview never writes, saving validates ICU and approvals remain explicit with audit context', async t => {
@@ -99,6 +250,74 @@ test('review preview never writes, saving validates ICU and approvals remain exp
   const ledger = JSON.parse(await readFile(path.join(f.root, '.saylo-reviews.json'), 'utf8'));
   assert.equal(ledger.entries[0].reviewer, 'Reviewer');
   assert.equal((await f.state()).rows[0].status, 'approved');
+});
+
+test('review resumes decisions after restart and reopens conflicts after draft, source or translation changes', async t => {
+  const f = await resolutionFixture(t);
+  const file = path.join(f.root, 'resolutions.json'), work = path.join(f.root, 'work.json');
+  const originalWork = await readFile(work, 'utf8');
+  const target = path.join(f.localesDir, 'ko/common.json');
+  assert.equal((await f.state({ filter: 'conflict' })).total, 2);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  const keep = await resolveConflict(f, await f.state({ filter: 'conflict' }), 'keep', 'keep', '');
+  assert.equal(keep.status, 200);
+  const saved = await resolveConflict(f, await f.state({ filter: 'conflict' }), 'registered', 'save', '새 초안 {name}');
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).blocked, false);
+  const raw = await readFile(file, 'utf8');
+  const journal = JSON.parse(raw);
+  assert.equal(journal.format, 'saylo-review-resolutions/v1');
+  assert.deepEqual(journal.entries.map(entry => [entry.choice, entry.state]), [['keep', 'resolved'], ['save', 'resolved']]);
+  assert.ok(journal.entries.every(entry => /^[a-f0-9]{64}$/.test(entry.version)));
+  assert.doesNotMatch(raw, /새 초안|유지 초안|Changed after registration/);
+  assert.equal(await readFile(work, 'utf8'), originalWork);
+  await assert.rejects(readFile(path.join(f.root, '.saylo-reviews.json')), { code: 'ENOENT' });
+
+  await f.server.close();
+  const resumed = await f.open();
+  const unresolved = () => resumed.state({ filter: 'conflict' });
+  assert.equal((await unresolved()).total, 0);
+  const messages = JSON.parse(await readFile(target, 'utf8'));
+  assert.equal(messages.registered, '새 초안 {name}');
+  await writeFile(target, JSON.stringify({ ...messages, keep: '외부 편집' }));
+  assert.deepEqual((await unresolved()).rows.map(row => row.id), ['keep']);
+  await writeFile(target, JSON.stringify(messages));
+  const tweaked = JSON.parse(originalWork);
+  tweaked.entries[1].translation = '새로 작성한 초안';
+  await writeFile(work, JSON.stringify(tweaked));
+  const base = path.join(f.localesDir, 'en/common.json');
+  await writeFile(base, JSON.stringify({ title: 'Hello {name}', registered: 'Changed again {name}', keep: 'Keep' }));
+  assert.deepEqual((await unresolved()).rows.map(row => row.id), ['keep', 'registered']);
+  await assert.rejects(f.open({ resolutionsFile: work }), /separate file/);
+  const another = path.join(f.root, 'other-work.json');
+  await writeFile(another, originalWork);
+  await assert.rejects(f.open({ workFile: another }), /wrong work file/);
+});
+
+test('review recovers a pending save from the live catalog when the final record write fails', async t => {
+  let writes = 0;
+  const f = await resolutionFixture(t, { replaceResolution: async (...args) => {
+    if (++writes === 2) throw new Error('Injected final resolution write failure');
+    return replaceGenerated(...args);
+  } });
+  const target = path.join(f.localesDir, 'ko/common.json'), file = path.join(f.root, 'resolutions.json');
+  const before = await readFile(target, 'utf8');
+  const response = await resolveConflict(f, await f.state({ filter: 'conflict' }), 'registered', 'save', '새 초안 {name}');
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.resolution, 'saved-record-pending');
+  assert.deepEqual(result.writtenFiles, ['ko/common.json']);
+  const after = await readFile(target, 'utf8');
+  assert.equal(JSON.parse(after).registered, '새 초안 {name}');
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).entries[0].state, 'pending');
+  await f.server.close();
+  const resumed = await f.open({ replaceResolution: replaceGenerated });
+  const unresolved = () => resumed.state({ filter: 'conflict' });
+  assert.deepEqual((await unresolved()).rows.map(row => row.id), ['keep']);
+  assert.equal((await resolveConflict(resumed, await unresolved(), 'registered', 'save', '새 초안 {name}')).status, 409);
+  assert.equal(await readFile(target, 'utf8'), after);
+  await writeFile(target, before);
+  assert.deepEqual((await unresolved()).rows.map(row => row.id), ['keep', 'registered'], 'Pending record alone cannot hide an uncommitted translation');
 });
 
 test('same-revision competing edits serialize and reject the stale request; shutdown is idempotent', async t => {

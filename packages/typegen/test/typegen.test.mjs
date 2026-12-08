@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import test from 'node:test';
 import { createBaseSchema, parseCatalog } from '@0disoft/saylo-core';
 import { renderTypes, TypeGenerator, writeGenerated, isGeneratedFile } from '@0disoft/saylo-typegen';
@@ -145,6 +146,34 @@ test('background generation retains rich contracts and updates tag-only schema c
   await generator.update([changed]);
   assert.equal(await readFile(out, 'utf8'), renderTypes([changed]));
   assert.ok((await readFile(out, 'utf8')).includes('"demo:terms": "link" | "strong";'));
+});
+
+test('the built-in worker re-renders only changed namespaces and preserves the complete declaration', async t => {
+  const root = await directory(t), out = path.join(root, 'generated.d.ts');
+  const generator = new TypeGenerator(out);
+  t.after(() => generator.stop());
+  const postMessage = Worker.prototype.postMessage;
+  const jobs = [];
+  t.mock.method(Worker.prototype, 'postMessage', function (job, ...args) {
+    jobs.push(job.schemas.map(({ namespace }) => namespace));
+    return postMessage.call(this, job, ...args);
+  });
+
+  const rich = tags => createBaseSchema(parseCatalog('{"terms":"<link>{name}</link>"}', {
+    locale: 'en', namespace: 'z', richText: { terms: tags },
+  }));
+  const initial = rich(['link']);
+  const stable = schema({ 'quote"\u2028': 'Text {name}' }, 'a');
+  const textEdit = schema({ 'quote"\u2028': 'New text {name}' }, 'a');
+  const empty = schema({}, 'empty');
+  const richEdit = rich(['strong', 'link']);
+
+  for (const schemas of [[initial, stable], [textEdit, initial], [textEdit, richEdit],
+    [empty, richEdit, textEdit], [empty, textEdit], [], [initial]]) {
+    await generator.update(schemas);
+    assert.equal(await readFile(out, 'utf8'), renderTypes(schemas));
+  }
+  assert.deepEqual(jobs, [['z', 'a'], ['z'], ['empty'], [], [], ['z']]);
 });
 
 test('atomic writer skips unchanged content and obsolete work, then cleans temporary files', async t => {

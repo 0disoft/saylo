@@ -8,10 +8,14 @@ import { deadlineError, schedule, timeoutDuration, withinDeadline } from './dead
 import type { Schedule } from './deadline.js';
 import { restoreFailure } from './worker-errors.js';
 import type { WorkerFailure } from './worker-errors.js';
+import { assembleTypes, namespaceOrder } from './render.js';
+import type { TypeNamespace } from './render.js';
 
 interface Job { generation: number; key: string; schemas: readonly CatalogSchema[] }
 interface Waiter { resolve: () => void; reject: (error: Error) => void }
 interface WorkerResult { generation: number; source?: string; error?: string; failure?: WorkerFailure }
+interface IncrementalWorkerResult extends WorkerResult { fragments?: readonly TypeNamespace[] }
+interface CachedNamespace { readonly fingerprint: string; readonly rendered: TypeNamespace }
 export interface TypegenWorker {
   on(event: 'message', listener: (result: WorkerResult) => void): unknown;
   on(event: 'error', listener: (error: Error) => void): unknown;
@@ -40,6 +44,7 @@ export class TypeGenerator {
   private generation = 0;
   private successKey: string | undefined;
   private successSource: string | undefined;
+  private fragments = new Map<string, CachedNamespace>();
   private waiters = new Set<Waiter>();
   private stopped = false;
   private completion = Promise.resolve();
@@ -89,7 +94,7 @@ export class TypeGenerator {
       } catch (error) { controller.abort(error); throw error; }
       this.worker = worker;
       this.workerAbort = controller;
-      worker.on('message', (result: WorkerResult) => {
+      worker.on('message', (result: IncrementalWorkerResult) => {
         const deadline = this.workerDeadline;
         if (this.worker !== worker || !deadline || result.generation !== this.active?.generation) return;
         // A queued worker message can run before an expired timer callback.
@@ -117,23 +122,56 @@ export class TypeGenerator {
       cancel: later(this.timeoutMs, () => this.fail(deadlineError('Typegen worker', this.timeoutMs))),
       expired: () => now !== undefined && now() - startedAt >= this.timeoutMs,
     };
-    this.worker.postMessage({ generation: this.active.generation, schemas: this.active.schemas.map(s => ({
+    // Custom worker factories still receive a full job and return its declaration as before.
+    const incremental = this.operations.createWorker === undefined;
+    const schemas = incremental
+      ? this.active.schemas.filter(({ namespace, fingerprint }) => {
+        const cached = this.fragments.get(namespace);
+        return !cached || cached.fingerprint !== fingerprint;
+      })
+      : this.active.schemas;
+    this.worker.postMessage({ generation: this.active.generation, ...(incremental ? { incremental: true } : {}), schemas: schemas.map(s => ({
       namespace: s.namespace, keys: s.keys,
       ...(s.richTextTags === undefined ? {} : { richTextTags: s.richTextTags }),
     })) });
   }
-  private queueResult(result: WorkerResult) {
+  private queueResult(result: IncrementalWorkerResult) {
     const epoch = this.epoch;
     this.completion = this.completion.then(() => {
       if (epoch === this.epoch) return this.complete(result, epoch);
     }).catch(error => { if (epoch === this.epoch) this.fail(error); });
   }
-  private async complete(result: WorkerResult, epoch: number) {
+  private completeNamespaces(job: Job, rendered: readonly TypeNamespace[]): string {
+    const fresh = new Map(rendered.map(fragment => [fragment.namespace, fragment]));
+    const next = new Map<string, CachedNamespace>();
+    if (fresh.size !== rendered.length) throw new Error('Invalid typegen worker result.');
+    for (const { namespace, fingerprint } of [...job.schemas].sort(namespaceOrder)) {
+      if (next.has(namespace)) throw new Error(`Duplicate namespace: ${namespace}`);
+      const cached = this.fragments.get(namespace);
+      if (cached && cached.fingerprint === fingerprint) {
+        next.set(namespace, cached);
+        continue;
+      }
+      const fragment = fresh.get(namespace);
+      if (!fragment) throw new Error('Invalid typegen worker result.');
+      fresh.delete(namespace);
+      next.set(namespace, { fingerprint, rendered: fragment });
+    }
+    if (fresh.size) throw new Error('Invalid typegen worker result.');
+    const source = assembleTypes([...next.values()].map(entry => entry.rendered));
+    this.fragments = next;
+    return source;
+  }
+  private async complete(result: IncrementalWorkerResult, epoch: number) {
     const job = this.active;
     if (!job || this.stopped || result.generation !== job.generation) return;
     if (job.generation === this.desired?.generation) {
       if (result.failure) throw restoreFailure(result.failure);
-      if (result.error || typeof result.source !== 'string') throw new Error(result.error ?? 'Invalid typegen worker result.');
+      if (result.error) throw new Error(result.error);
+      let source = result.source;
+      if (typeof source !== 'string' && result.fragments !== undefined)
+        source = this.completeNamespaces(job, result.fragments);
+      if (typeof source !== 'string') throw new Error(result.error ?? 'Invalid typegen worker result.');
       const later = this.operations.schedule ?? schedule;
       const now = this.operations.now ?? (later === schedule ? () => performance.now() : undefined);
       const startedAt = now?.() ?? 0;
@@ -152,7 +190,7 @@ export class TypeGenerator {
       const current = () => !this.stopped && epoch === this.epoch && job.generation === this.desired?.generation &&
         !controller.signal.aborted && !expireIfDue();
       const writing = Promise.resolve().then<WriteResult>(() => current()
-        ? (this.operations.write ?? writeGenerated)(this.outFile, result.source!, current,
+        ? (this.operations.write ?? writeGenerated)(this.outFile, source, current,
           { lock: this.lock!, signal: controller.signal })
         : 'cancelled');
       let status: WriteResult;
@@ -179,7 +217,7 @@ export class TypeGenerator {
       }
       if (epoch !== this.epoch) return;
       // A completed replacement describes the disk even if a newer request arrived during it.
-      if (status !== 'cancelled') { this.successKey = job.key; this.successSource = result.source; }
+      if (status !== 'cancelled') { this.successKey = job.key; this.successSource = source; }
     }
     if (this.stopped) return;
     this.active = undefined;
@@ -241,6 +279,7 @@ export class TypeGenerator {
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.stopped = true;
+    this.fragments.clear();
     this.epoch++;
     this.clearWorkerTimer();
     this.writerAbort?.abort(new Error('Type generator is stopped.'));

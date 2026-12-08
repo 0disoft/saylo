@@ -15,20 +15,41 @@ interface ModuleFacts {
 }
 const extensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts', '.vue', '.svelte'];
 
+export function moduleCandidates(base: string): readonly string[] {
+  const extension = path.extname(base);
+  const candidates = [base];
+  if (['.js', '.jsx', '.mjs', '.cjs'].includes(extension)) {
+    const stem = base.slice(0, -extension.length);
+    candidates.push(stem + ({ '.js': '.ts', '.jsx': '.tsx', '.mjs': '.mts', '.cjs': '.cts' }[extension]));
+  }
+  if (!extension) {
+    for (const suffix of extensions) candidates.push(base + suffix);
+    for (const suffix of extensions) candidates.push(path.join(base, 'index' + suffix));
+  }
+  return candidates;
+}
+
 export type ImportResolver = (specifier: string, importer: string) => Promise<string | undefined>;
+export type UnresolvedImport = (file: string, specifier: string, message: string) => void;
 
 /** Resolve configured aliases without reading additional sources or expanding the scan boundary. */
-export async function resolveModuleImports(sources: readonly ModuleFacts[], resolveImport?: ImportResolver): Promise<ReadonlyMap<string, string>> {
+export async function resolveModuleImports(sources: readonly ModuleFacts[], resolveImport?: ImportResolver,
+  onUnresolved?: UnresolvedImport): Promise<ReadonlyMap<string, string>> {
   const resolved = new Map<string, string>();
   if (!resolveImport) return resolved;
   const modules = new Set(sources.map(source => moduleId(source.file)));
   const imports = sources.flatMap(source => [...new Set([...source.namedImports, ...source.namespaceImports]
     .map(imported => imported.specifier).concat(source.starExports))].map(specifier => ({ specifier, importer: source.file })));
   const results = await mapFileTasks(imports, async ({ specifier, importer }) => {
-    const target = await resolveImport(specifier, importer);
-    if (target === undefined) return;
-    if (!modules.has(moduleId(target))) throw new Error(`[saylo:auto-keys] Aliased import ${JSON.stringify(specifier)} in ${importer} resolves outside scanned sources: ${target}. Include its source in includeKeys.from or use an explicit includeKeys list.`);
-    return [namespaceId(importer, specifier), moduleId(target)] as const;
+    try {
+      const target = await resolveImport(specifier, importer);
+      if (target === undefined) return;
+      if (!modules.has(moduleId(target))) throw new Error(`[saylo:auto-keys] Aliased import ${JSON.stringify(specifier)} in ${importer} resolves outside scanned sources: ${target}. Include its source in includeKeys.from or use an explicit includeKeys list.`);
+      return [namespaceId(importer, specifier), moduleId(target)] as const;
+    } catch (error) {
+      if (!onUnresolved) throw error;
+      onUnresolved(importer, specifier, error instanceof Error ? error.message : String(error));
+    }
   });
   for (const result of results) if (result) resolved.set(...result);
   return resolved;
@@ -36,37 +57,36 @@ export async function resolveModuleImports(sources: readonly ModuleFacts[], reso
 
 /** Link scanned relative modules and Vite-resolved aliases; other packages have no translator evidence. */
 export function linkNamespaceImports(sources: readonly ModuleFacts[], edge: (from: string, to: string) => void,
-  unknown: (token: string) => void, resolvedImports: ReadonlyMap<string, string> = new Map()) {
+  unknown: (token: string) => void, resolvedImports: ReadonlyMap<string, string> = new Map(), onUnresolved?: UnresolvedImport) {
   const modules = new Map(sources.map(source => [moduleId(source.file), source]));
-  const resolve = (file: string, specifier: string, description = 'Relative import') => {
+  const resolve = (file: string, specifier: string, wildcard = false) => {
     const resolved = resolvedImports.get(namespaceId(file, specifier));
     if (resolved) return modules.get(resolved);
-    if (!specifier.startsWith('.')) return;
+    const unresolved = () => {
+      const description = wildcard ? 'Wildcard reexport' : 'Relative import';
+      const message = `[saylo:auto-keys] ${description} ${JSON.stringify(specifier)} in ${file} cannot be resolved within scanned sources. Include its source in includeKeys.from or use an explicit includeKeys list.`;
+      if (!onUnresolved) throw new Error(message);
+      onUnresolved(file, specifier, message);
+    };
+    if (!specifier.startsWith('.')) {
+      if (wildcard) unresolved();
+      return;
+    }
     const base = path.resolve(path.dirname(file), specifier);
-    const candidates = [base];
     const extension = path.extname(base);
-    if (['.js', '.jsx', '.mjs', '.cjs'].includes(extension)) {
-      const stem = base.slice(0, -extension.length);
-      candidates.push(stem + ({ '.js': '.ts', '.jsx': '.tsx', '.mjs': '.mts', '.cjs': '.cts' }[extension]));
-    }
-    if (!extension) {
-      for (const suffix of extensions) candidates.push(base + suffix);
-      for (const suffix of extensions) candidates.push(path.join(base, 'index' + suffix));
-    }
-    const target = candidates.map(candidate => modules.get(moduleId(candidate))).find(Boolean);
+    const target = moduleCandidates(base).map(candidate => modules.get(moduleId(candidate))).find(Boolean);
     // A missing code module could export a translator under any name. Continuing
     // would prune its template keys without ever examining the defining source.
     // Non-code assets cannot define translator functions and stay outside analysis.
-    if (!target && (!extension || extensions.includes(extension)))
-      throw new Error(`[saylo:auto-keys] ${description} ${JSON.stringify(specifier)} in ${file} cannot be resolved within scanned sources. Include its source in includeKeys.from or use an explicit includeKeys list.`);
+    if (!target && (wildcard || !extension || extensions.includes(extension))) unresolved();
     return target;
   };
   const ownExports = new Map(sources.map(source => [source, new Set(source.exports.map(([name]) => name))]));
   const exportNames = new Map(sources.map(source => [source, new Set(ownExports.get(source))]));
   const starDependents = new Map<ModuleFacts, Set<ModuleFacts>>();
   for (const source of sources) for (const specifier of source.starExports) {
-    const target = resolve(source.file, specifier, 'Wildcard reexport');
-    if (!target) throw new Error(`[saylo:auto-keys] Wildcard reexport ${JSON.stringify(specifier)} in ${source.file} cannot be resolved within scanned sources. Include its source in includeKeys.from or use an explicit includeKeys list.`);
+    const target = resolve(source.file, specifier, true);
+    if (!target) continue;
     let dependents = starDependents.get(target);
     if (!dependents) { dependents = new Set(); starDependents.set(target, dependents); }
     dependents.add(source);

@@ -11,7 +11,7 @@ import { LiveRegistry } from '../dist/live-registry.js';
 import { decodeCatalogResult } from '../dist/catalog-wire.js';
 import { createStore, createI18n } from '@0disoft/saylo-core';
 import { assertInside, scanCatalogs } from '../dist/catalog-files.js';
-import { CATALOG_EVENT, CATALOG_REQUEST_EVENT, DIAGNOSTIC_EVENT, MANIFEST_EVENT, MANIFEST_REQUEST_EVENT,
+import { CATALOG_EVENT, CATALOG_REQUEST_EVENT, DIAGNOSTIC_EVENT, EAGER_DELTA_EVENT, MANIFEST_EVENT, MANIFEST_REQUEST_EVENT,
   REQUEST_EVENT, SNAPSHOT_EVENT } from '../dist/types.js';
 
 async function fixture(t) {
@@ -80,6 +80,38 @@ test('a throwing client and logger do not block healthy clients or later catalog
   await change('ko', '{"hello":"Second {name}"}');
   assert.deepEqual(received.map(event => event.data.revision), [1, 2]);
   assert.equal(request()[0].data.catalogs.find(c => c.locale === 'ko').messages.hello.source, 'Second {name}');
+});
+
+test('server negotiates eager deltas without changing full snapshots or mixed-client sockets', async t => {
+  const { change, disk, events, ws } = await setup(t);
+  const received = [];
+  const client = { send: event => received.push(event) };
+  ws.clients.add(client);
+  const handshake = (generation, capability) => ws.emit(REQUEST_EVENT, { scope: 'eager', requestId: `negotiated:${generation}`,
+    generation, locale: 'en', namespaces: ['demo'], ...(capability ? { eagerUpdates: capability } : {}) }, client);
+  handshake(1, 'delta-v1');
+  assert.deepEqual(received[0].data.catalogs.map(c => c.locale).sort(), ['en', 'ko']);
+  assert.equal(received[0].event, SNAPSHOT_EVENT);
+  received.length = 0;
+  await change('en', '{"hello":"new {name}"}');
+  const full = events.find(frame => frame.event === SNAPSHOT_EVENT);
+  assert.equal(full.data.catalogs.length, 2);
+  assert.deepEqual(received.map(frame => frame.event), [EAGER_DELTA_EVENT]);
+  const patch = received[0].data.outcomes[0];
+  assert.equal(patch.status, 'patch');
+  assert.equal(patch.upsert[0][1].source, 'new {name}');
+  assert.equal(patch.base.catalogVersion, 0);
+  assert.equal(received[0].data.outcomes.length, 1);
+  received.length = 0;
+  await disk('delete', 'en');
+  assert.deepEqual(received[0].data.outcomes.map(({ status, key }) => [status, key.locale]), [['missing', 'en']]);
+
+  handshake(2);
+  handshake(3, 'delta-v1');
+  received.length = 0;
+  await disk('create', 'en', 'demo', '{"hello":"restored {name}"}');
+  assert.deepEqual(received.map(frame => frame.event), [SNAPSHOT_EVENT]);
+  assert.equal(received[0].data.catalogs.find(catalog => catalog.locale === 'en').messages.hello.source, 'restored {name}');
 });
 
 test('completeness enabled for builds still permits partial live translations and fallback', async t => {

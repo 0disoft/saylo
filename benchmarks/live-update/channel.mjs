@@ -21,7 +21,11 @@ export function createChannel({ scenario, target, samples, warmup, calibrations,
   function fail(error) { if (finished) return; finished = true; clearTimeout(timer); reject(error); }
   function armTimeout(label) {
     clearTimeout(timer);
-    timer = setTimeout(() => fail(new Error(`${scenario.id}: timeout waiting for ${label}`)), timeoutMs);
+    timer = setTimeout(() => {
+      const frame = current?.catalogReply;
+      const sent = frame ? ` after ${Buffer.byteLength(JSON.stringify(frame))} catalog frame bytes` : '';
+      fail(new Error(`${scenario.id}: timeout waiting for ${label}${sent}`));
+    }, timeoutMs);
   }
   function reply(res, value) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); }
   function command() {
@@ -95,6 +99,7 @@ export function createChannel({ scenario, target, samples, warmup, calibrations,
           ...(browserStages ? { browserStages: data.browserStages } : {}),
           catalogReplyKind: catalog.status, catalogReplyTransport: current.catalogReceipt.transport,
           catalogReplyBytes: Buffer.byteLength(JSON.stringify(current.catalogReply)),
+          manifestBroadcastBytes: Buffer.byteLength(JSON.stringify(current.manifestBroadcast)),
           changedMessages: catalog.status === 'patch' ? catalog.upsert.length : Object.keys(catalog.catalog.messages).length,
           positionUpdates: catalog.status === 'patch' ? (catalog.positionShift ? catalog.messageCount - catalog.upsert.length : catalog.positions.length) : 0 });
         if (results.length % 10 === 0) console.log(`[bench] ${scenario.id}: ${results.length}/${warmup + samples} edits acknowledged`);
@@ -109,7 +114,10 @@ export function createChannel({ scenario, target, samples, warmup, calibrations,
       const original = server.ws.send;
       const instrumented = function (...args) {
         const event = args[0];
-        if (current?.kind === 'edit' && event?.event === 'saylo:manifest' && event.data.kind === 'update') current.broadcastAt = performance.now();
+        if (current?.kind === 'edit' && event?.event === 'saylo:manifest' && event.data.kind === 'update') {
+          current.broadcastAt = performance.now();
+          current.manifestBroadcast = event;
+        }
         return original.apply(this, args);
       };
       server.ws.send = instrumented;

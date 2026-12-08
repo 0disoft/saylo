@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
+import { writeCatalogRelease } from '@0disoft/saylo-vite';
+import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback } from '@0disoft/saylo-vite/catalog-promotion';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
+const browserFile = await readFile(new URL('./test/http-catalogs-browser.mjs', import.meta.url));
+const catalogDir = path.join(scratch, 'cdn');
+const request = globalThis.fetch.bind(globalThis);
+let cdn, app, browser, timeout;
+async function listen(server) {
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+async function close(server) {
+  if (!server?.listening) return;
+  server.closeAllConnections();
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+async function stopBrowser() {
+  if (!browser?.pid || browser.exitCode !== null || browser.signalCode !== null) return;
+  const ended = new Promise(resolve => browser.once('exit', resolve));
+  if (process.platform === 'win32') {
+    try { await promisify(execFile)('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true }); }
+    catch { browser.kill(); }
+  } else browser.kill('SIGTERM');
+  let timer;
+  await Promise.race([ended, new Promise(resolve => { timer = setTimeout(() => { browser.kill('SIGKILL'); resolve(); }, 3000); })]);
+  clearTimeout(timer);
+}
+
+try {
+  await cp(path.join(root, 'locales'), path.join(scratch, 'locales'), { recursive: true });
+  const contract = JSON.parse(await readFile(path.join(root, 'build/client/saylo-catalogs/contract.json'), 'utf8'));
+  async function makeRelease(label) {
+    for (const locale of ['ko', 'en']) for (const namespace of ['demo', 'about']) {
+      const file = path.join(scratch, 'locales', locale, `${namespace}.json`);
+      const messages = JSON.parse(await readFile(file, 'utf8'));
+      messages.heading = `Release ${label} ${locale.toUpperCase()} ${namespace === 'demo' ? 'home' : 'about'}`;
+      if (namespace === 'about' && locale === 'ko') messages.body = `Release ${label} KO fallback`;
+      if (namespace === 'about' && locale === 'en') delete messages.body;
+      await writeFile(file, JSON.stringify(messages));
+    }
+    return writeCatalogRelease({ root: scratch, localesDir: 'locales', outDir: 'cdn', contract });
+  }
+  const a = await makeRelease('A');
+  const b = await makeRelease('B');
+  const promotion = { store: await createFileCatalogPromotionStore(catalogDir), contract };
+  assert.notEqual(a.releaseId, b.releaseId);
+  async function pair(release, locale, namespace) {
+    const manifest = JSON.parse(await readFile(path.join(catalogDir, release.manifestPath), 'utf8'));
+    const asset = manifest.assets.find(item => item.key.locale === locale && item.key.namespace === namespace);
+    return `/${path.posix.dirname(release.manifestPath)}/${asset.sha256}.json`;
+  }
+  const aEn = await pair(a, 'en', 'demo');
+  const bEn = await pair(b, 'en', 'demo');
+  let pointer = a;
+  let browserPromotion;
+  let missing;
+  let stalled;
+  let appOrigin;
+  const browserReads = [];
+  let browserTimedOut = false;
+  cdn = createServer((req, res) => {
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('content-type', 'application/json');
+    if (req.headers.origin === appOrigin) browserReads.push(req.url);
+    if (req.url === '/current.json' && pointer) { res.end(JSON.stringify({ manifest: pointer.manifestPath })); return; }
+    if (req.url === stalled) {
+      if (req.headers.origin === appOrigin) res.once('close', () => { browserTimedOut = true; });
+      return;
+    }
+    if (req.url === missing || (req.url !== '/current.json' && !/^\/releases\/[a-f0-9]{64}\/(?:manifest|[a-f0-9]{64})\.json$/.test(req.url))) {
+      res.writeHead(404).end(); return;
+    }
+    void readFile(path.join(catalogDir, req.url.slice(1))).then(bytes => res.end(bytes), () => res.writeHead(404).end());
+  });
+  const cdnOrigin = await listen(cdn);
+  process.env.SAYLO_CATALOG_RELEASE_POINTER = `${cdnOrigin}/current.json`;
+  let handler;
+  let acceptReport, rejectReport;
+  const report = new Promise((resolve, reject) => { acceptReport = resolve; rejectReport = reject; });
+  void report.catch(() => {});
+  async function check(page, locale, label, release) {
+    const endpoint = new URL(page, appOrigin);
+    endpoint.searchParams.set('locale', locale);
+    const html = await request(endpoint, { signal: AbortSignal.timeout(15000) });
+    assert.equal(html.status, 200);
+    const heading = `Release ${label} ${locale.toUpperCase()} ${page === '/' ? 'home' : 'about'}`;
+    assert.ok((await html.text()).includes(heading), `Expected SSR heading ${heading}`);
+    endpoint.pathname = `${page === '/' ? '' : page}/__data.json`;
+    const wire = await request(endpoint, { signal: AbortSignal.timeout(15000) });
+    assert.equal(wire.status, 200);
+    const body = await wire.json();
+    const data = body.nodes.find(node => node?.data?.[0]?.sayloBoot !== undefined).data;
+    assert.equal(data[data[0].sayloManifestUrl], `${cdnOrigin}/${release.manifestPath}`);
+    const boot = decodeBootSnapshot(data[data[0].sayloBoot]);
+    assert.equal(boot.locale, locale);
+    assert.deepEqual(boot.loadedNamespaces, page === '/about' ? ['about', 'demo'] : ['demo']);
+    assert.ok(boot.catalogOutcomes.every(outcome => outcome.sessionId === boot.manifest.sessionId));
+    return boot.manifest.sessionId;
+  }
+  app = createServer((req, res) => {
+    const url = new URL(req.url, appOrigin);
+    if (url.pathname === '/__catalog_browser.mjs') { res.setHeader('content-type', 'text/javascript'); res.end(browserFile); return; }
+    if (['/__catalog_action', '/__catalog_result'].includes(url.pathname) && req.method === 'POST') {
+      void (async () => {
+        let body = '';
+        for await (const chunk of req) { body += chunk; if (body.length > 8192) throw new Error('Oversized probe message.'); }
+        if (url.pathname === '/__catalog_result') acceptReport(JSON.parse(body));
+        else if (body === 'check-b') await check('/', 'en', 'B', b);
+        else if (body === 'hide-a-en') missing = aEn;
+        else if (body === 'stall-a-en') { missing = undefined; stalled = aEn; }
+        else if (body === 'restore-a-en') { missing = undefined; stalled = undefined; }
+        else throw new Error('Unknown browser probe action.');
+        res.end('ok');
+      })().catch(error => { rejectReport(error); res.writeHead(500).end(); });
+      return;
+    }
+    if (url.pathname === '/' && url.searchParams.has('http-check')) {
+      url.searchParams.delete('http-check');
+      void request(url, { signal: AbortSignal.timeout(15000) }).then(async html => {
+        const body = await html.text();
+        // Exercise hydration after the pointer moved, with A already in the HTML.
+        await applyCatalogPromotion(promotion, browserPromotion);
+        res.writeHead(html.status, { 'content-type': 'text/html' }).end(body.replace('</head>',
+          '<script type="module" src="/__catalog_browser.mjs"></script></head>'));
+      }).catch(error => { rejectReport(error); res.writeHead(500).end(); });
+      return;
+    }
+    handler(req, res);
+  });
+  appOrigin = await listen(app);
+  process.env.ORIGIN = appOrigin;
+  ({ handler } = await import('./build/handler.js'));
+
+  const aSession = await check('/', 'ko', 'A', a);
+  pointer = b;
+  missing = bEn;
+  assert.deepEqual(await Promise.all([check('/', 'ko', 'A', a), check('/about', 'en', 'A', a)]), [aSession, aSession]);
+  missing = undefined;
+  stalled = bEn;
+  assert.equal(await check('/', 'en', 'A', a), aSession);
+  stalled = undefined;
+  const bSessions = await Promise.all([check('/', 'ko', 'B', b), check('/about', 'en', 'B', b)]);
+  assert.equal(bSessions[0], bSessions[1]);
+  assert.notEqual(bSessions[0], aSession);
+  pointer = a;
+  assert.equal(await check('/', 'en', 'A', a), aSession);
+  console.log('[sveltekit:http] Concurrent SSR, partial upload, timeout, promotion and rollback passed.');
+
+  await applyCatalogPromotion(promotion, await planCatalogPromotion(promotion, a.manifestPath));
+  pointer = undefined; // Serve the atomically replaced current.json for the remaining checks.
+  const plan = await planCatalogPromotion(promotion, b.manifestPath);
+  assert.equal(await check('/', 'en', 'A', a), aSession);
+  const receipt = await applyCatalogPromotion(promotion, plan);
+  assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
+  await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
+  assert.equal(await check('/about', 'en', 'A', a), aSession);
+  browserPromotion = await planCatalogPromotion(promotion, b.manifestPath);
+  console.log('[sveltekit:http] Local promotion plan, atomic apply and receipt-based rollback passed.');
+
+  const executable = process.env.SAYLO_CHROME ?? (process.platform === 'win32'
+    ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
+  browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', `--user-data-dir=${path.join(scratch, 'browser')}`, `${appOrigin}/?locale=ko&http-check=1`],
+  { windowsHide: true, stdio: 'ignore' });
+  browser.once('error', rejectReport);
+  browser.once('exit', code => rejectReport(new Error(`Chromium exited before reporting (${code}).`)));
+  timeout = setTimeout(() => rejectReport(new Error('HTTP catalog browser verification timed out.')), 45000);
+  const result = await report;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.checks, ['hydration-pinned', 'last-good-on-missing-pair', 'last-good-on-timeout', 'pinned-route-and-fallback']);
+  assert.equal(browserTimedOut, true, 'The expired browser request did not cancel its HTTP read');
+  assert.ok(browserReads.includes(`/${a.manifestPath}`) && browserReads.includes(aEn));
+  assert.ok(browserReads.every(url => url.startsWith(`/${path.posix.dirname(a.manifestPath)}/`)));
+  console.log('[sveltekit:http] Chromium pinned hydration and route loading, fallback, and last-good snapshot passed.');
+} finally {
+  clearTimeout(timeout);
+  await stopBrowser();
+  await Promise.all([close(app), close(cdn)]);
+  assert.equal(path.dirname(scratch), os.tmpdir());
+  assert.ok(path.basename(scratch).startsWith('saylo-sveltekit-http-'));
+  await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}

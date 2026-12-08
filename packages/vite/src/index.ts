@@ -1,20 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { createBaseSchema, createStore } from '@0disoft/saylo-core';
+import { createBaseSchema } from '@0disoft/saylo-core';
 import { isGeneratedFile, TypeGenerator } from '@0disoft/saylo-typegen';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
+import { baseCatalogsByNamespace } from '@0disoft/saylo-typegen/catalog-validation';
 import { requireReviewedTranslations } from '@0disoft/saylo-typegen/review-check';
 import type { Plugin, ViteDevServer, WebSocketClient } from 'vite';
 import { CatalogRegistry } from './catalog-registry.js';
+import { createEagerDelta } from './eager-catalog-delta.js';
 import { encodeCatalogResult } from './catalog-wire.js';
-import { readCatalogFile, scanCatalogs } from './catalog-files.js';
+import { readCatalogFile, scanCatalogsStrict } from './catalog-files.js';
 import type { CatalogFile } from './catalog-files.js';
 import { LiveRegistry } from './live-registry.js';
 import { diagnosticMessage } from './diagnostic-observers.js';
 import { VIRTUAL, RESOLVED, LAZY, RESOLVED_LAZY, SERVER, RESOLVED_SERVER, CHUNK,
   renderCatalogChunk, renderVirtualModule } from './virtual-modules.js';
 import { createAstFormatter } from './ast-formatter.js';
-import { readCheckLocales, requireCompleteTranslations } from './complete-translations.js';
+import { readCheckLocales } from './complete-translations.js';
+import { validateBuildCatalogs } from './build-validation.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
+import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
+import type { CatalogReleaseContract } from './catalog-release.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
 import { catalogCacheLimit } from './cache-policy.js';
@@ -23,13 +29,20 @@ import { CatalogPushSubscriptions } from './catalog-push.js';
 import type { CatalogOutcome, ParsedCatalog } from '@0disoft/saylo-core';
 import { registerServerSource } from './server-source.js';
 import { CATALOG_EVENT, CATALOG_PUSH_EVENT, CATALOG_SCOPE_EVENT, CATALOG_REQUEST_EVENT, DIAGNOSTIC_EVENT, MANIFEST_EVENT, MANIFEST_REQUEST_EVENT,
-  REQUEST_EVENT, SNAPSHOT_EVENT, isCatalogRequest, isSnapshotRequest } from './types.js';
-import type { EagerCatalogUpdate, LiveDiagnostic, SayloViteOptions } from './types.js';
+  EAGER_DELTA_EVENT, REQUEST_EVENT, SNAPSHOT_EVENT, isCatalogRequest, isSnapshotRequest } from './types.js';
+import type { EagerCatalogDelta, EagerCatalogUpdate, LiveDiagnostic, SayloViteOptions } from './types.js';
+
+const RELEASE_CONTRACT = 'virtual:saylo/catalog-release-contract';
+const RESOLVED_RELEASE_CONTRACT = `\0${RELEASE_CONTRACT}`;
+const ROUTE_SCOPES = 'virtual:saylo/route-catalog-scopes';
+const RESOLVED_ROUTE_SCOPES = `\0${ROUTE_SCOPES}`;
 
 export default function saylo(options: SayloViteOptions): Plugin {
   const checkLocales = readCheckLocales(options.checkLocales);
+  const routeCatalogScopes = readRouteCatalogScopes(options.routeCatalogScopes);
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
+  if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
   const autoKeys = readAutoKeys(options.includeKeys);
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
   const richText = options.richText === undefined ? undefined : structuredClone(options.richText);
@@ -52,10 +65,12 @@ export default function saylo(options: SayloViteOptions): Plugin {
   const astFormatter = createAstFormatter();
   let root = '';
   let files = new Map<string, CatalogFile>();
+  let localeDirectories: ReadonlyMap<string, string>;
   let registry: CatalogRegistry;
   let production = false;
   let reviewsFile: string | undefined;
   let buildCatalogs: readonly ParsedCatalog[] | undefined;
+  let releaseContract: CatalogReleaseContract | undefined;
   const keySources = new Set<string>();
   let builds = 0;
   const chunks = new Map<string, CatalogOutcome>();
@@ -69,7 +84,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
   let removeServerSource: (() => void) | undefined;
   const isTypegenFile = (file: string) => generatedOut !== undefined && isGeneratedFile(generatedOut, file);
   let diagnostic: LiveDiagnostic = { message: '', diagnostics: [] };
-  let eagerClients = new WeakSet<WebSocketClient>();
+  let eagerClients = new WeakMap<WebSocketClient, 'full' | 'delta-v1'>();
   const pushes = new CatalogPushSubscriptions();
   const deliverUpdate = (send: () => void) => {
     try { send(); }
@@ -87,7 +102,9 @@ export default function saylo(options: SayloViteOptions): Plugin {
       client.send({ type: 'custom', event: DIAGNOSTIC_EVENT, data: { message: 'Invalid eager snapshot request.', diagnostics: [] } });
       return;
     }
-    eagerClients.add(client);
+    // Multiple bindings can share a Vite socket. A legacy binding must keep
+    // receiving full updates for the remaining lifetime of that socket.
+    if (eagerClients.get(client) !== 'full') eagerClients.set(client, data.eagerUpdates === 'delta-v1' ? 'delta-v1' : 'full');
     client.send({ type: 'custom', event: SNAPSHOT_EVENT, data: { ...snapshot(), kind: 'snapshot', request: data } });
     client.send({ type: 'custom', event: DIAGNOSTIC_EVENT, data: { ...diagnostic, request: data } });
   };
@@ -117,7 +134,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
     server?.ws.off(CATALOG_REQUEST_EVENT, requestCatalog);
     server?.ws.off(CATALOG_SCOPE_EVENT, subscribeCatalogs);
     pushes.clear();
-    eagerClients = new WeakSet();
+    eagerClients = new WeakMap();
     server?.httpServer?.off('close', cleanup);
   }
   async function cleanup() {
@@ -131,10 +148,14 @@ export default function saylo(options: SayloViteOptions): Plugin {
   async function prepareBuild(resolveImport?: ImportResolver) {
     keySources.clear();
     assertRichTextKeys(snapshot().catalogs, baseLocale, richText);
+    if (production && routeCatalogScopes)
+      assertRouteCatalogScopes(routeCatalogScopes, baseCatalogsByNamespace(snapshot().catalogs, baseLocale));
     const selectedKeys = production && autoKeys ? await findIncludedKeys(buildRoot,
       snapshot().catalogs, baseLocale, autoKeys, file => keySources.add(file), resolveImport) : includeKeys;
     buildCatalogs = production ? selectBuildCatalogs(snapshot().catalogs, baseLocale, selectedKeys) : undefined;
     registry = new CatalogRegistry(sessionId, baseLocale, buildCatalogs ?? snapshot().catalogs);
+    releaseContract = production && options.emitCatalogRelease ? createReleaseContract(registry.manifest(), initialLocale,
+      selectedKeys, options.requireCompleteTranslations === true, reviewedBuild, checkLocales) : undefined;
     chunks.clear();
     if (production) for (const meta of registry.manifest().catalogs) {
       if (meta.status === 'present') chunks.set(`${CHUNK}${encodeURIComponent(meta.key.locale)}/${encodeURIComponent(meta.key.namespace)}`,
@@ -142,11 +163,9 @@ export default function saylo(options: SayloViteOptions): Plugin {
     }
   }
   async function validateCatalogs() {
-    const strictBuild = production && (options.requireCompleteTranslations === true || reviewedBuild);
-    // Missing locales are reported by completeness, rather than by createStore's locale range check.
-    createStore({ baseLocale, locale: strictBuild ? baseLocale : initialLocale, catalogs: snapshot().catalogs, timeZone }).dispose();
-    if (strictBuild) await requireCompleteTranslations(root, [...files.values()], baseLocale, initialLocale, checkLocales);
-    if (production && reviewedBuild) await requireReviewedTranslations([...files.values()], baseLocale, reviewsFile!);
+    await validateBuildCatalogs([...files.values()], localeDirectories, { baseLocale, initialLocale, timeZone, checkLocales,
+      requireComplete: production && (options.requireCompleteTranslations === true || reviewedBuild),
+      ...(production && reviewedBuild ? { reviews: reviewsFile! } : {}) });
   }
   let buildRoot = '';
   let isAliased = (_specifier: string) => false;
@@ -168,9 +187,10 @@ export default function saylo(options: SayloViteOptions): Plugin {
       isAliased = specifier => aliases.some(({ find }) => typeof find === 'string'
         ? specifier === find || specifier.startsWith(`${find}/`)
         : new RegExp(find.source, find.flags).test(specifier));
-      const scanned = await scanCatalogs(path.resolve(config.root, options.localesDir), richText);
+      const scanned = await scanCatalogsStrict(path.resolve(config.root, options.localesDir), richText);
       root = scanned.root;
       files = new Map(scanned.files.map(f => [f.file, f]));
+      localeDirectories = scanned.localeDirectories;
       production = config.command === 'build';
       reviewsFile = options.reviews === undefined ? undefined : path.resolve(buildRoot, options.reviews);
       await validateCatalogs();
@@ -192,8 +212,9 @@ export default function saylo(options: SayloViteOptions): Plugin {
         this.addWatchFile?.(file);
       }
       if (builds++ > 0) {
-        const scanned = await scanCatalogs(root, richText);
+        const scanned = await scanCatalogsStrict(root, richText);
         files = new Map(scanned.files.map(file => [file.file, file]));
+        localeDirectories = scanned.localeDirectories;
       }
       // Re-read approvals on every build, including ledger-only watch rebuilds and failed-build recovery.
       if (builds > 1) await validateCatalogs();
@@ -223,11 +244,14 @@ export default function saylo(options: SayloViteOptions): Plugin {
       if (id === VIRTUAL) return RESOLVED;
       if (id === LAZY) return RESOLVED_LAZY;
       if (id === SERVER) return RESOLVED_SERVER;
+      if (id === RELEASE_CONTRACT) return RESOLVED_RELEASE_CONTRACT;
+      if (id === ROUTE_SCOPES) return RESOLVED_ROUTE_SCOPES;
       if (chunks.has(id)) return `\0${id}`;
       if (production && options.astRuntime !== false) return astFormatter.resolve(id, importer, this);
     },
     load(id) {
-      if (production && ([RESOLVED, RESOLVED_LAZY, RESOLVED_SERVER].includes(id) || chunks.has(id.startsWith('\0') ? id.slice(1) : id))) {
+      if (id === RESOLVED_ROUTE_SCOPES) return renderRouteCatalogScopes(routeCatalogScopes);
+      if (production && ([RESOLVED, RESOLVED_LAZY, RESOLVED_SERVER, RESOLVED_RELEASE_CONTRACT].includes(id) || chunks.has(id.startsWith('\0') ? id.slice(1) : id))) {
         for (const source of keySources) this.addWatchFile?.(source);
         this.addWatchFile?.(root);
         for (const file of files.keys()) {
@@ -241,12 +265,23 @@ export default function saylo(options: SayloViteOptions): Plugin {
       }
       const chunk = chunks.get(id.startsWith('\0') ? id.slice(1) : id);
       if (chunk) return renderCatalogChunk(chunk, production && options.compactCatalogs !== false);
+      if (id === RESOLVED_RELEASE_CONTRACT) {
+        if (this.environment?.name === 'client') throw new Error('virtual:saylo/catalog-release-contract is a server-only entry.');
+        return `export default ${JSON.stringify(releaseContract ?? null).replace(/</g, '\\u003c')};`;
+      }
       if (id === RESOLVED_SERVER && this.environment?.name === 'client') throw new Error('virtual:saylo/server is a server-only entry.');
       if (![RESOLVED, RESOLVED_LAZY, RESOLVED_SERVER].includes(id)) return;
       return renderVirtualModule(id, { production, sessionId, baseLocale, initialLocale, timeZone,
         compactCatalogs: options.compactCatalogs !== false,
         ...(maxCachedCatalogs === undefined ? {} : { maxCachedCatalogs }),
         initialNamespaces: options.initialNamespaces, registry, chunks, catalogs: snapshot().catalogs, buildCatalogs });
+    },
+    generateBundle() {
+      if (!releaseContract || this.environment?.config.consumer === 'server') return;
+      const release = buildReleaseAssets(buildCatalogs!, releaseContract);
+      this.emitFile({ type: 'asset', fileName: 'saylo-catalogs/contract.json', source: JSON.stringify(releaseContract) });
+      for (const [file, source] of release.blobs) this.emitFile({ type: 'asset',
+        fileName: `saylo-catalogs/releases/${release.releaseId}/${file}`, source });
     },
     async configureServer(devServer) {
       if (options.typegen) {
@@ -264,11 +299,18 @@ export default function saylo(options: SayloViteOptions): Plugin {
         if (changed) {
           files = new Map(next.map(f => [f.file, f]));
           revision++;
-          registry.replace(snapshot().catalogs);
-          const update: EagerCatalogUpdate = { ...snapshot(), kind: 'update', baseRevision: revision - 1 };
+          const previous = registry.manifest();
+          const current = snapshot();
+          registry.replace(current.catalogs);
+          const update: EagerCatalogUpdate = { ...current, kind: 'update', baseRevision: revision - 1 };
+          let delta: EagerCatalogDelta | undefined;
           for (const client of server?.ws.clients ?? []) {
-            if (!eagerClients.has(client)) continue;
-            deliverUpdate(() => client.send({ type: 'custom', event: SNAPSHOT_EVENT, data: update }));
+            const capability = eagerClients.get(client);
+            if (capability === 'delta-v1') deliverUpdate(() => {
+              delta ??= createEagerDelta(registry, previous);
+              client.send({ type: 'custom', event: EAGER_DELTA_EVENT, data: delta });
+            });
+            else if (capability === 'full') deliverUpdate(() => client.send({ type: 'custom', event: SNAPSHOT_EVENT, data: update }));
           }
           for (const client of server?.ws.clients ?? []) for (const push of pushes.updates(client, registry, revision - 1)) {
             deliverUpdate(() => client.send({ type: 'custom', event: CATALOG_PUSH_EVENT, data: push }));
@@ -320,6 +362,11 @@ export default function saylo(options: SayloViteOptions): Plugin {
   };
 }
 
-export type { SayloViteOptions, LiveDiagnostic, EagerCatalogSnapshot, EagerCatalogUpdate, EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
+export type { SayloViteOptions, RouteCatalogScopesOptions, LiveDiagnostic, EagerCatalogSnapshot, EagerCatalogUpdate, EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
 export type { AutoIncludeKeys } from './auto-keys.js';
+export { inspectKeyUsage } from './key-usage.js';
+export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';
 export { loadProjectConfig } from '@0disoft/saylo-typegen/config';
+export { writeCatalogRelease } from './catalog-release-build.js';
+export type { WriteCatalogReleaseOptions } from './catalog-release-build.js';
+export type { CatalogReleaseContract } from './catalog-release.js';

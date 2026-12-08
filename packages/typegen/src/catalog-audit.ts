@@ -3,6 +3,7 @@ import type { CatalogDiagnostic, DiagnosticCode } from '@0disoft/saylo-core';
 import { inspectCatalogs } from './catalog-files.js';
 import type { CatalogInspection, CatalogScanOptions } from './catalog-files.js';
 import type { SayloProjectConfig } from './config.js';
+import { catalogValidation, unknownRichTextKeys } from './catalog-validation.js';
 
 export type CatalogIssue = Omit<CatalogDiagnostic, 'code'> & {
   readonly code: DiagnosticCode | 'MISSING_BASE_CATALOG' | 'UNKNOWN_RICH_POLICY' | 'SOURCE_CHANGED' | 'SOURCE_ADDED' | 'TRANSLATION_CHANGED' | 'REVIEW_REQUIRED';
@@ -32,33 +33,21 @@ export function reportIssues(baseLocale: string, locales: readonly string[], dia
 export function analyzeCatalogs(config: SayloProjectConfig, input: CatalogInspection): CatalogCheckReport {
   const baseLocale = config.baseLocale;
   const diagnostics: CatalogIssue[] = input.diagnostics.map(diagnostic => ({ ...diagnostic, severity: 'error' }));
-  const bases = new Map(input.files.filter(file => file.catalog.locale === baseLocale).map(file => [file.catalog.namespace, file.catalog]));
+  const { catalogs, bases, targets, baseUnavailable, missingTranslations } = catalogValidation(input, config);
   const schemas = new Map([...bases].map(([namespace, catalog]) => [namespace, createBaseSchema(catalog)]));
-  const pairs = new Map(input.files.map(file => [JSON.stringify([file.catalog.locale, file.catalog.namespace]), file.catalog]));
-  const invalid = new Set(input.invalidCatalogs.map(file => JSON.stringify([file.locale, file.namespace])));
-  const targets = [...new Set([...(config.checkLocales ?? input.localeDirectories.keys()), ...(config.initialLocale ? [config.initialLocale] : [])])]
-    .filter(locale => locale !== baseLocale).sort();
-  if (!bases.size && !input.invalidCatalogs.some(file => file.locale === baseLocale)) {
+  if (!bases.size && !baseUnavailable.size) {
     diagnostics.push({ code: 'MISSING_BASE_CATALOG', severity: 'error', locale: baseLocale, namespace: '',
       sourceName: input.localeDirectories.get(baseLocale) ?? baseLocale, message: 'The base locale must contain at least one catalog.' });
   }
-  for (const [namespace, messages] of Object.entries(config.richText ?? {})) {
-    if (invalid.has(JSON.stringify([baseLocale, namespace]))) continue;
-    const base = bases.get(namespace);
-    if (!base) {
-      diagnostics.push({ code: 'UNKNOWN_RICH_POLICY', severity: 'error', locale: baseLocale, namespace,
-        sourceName: `${input.localeDirectories.get(baseLocale) ?? baseLocale}/${namespace}.json`,
-        message: 'Rich text policy references a namespace absent from the base catalogs.' });
-      continue;
-    }
-    for (const id of Object.keys(messages)) if (!Object.hasOwn(base.messages, id)) {
-      diagnostics.push({ code: 'UNKNOWN_RICH_POLICY', severity: 'error', locale: baseLocale, namespace, id,
-        sourceName: `${input.localeDirectories.get(baseLocale) ?? baseLocale}/${namespace}.json`,
-        message: 'Rich text policy references a message absent from the base catalogs.' });
-    }
+  for (const { namespace, id } of unknownRichTextKeys(bases, config.richText, baseUnavailable)) {
+    diagnostics.push({ code: 'UNKNOWN_RICH_POLICY', severity: 'error', locale: baseLocale, namespace,
+      ...(id === undefined ? {} : { id }),
+      sourceName: `${input.localeDirectories.get(baseLocale) ?? baseLocale}/${namespace}.json`,
+      message: id === undefined ? 'Rich text policy references a namespace absent from the base catalogs.'
+        : 'Rich text policy references a message absent from the base catalogs.' });
   }
-  for (const { catalog } of input.files) {
-    if (catalog.locale === baseLocale || invalid.has(JSON.stringify([baseLocale, catalog.namespace]))) continue;
+  for (const catalog of catalogs) {
+    if (catalog.locale === baseLocale || baseUnavailable.has(catalog.namespace)) continue;
     const schema = schemas.get(catalog.namespace);
     if (!schema) {
       diagnostics.push({ code: 'NAMESPACE_MISMATCH', severity: 'error', locale: catalog.locale, namespace: catalog.namespace,
@@ -71,20 +60,13 @@ export function analyzeCatalogs(config: SayloProjectConfig, input: CatalogInspec
       diagnostics.push(...error.diagnostics.map(diagnostic => ({ ...diagnostic, severity: 'error' as const })));
     }
   }
-  for (const locale of targets) for (const [namespace, base] of bases) {
-    const pair = JSON.stringify([locale, namespace]);
-    if (invalid.has(pair)) continue; // An invalid file is not an invitation to overwrite it with new keys.
-    const translation = pairs.get(pair);
+  for (const issue of missingTranslations()) {
+    const { code, locale, namespace } = issue;
     const sourceName = `${input.localeDirectories.get(locale) ?? locale}/${namespace}.json`;
-    if (!translation) {
-      diagnostics.push({ code: 'MISSING_NAMESPACE', severity: 'error', locale, namespace, sourceName,
-        message: 'Translation namespace is missing.' });
-      continue;
-    }
-    for (const id of Object.keys(base.messages)) if (!Object.hasOwn(translation.messages, id)) {
-      diagnostics.push({ code: 'MISSING_MESSAGE', severity: 'error', locale, namespace, sourceName, id,
-        message: 'Translation message is missing.' });
-    }
+    if (code === 'MISSING_NAMESPACE') diagnostics.push({ code, severity: 'error', locale, namespace, sourceName,
+      message: 'Translation namespace is missing.' });
+    else diagnostics.push({ code, severity: 'error', locale, namespace, sourceName, id: issue.id,
+      message: 'Translation message is missing.' });
   }
   return reportIssues(baseLocale, [baseLocale, ...targets], diagnostics);
 }

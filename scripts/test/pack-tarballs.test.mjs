@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { packageIds } from '../release-check.mjs';
 import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
+import { assertReleaseVerification, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-tarballs-'));
@@ -55,4 +56,49 @@ test('rejects missing or duplicate packages, mixed versions and path overrides',
     await assert.rejects(copyVerifiedTarballs(f.root, f.destination));
     assert.deepEqual(await readdir(f.destination), []);
   }
+});
+
+test('the shared release path packs once and seals the manifest checked by both consumers and the dry run', async t => {
+  const f = await fixture(t), input = { version: f.packs[0].version, tag: 'alpha' };
+  const calls = [];
+  const result = await verifyReleaseArtifacts({ directory: f.root, input, browser: 'test-chrome',
+    async check(name, args) { calls.push([name, ...args]); } });
+  assert.deepEqual(calls, [
+    ['pack', 'scripts/pack-smoke.mjs', '--save-release'],
+    ['pack-sveltekit', 'scripts/pack-sveltekit.mjs', '--tarballs-dir', f.root, '--browser', 'test-chrome'],
+    ['publish-plan', 'run', 'release:publish', '--', '--version', input.version, '--tag', input.tag],
+  ]);
+  assert.deepEqual(result.packs, f.packs);
+  await assertReleaseVerification(f.root, input, result.manifest);
+  await assert.rejects(assertReleaseVerification(f.root, { ...input, tag: 'next' }, result.manifest), /differs/);
+});
+
+test('a failed consumer check invalidates the previous seal and prevents the publication dry run', async t => {
+  const f = await fixture(t), input = { version: f.packs[0].version, tag: 'alpha' };
+  const previous = await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
+  const calls = [];
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, async check(name) {
+    calls.push(name);
+    if (name === 'pack-sveltekit') throw new Error('SvelteKit rejected release');
+  } }), /SvelteKit rejected release/);
+  assert.deepEqual(calls, ['pack', 'pack-sveltekit']);
+  await assert.rejects(assertReleaseVerification(f.root, input, previous.manifest), /Run release:verify-artifacts/);
+});
+
+test('a matching replacement manifest and tarball cannot replace the set verified by the consumers', async t => {
+  const f = await fixture(t), input = { version: f.packs[0].version, tag: 'alpha' };
+  const replace = async () => {
+    const bytes = 'new package';
+    await writeFile(path.join(f.root, f.packs[0].filename), bytes);
+    f.packs[0].integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+    await f.manifest();
+  };
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, async check(name) {
+    if (name === 'pack-sveltekit') await replace();
+  } }), /manifest changed after consumer verification/);
+  await assert.rejects(readFile(path.join(f.root, releaseVerificationFile)), { code: 'ENOENT' });
+  const approved = await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
+  await writeFile(path.join(f.root, 'manifest.json'), Buffer.concat([approved.manifest, Buffer.from('\n')]));
+  const changed = await readFile(path.join(f.root, 'manifest.json'));
+  await assert.rejects(assertReleaseVerification(f.root, input, changed), /differs/);
 });

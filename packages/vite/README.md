@@ -102,6 +102,67 @@ The development server and hot updates are not filtered by this list. Production
 
 `[]` keeps the locale and namespace lists and missing metadata while reducing messages to zero. The list is copied and frozen when the plugin is created. Broken translations or `requireCompleteTranslations` failures are checked before pruning, so they cannot be hidden. Put dynamically determined keys in `dynamicKeys` or leave the option empty. No automatic tree-shaking or performance gain is guaranteed.
 
+### Share catalog scopes between routes, SSR and hydration
+
+Set `routeCatalogScopes` to declare the namespaces used by each route. The Vite plugin exposes the same lookup to server and browser code.
+
+```js
+saylo({
+  localesDir: 'locales',
+  baseLocale: 'en',
+  initialNamespaces: ['common'],
+  routeCatalogScopes: { shared: ['common'], routes: { '/checkout': ['cart'] } },
+});
+```
+
+Import `catalogNamespacesForRoute` from `virtual:saylo/route-catalog-scopes`. Pass the router's exact route ID and the current manifest's `availableNamespaces`. Give the result to `createRequestI18n({ initialNamespaces })` on the server and `instance.setNamespaces(namespaces)` on browser navigation. Unknown route IDs receive the shared namespaces. Production builds check every declared namespace against the base catalogs. Passing the manifest list lets development recover when a catalog is removed and later restored.
+
+After the browser connection is ready, an app can call `instance.prefetchNamespaces(namespaces, { signal })` on a link's focus or pointer intent. The optional `locale` defaults to the currently rendered locale. Prefetch warms the same cache used by `setNamespaces`, including fallback catalogs, without publishing a snapshot or altering the SSR boot scope. Normal navigation gets priority and reuses matching work. Aborting a prefetch leaves other consumers of the same load active. Set the shared cache budget with `createBootClient(boot, { maxCachedCatalogs })`.
+
+The helper works with existing boot snapshots and bundled or HTTP catalog sources. Keep `initialNamespaces` for apps that also configure the initial inline scope of `virtual:saylo/lazy`.
+
+### Inspect key usage before a build
+
+Use the installed `saylo-key-usage` command to read usage from source files and directories.
+
+```sh
+npx --no-install saylo-key-usage --from src --dynamic-key common:defaultTitle --alias @app=src > key-usage.json
+npx --no-install saylo review-report --baseline baseline.json --key-usage key-usage.json --json
+```
+
+The command defaults to `saylo.config.json` in the project root. Set `--locales-dir` and `--base-locale` to run without a config. Repeat `--from`, `--dynamic-key`, and `--alias` as needed. Alias targets are relative to `--root` and must resolve to a file in the scan. For aliases that require Vite plugins or regular-expression matching, use the programmatic `resolveImport` option.
+
+Stdout is one `saylo-key-usage/v1` JSON document. Exit 0 accompanies a complete report, exit 1 accompanies a partial report with blocking diagnostics, and exit 2 indicates an invalid option, project setting, or input file. The command reads catalog and source files without generating types or running Vite configuration.
+
+Use the same `localesDir`, `baseLocale`, `richText`, and automatic `includeKeys` options as the Vite plugin. `inspectKeyUsage` reads catalogs and source files and returns a `saylo-key-usage/v1` report. It can run from a Node preflight script without building the app or generating types.
+
+```js
+import { inspectKeyUsage } from '@0disoft/saylo-vite';
+
+const report = await inspectKeyUsage({
+  localesDir: 'locales',
+  baseLocale: 'en',
+  includeKeys: { from: ['src'], dynamicKeys: ['common:defaultTitle'] },
+});
+console.log(JSON.stringify(report, null, 2));
+if (report.blocked) process.exitCode = 1;
+```
+
+`usages` lists recognized calls, conservative literal matches, and template matches with project-relative files and one-based positions. `diagnostics` explains dynamic calls, unknown keys, and source or import analysis failures. Location data is file-level when a precise offset is unavailable. For aliases defined by the app, pass the optional `resolveImport(specifier, importer)` callback backed by the app's resolver. Return the resolved filename for app aliases and `undefined` for other imports. The report uses the same scanned-source boundary as the build.
+
+`selectedKeys` can be partial when `blocked` is true. `unreferencedCandidates` is an advisory list for review. Both dynamic calls and sources outside `includeKeys.from` can use a key absent from its reported usage. The report does not change `includeKeys` or remove a translation.
+
+### Register missing keys with explicit source text
+
+Provide a JSON array such as `[{ "key": "common:welcome", "source": "Hello {name}" }]`. A key must appear in a statically resolved translation call and refer to an existing base namespace. The preview includes call locations, proposed ICU text, remaining diagnostics, and a `planId`. Apply the specific plan after reviewing it.
+
+```sh
+npx --no-install saylo-key-usage --from src --register base-messages.json
+npx --no-install saylo-key-usage --from src --register base-messages.json --apply --expect-plan <planId>
+```
+
+The registration report uses `saylo-key-registration/v1`. Apply checks the preview inputs again, validates the ICU and argument contract, and adds only the approved keys to the base catalogs. Existing values and file formatting are preserved. Dynamic calls and missing keys without source text remain diagnostics. After applying, the new keys enter the existing `saylo sync --dry-run` and review workflow.
+
 ## Complete translation check for builds
 
 Enabling `requireCompleteTranslations` (default `false`) checks for missing translation keys and namespaces during Vite production builds. It is available from `0.1.0-alpha.3` and is not included in the existing `0.1.0-alpha.2` release.
@@ -165,6 +226,12 @@ TS and checkJs consumers add `["vite/client", "@0disoft/saylo-vite/virtual"]` to
 
 `virtual:saylo` is the eager path that loads the whole catalog at once. Create the eager store from `initialCatalogs`, `baseLocale`, `initialLocale`, and `timeZone` from `virtual:saylo`.
 
+### Attach the browser source after SSR
+
+`createBootClient<AppSchema>(boot)` from `@0disoft/saylo-vite/client` creates a fresh instance from a decoded boot snapshot. Use `client.instance` for SSR and the first browser render. After mount, call `client.connect({ hot: import.meta.hot, loadSource: () => import('virtual:saylo/lazy').then(module => module.catalogSource) })`. Passing `hot` creates a layout-owned development source. Omit it when using an HTTP catalog source and pass the signal from `loadSource(signal)` to the HTTP opener.
+
+Wait for `connection.ready` before requesting locales or namespaces outside the boot scope. A stopped pending connection resolves `false`; an active connection error rejects. Call `connection.stop()` on mount cleanup and dispose `client.instance` when the layout is destroyed.
+
 ## Synchronization state
 
 `connectDev` reports the development server handshake state through `onSyncState(state)` on both the eager and lazy paths. `state` is a frozen object `{ status, attempt, maxAttempts: 3 }`, and `status` is one of `idle`, `connecting`, `retrying`, `connected`, `disconnected`, `failed`, or `stopped`. `attempt` is 1 in `connecting`, 2 or 3 in `retrying`, and the last attempt value in `failed`; it is 0 in the other states.
@@ -179,6 +246,16 @@ connectDev(i18n, {
 ```
 
 This state reflects the snapshot and manifest handshake, not the loading of individual lazy catalogs or whether a screen rendered successfully. `onDiagnostic` continues to handle locale file diagnostics. On the lazy path, `getSyncState` and `subscribeSyncState` on `DevCatalogSource` are optional methods, so type compatibility with external sources created before this API is preserved. Production has no hot context, so eager `connectDev` returns a noop and does not call the state callback. The retry policy is unchanged, and the default per-request timeout is 5000ms.
+
+### Opt into eager deltas
+
+An eager `Store` can request smaller development updates with `connectDev(store, { eagerUpdates: 'delta-v1' })`. A supporting Vite server sends changed catalogs, message patches or catalog deletions after the initial full snapshot. On a revision gap, a rejected delta or reconnection, the bridge requests a fresh full snapshot and keeps the last good display until it arrives. `onUpdate` receives the complete immutable catalog list after the store accepts the change.
+
+The default eager transport uses full updates. A Vite socket with any eager binding that requests full updates uses the full format for the lifetime of that socket. Clients that opt in also accept full updates from older Vite servers.
+
+### Publish catalogs separately from the app
+
+Set `emitCatalogRelease: true` to export the app's key and schema contract plus a seed HTTP release during a Vite production build. Run `writeCatalogRelease()` for later translation-only releases. The `@0disoft/saylo-vite/http` entry opens one immutable release and supports request-pinned SSR, hydration and verified rollback. [HTTP catalog releases](../../docs/http-catalog-releases.md)
 
 This API is included in alpha.5 and is absent from alpha.4. The contract is described in [development sync state](https://github.com/0disoft/saylo/blob/main/docs/dev-sync-state.md).
 

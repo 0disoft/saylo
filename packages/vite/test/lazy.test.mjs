@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { createI18n, parseCatalog } from '@0disoft/saylo-core';
-import { connectDev, createDevCatalogSource, createStaticCatalogSource, createSupportRecorder } from '../dist/client.js';
+import { createI18n, decodeBootSnapshot, parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
+import { connectDev, createBootClient, createDevCatalogSource, createStaticCatalogSource, createSupportRecorder } from '../dist/client.js';
 import { CatalogRegistry } from '../dist/catalog-registry.js';
 import { encodeCatalogResult } from '../dist/catalog-wire.js';
 import { CATALOG_EVENT, CATALOG_REQUEST_EVENT, DIAGNOSTIC_EVENT, MANIFEST_EVENT, MANIFEST_REQUEST_EVENT, SNAPSHOT_EVENT, isCatalogRequest } from '../dist/types.js';
@@ -45,6 +45,69 @@ function fixture(t, runtime) {
     registry: () => registry, records: () => records, delay(value) { delayCatalogs = value; }, replace,
     restart() { registry = new CatalogRegistry('two', 'ko', records); } };
 }
+
+test('SSR boot clients render both wire versions and only attach a source when connected', async t => {
+  const f = fixture(t);
+  const boot = f.instance.getBootSnapshot();
+  for (const compact of [false, true]) {
+    const client = createBootClient(decodeBootSnapshot(serializeBootSnapshot(boot, { compact })));
+    t.after(() => client.instance.dispose());
+    assert.equal(client.instance.getSnapshot(), client.instance.getServerSnapshot());
+    assert.equal(client.instance.t('demo:title'), '한국어');
+    const registry = f.registry();
+    const connection = client.connect({ loadSource: () => ({
+      readManifest: () => registry.manifest(),
+      loadCatalog: async (locale, namespace) => registry.load(locale, namespace),
+    }) });
+    assert.equal(await connection.ready, true);
+    await client.instance.setLocale('en');
+    assert.equal(client.instance.t('demo:title'), 'English');
+    assert.equal(client.instance.getServerSnapshot().t('demo:title'), '한국어');
+    connection.stop();
+  }
+});
+
+test('replacing or disposing a boot connection cancels pending attachment and preserves active failures', async t => {
+  const f = fixture(t);
+  const client = createBootClient(f.instance.getBootSnapshot());
+  t.after(() => client.instance.dispose());
+  let oldSignal, finishOld;
+  const pending = client.connect({ loadSource(signal) {
+    oldSignal = signal;
+    return new Promise(resolve => { finishOld = resolve; });
+  } });
+  await Promise.resolve();
+  const failure = new Error('catalog release unavailable');
+  const broken = client.connect({ loadSource() { throw failure; } });
+  assert.equal(await pending.ready, false);
+  assert.equal(oldSignal.aborted, true);
+  await assert.rejects(broken.ready, error => error === failure);
+
+  const registry = f.registry();
+  const replacement = client.connect({ loadSource: () => ({
+    readManifest: () => registry.manifest(),
+    loadCatalog: async (locale, namespace) => registry.load(locale, namespace),
+  }) });
+  assert.equal(await replacement.ready, true);
+  let staleReads = 0;
+  finishOld({ readManifest() { staleReads++; return registry.manifest(); } });
+  await tick();
+  await client.instance.setLocale('en');
+  assert.equal(client.instance.t('demo:title'), 'English');
+  assert.equal(staleReads, 0);
+
+  let disposeSignal, rejectLate;
+  const late = client.connect({ loadSource(signal) {
+    disposeSignal = signal;
+    return new Promise((_, reject) => { rejectLate = reject; });
+  } });
+  await Promise.resolve();
+  client.instance.dispose();
+  assert.equal(await late.ready, false);
+  assert.equal(disposeSignal.aborted, true);
+  rejectLate(new Error('source completed after disposal'));
+  await tick();
+});
 
 test('lazy connection fetches only the selected scope and newly requested namespaces', async t => {
   const f = fixture(t);

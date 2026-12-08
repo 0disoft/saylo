@@ -362,7 +362,7 @@ function queuedLoader(t, count = 9, cacheOptions, now) {
       active++; peak = Math.max(peak, active);
       return new Promise((resolve, reject) => {
         const outcome = { sessionId: manifest.sessionId, status: 'missing', key: { locale, namespace }, catalogVersion: 0 };
-        calls.push({ signal, resolve: () => resolve(outcome), reject });
+        calls.push({ key: outcome.key, signal, resolve: () => resolve(outcome), reject });
       }).finally(() => { active--; });
     },
   };
@@ -794,6 +794,62 @@ test('lazy scope publishes atomically, retains old translators, and reuses loade
   assert.equal(calls.length, loaded);
   assert.equal(i18n.getSnapshot().stateRevision, after.stateRevision + 2);
   assert.ok(Object.isFrozen(after.loadedNamespaces));
+});
+
+test('route prefetch warms the fallback chain without publishing or changing the boot scope', async t => {
+  const { i18n, calls } = fixture(t, { locale: 'fr', fallbackLocales: ['en'] });
+  const before = i18n.getSnapshot();
+  const boot = i18n.getBootSnapshot();
+  let notifications = 0;
+  i18n.subscribe(() => { notifications++; });
+  assert.deepEqual(calls, []);
+  await i18n.prefetchNamespaces(['cart'], { locale: 'fr' });
+  assert.deepEqual(calls.map(call => id(call.locale, call.namespace)), ['ko/cart', 'fr/cart', 'en/cart']);
+  assert.equal(i18n.getSnapshot(), before);
+  assert.deepEqual(i18n.getBootSnapshot(), boot);
+  assert.equal(notifications, 0);
+  await i18n.setNamespaces(['cart']);
+  assert.equal(i18n.t('cart:title'), 'Cart');
+  assert.equal(calls.length, 3, 'navigation reuses all accepted outcomes including a missing one');
+});
+
+test('foreground loads promote queued prefetch and retain shared work after prefetch cancellation', async t => {
+  const { loader, calls, keys } = queuedLoader(t, 10);
+  const controller = new AbortController();
+  const prefetch = assert.rejects(loader.prefetch(keys, controller.signal), { code: 'ABORTED' });
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1);
+  const foreground = loader.load(keys[9]);
+  await tick();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].key, keys[9]);
+  controller.abort();
+  await prefetch;
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(calls[2].signal.aborted, false);
+  calls.forEach(call => call.resolve());
+  assert.deepEqual((await foreground).key, keys[9]);
+  await tick();
+  assert.equal(calls.length, 3);
+});
+
+test('a canceled or stale prefetch cannot publish and respects the inactive cache budget', async t => {
+  const { i18n, calls, change, defer } = fixture(t, { maxCachedCatalogs: 0 });
+  const before = i18n.getSnapshot();
+  const old = defer('ko', 'cart');
+  const controller = new AbortController();
+  const canceled = assert.rejects(i18n.prefetchNamespaces(['cart'], { signal: controller.signal }), { code: 'ABORTED' });
+  await tick();
+  controller.abort();
+  await canceled;
+  old.release();
+  await i18n.prefetchNamespaces(['cart']);
+  change('ko', 'cart', '새 장바구니');
+  assert.equal(i18n.getSnapshot(), before);
+  await i18n.setNamespaces(['cart']);
+  assert.equal(calls.length, 3);
+  assert.equal(i18n.t('cart:title'), '새 장바구니');
 });
 
 test('superseded locale rejects only that intent and does not wait for its obsolete slow load', async t => {

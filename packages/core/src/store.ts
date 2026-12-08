@@ -6,6 +6,7 @@ import { createBaseSchema, validateTranslation } from './schema.js';
 import { createBoundTranslator } from './translator.js';
 import { captureErrorPolicy } from './translation-policy.js';
 import { catalogSignature } from './snapshot-signature.js';
+import { createSnapshotPublisher } from './snapshot-publisher.js';
 import { readPseudoLocale } from './pseudo-locale.js';
 import { createDevSchemaRecovery } from './dev-schema-recovery.js';
 import type { PseudoLocaleMode } from './pseudo-locale.js';
@@ -21,6 +22,16 @@ interface Registry {
 function canonicalLocale(locale: string): string {
   const canonical = Intl.getCanonicalLocales(locale)[0];
   if (!canonical) throw new RangeError('Locale must not be empty.');
+  return canonical;
+}
+
+function resolveTimeZone(timeZone: string | undefined): string {
+  return new Intl.DateTimeFormat('en', { timeZone: timeZone ?? 'UTC' }).resolvedOptions().timeZone;
+}
+
+function initialLocale(locale: string, registry: Registry): string {
+  const canonical = canonicalLocale(locale);
+  if (!registry.locales.includes(canonical)) throw new RangeError('Initial locale is outside the eager registry.');
   return canonical;
 }
 
@@ -55,18 +66,25 @@ function visibleSignature(registry: Registry, baseLocale: string, locale: string
   return `${scope.slice(0, -1)},[${catalogs.map(catalogSignature).join(',')}]]`;
 }
 
+/** Validate an eager catalog input without constructing a translator or store. */
+export function validateStoreCatalogs(options: Pick<StoreOptions, 'baseLocale' | 'locale' | 'catalogs' | 'timeZone'>): void {
+  const baseLocale = canonicalLocale(options.baseLocale);
+  resolveTimeZone(options.timeZone);
+  const registry = validateRegistry(options.catalogs, baseLocale);
+  initialLocale(options.locale, registry);
+}
+
 /** Atomic eager snapshots. Transport, lazy loading and quarantine are later stages. */
 export function createStore<S extends Schema = Schema>(options: StoreOptions): Store<S> {
   let pseudoLocale = readPseudoLocale(options.pseudoLocale);
   const baseLocale = canonicalLocale(options.baseLocale);
-  const timeZone = new Intl.DateTimeFormat('en', { timeZone: options.timeZone ?? 'UTC' }).resolvedOptions().timeZone;
+  const timeZone = resolveTimeZone(options.timeZone);
   const formatter = createTextFormatter(timeZone);
   const policy = captureErrorPolicy(options);
   const recovery = createDevSchemaRecovery(options.devSchemaRecovery);
   const fallbackLocales = normalizeFallbackLocales(options.fallbackLocales);
   let registry = validateRegistry(options.catalogs, baseLocale);
-  let locale = canonicalLocale(options.locale);
-  if (!registry.locales.includes(locale)) throw new RangeError('Initial locale is outside the eager registry.');
+  let locale = initialLocale(options.locale, registry);
   function assertFallbackLocales(next: Registry) {
     const unavailable = fallbackLocales.find(locale => !next.locales.includes(locale));
     if (unavailable) throw new RangeError(`Fallback locale is outside the eager registry: ${unavailable}`);
@@ -87,13 +105,11 @@ export function createStore<S extends Schema = Schema>(options: StoreOptions): S
     return Object.freeze({ ...translator, stateRevision,
       availableLocales: registry.locales, availableNamespaces: registry.namespaces, loadedNamespaces: registry.namespaces });
   }
-  let current = snapshot(registry, locale, 0, pseudoLocale);
-  recovery?.activate(current.t);
-  let planned = current;
+  let planned = snapshot(registry, locale, 0, pseudoLocale);
+  recovery?.activate(planned.t);
+  const snapshots = createSnapshotPublisher(planned, current => recovery?.activate(current.t),
+    'Subscriber failures after store commit; committed snapshots are retained.');
   let disposed = false;
-  let notifying = false;
-  const pending: StoreSnapshot<S>[] = [];
-  const listeners = new Set<{ callback: (snapshot: StoreSnapshot<S>) => void }>();
   const disposers = new Set<{ callback: () => void }>();
   function assertActive() { if (disposed) throw new Error('Store is disposed.'); }
   function publish(nextRegistry: Registry, nextLocale: string, nextPseudoLocale: PseudoLocaleMode | undefined) {
@@ -104,33 +120,16 @@ export function createStore<S extends Schema = Schema>(options: StoreOptions): S
     pseudoLocale = nextPseudoLocale;
     signature = nextSignature;
     planned = next;
-    pending.push(next);
-    if (notifying) return;
-    notifying = true;
-    const errors: unknown[] = [];
-    try {
-      while (pending.length && !disposed) {
-        const candidate = pending.shift()!;
-        if (candidate === current) continue;
-        current = candidate;
-        recovery?.activate(current.t);
-        for (const listener of [...listeners]) {
-          if (!listeners.has(listener)) continue;
-          try { listener.callback(current); } catch (error) { errors.push(error); }
-        }
-      }
-    } finally { notifying = false; }
-    if (errors.length) throw new AggregateError(errors, 'Subscriber failures after store commit; committed snapshots are retained.');
+    const error = snapshots.publish(next);
+    if (error) throw error;
   }
   return Object.freeze({
-    t: ((key: string, args?: Record<string, unknown>) => (current.t as Translate<Schema>)(key, args)) as Translate<S>,
-    tParts: ((key: string, args?: Record<string, unknown>) => (current.tParts as TranslateParts<Schema>)(key, args)) as TranslateParts<S>,
-    getSnapshot: () => current,
+    t: ((key: string, args?: Record<string, unknown>) => (snapshots.getSnapshot().t as Translate<Schema>)(key, args)) as Translate<S>,
+    tParts: ((key: string, args?: Record<string, unknown>) => (snapshots.getSnapshot().tParts as TranslateParts<Schema>)(key, args)) as TranslateParts<S>,
+    getSnapshot: snapshots.getSnapshot,
     subscribe: (callback: (snapshot: StoreSnapshot<S>) => void) => {
       assertActive();
-      const listener = { callback };
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return snapshots.subscribe(callback);
     },
     onDispose: (callback: () => void) => {
       assertActive();
@@ -163,8 +162,7 @@ export function createStore<S extends Schema = Schema>(options: StoreOptions): S
       if (disposed) return;
       disposed = true;
       recovery?.clear();
-      listeners.clear();
-      pending.length = 0;
+      snapshots.clear();
       const errors: unknown[] = [];
       for (const listener of [...disposers]) {
         if (!disposers.has(listener)) continue;

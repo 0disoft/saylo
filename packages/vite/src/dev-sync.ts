@@ -1,6 +1,6 @@
 import { DEV_HANDSHAKE_MAX_ATTEMPTS } from './dev-policy.js';
 import { isSnapshotRequest } from './types.js';
-import type { EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
+import type { EagerCatalogDelta, EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
 import { createRequestId, schedule, timeoutDuration } from './scheduling.js';
 import type { DevRuntime, Schedule } from './scheduling.js';
 
@@ -11,11 +11,13 @@ export interface DevSyncState {
   readonly maxAttempts: typeof DEV_HANDSHAKE_MAX_ATTEMPTS;
 }
 
-interface SyncOptions {
+type SyncEvent = EagerCatalogEvent | EagerCatalogDelta;
+
+interface SyncOptions<Event extends SyncEvent> {
   readonly timeoutMs: number;
-  readonly scope: () => Pick<EagerSnapshotRequest, 'locale' | 'namespaces'>;
+  readonly scope: () => Pick<EagerSnapshotRequest, 'locale' | 'namespaces' | 'eagerUpdates'>;
   readonly send: (request: EagerSnapshotRequest) => void;
-  readonly commit: (event: EagerCatalogEvent) => boolean;
+  readonly commit: (event: Event) => boolean;
   readonly report: (error: unknown, operation?: 'handshake' | 'observer') => void;
   readonly onState?: (state: DevSyncState) => void;
   readonly runtime?: DevRuntime;
@@ -23,7 +25,7 @@ interface SyncOptions {
 }
 
 /** Eager handshake coordinator. Keeps the last good UI until a current reply arrives. */
-export class EagerSync {
+export class EagerSync<Event extends SyncEvent = EagerCatalogEvent> {
   // getRandomValues also works on HTTP LAN dev hosts where randomUUID is unavailable.
   private readonly id: string;
   private readonly timeoutMs: number;
@@ -44,7 +46,7 @@ export class EagerSync {
   private stopped = false;
   private state: DevSyncState = Object.freeze({ status: 'idle', attempt: 0, maxAttempts: DEV_HANDSHAKE_MAX_ATTEMPTS });
 
-  constructor(private readonly options: SyncOptions) {
+  constructor(private readonly options: SyncOptions<Event>) {
     this.id = (options.runtime?.createId ?? createRequestId)();
     this.timeoutMs = timeoutDuration(options.timeoutMs);
     this.schedule = options.runtime?.schedule ?? schedule;
@@ -103,11 +105,11 @@ export class EagerSync {
       request.requestId === `${this.id}:${this.generation}` && request.generation === this.generation;
   }
 
-  receive(event: EagerCatalogEvent) {
+  receive(event: Event) {
     if (this.stopped || this.disconnected) return;
     if (!event || typeof event.sessionId !== 'string' || !event.sessionId ||
-        !Number.isSafeInteger(event.revision) || event.revision < 0 || !Array.isArray(event.catalogs) ||
-        (event.kind !== 'snapshot' && event.kind !== 'update')) {
+        !Number.isSafeInteger(event.revision) || event.revision < 0 ||
+        (event.kind !== 'delta' && ((event.kind !== 'snapshot' && event.kind !== 'update') || !Array.isArray(event.catalogs)))) {
       this.options.report(new Error('Invalid eager snapshot envelope.'));
       return;
     }
@@ -149,10 +151,13 @@ export class EagerSync {
       return;
     }
     if (this.options.commit(event)) { this.adopt(event); if (!this.stopped && !this.disconnected) this.setState('connected'); }
-    else this.recover();
+    else {
+      if (event.kind === 'delta') this.hint = { sessionId: event.sessionId, revision: event.revision };
+      this.recover();
+    }
   }
 
-  private adopt(event: EagerCatalogEvent) {
+  private adopt(event: SyncEvent) {
     if (this.sessionId && this.sessionId !== event.sessionId) this.retired.add(this.sessionId);
     this.sessionId = event.sessionId;
     this.revision = event.revision;

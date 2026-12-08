@@ -1,5 +1,10 @@
 import type { ParsedCatalog, ParsedMessage } from '@0disoft/saylo-core';
 
+export function baseCatalogKeys(catalogs: readonly ParsedCatalog[], baseLocale: string): Set<string> {
+  return new Set(catalogs.filter(catalog => catalog.locale === baseLocale)
+    .flatMap(catalog => Object.keys(catalog.messages).map(id => `${catalog.namespace}:${id}`)));
+}
+
 /** Copy configuration once; later caller mutations cannot change build output. */
 export function readIncludedKeys(value: unknown): readonly string[] | undefined {
   if (value === undefined) return;
@@ -18,8 +23,7 @@ export function readIncludedKeys(value: unknown): readonly string[] | undefined 
 export function selectBuildCatalogs(catalogs: readonly ParsedCatalog[], baseLocale: string,
   keys: readonly string[] | undefined): readonly ParsedCatalog[] {
   if (keys === undefined) return catalogs;
-  const available = new Set(catalogs.filter(catalog => catalog.locale === baseLocale)
-    .flatMap(catalog => Object.keys(catalog.messages).map(id => `${catalog.namespace}:${id}`)));
+  const available = baseCatalogKeys(catalogs, baseLocale);
   const missing = keys.filter(key => !available.has(key));
   if (missing.length) throw new RangeError(`includeKeys contains keys absent from the base catalogs: ${missing.map(key => JSON.stringify(key)).join(', ')}.`);
   const selected = new Set(keys);

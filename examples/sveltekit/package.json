@@ -17,7 +17,8 @@
     "verify:ssr": "node verify-ssr.mjs",
     "verify:security": "node --test test/security.test.mjs",
     "audit:dependencies": "node ../../scripts/audit-dependencies.mjs --prefix examples/sveltekit --workspaces=false",
-    "verify:production": "node verify-production.mjs"
+    "verify:production": "node verify-production.mjs",
+    "verify:http-catalogs": "node verify-http-catalogs.mjs"
   },
   "dependencies": {
     "@0disoft/saylo-core": "file:../../packages/core",

@@ -5,6 +5,7 @@
   import type { AppSchema } from '#lib/generated.d.ts';
   import type { DevSyncState, LiveDiagnostic } from '@0disoft/saylo-vite/client';
   import { createSupportRecorder } from '@0disoft/saylo-vite/client';
+  import { catalogNamespacesForRoute } from 'virtual:saylo/route-catalog-scopes';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import type { LayoutProps } from './$types';
@@ -18,7 +19,9 @@
 
   let { data, children }: LayoutProps = $props();
   const boot = untrack(() => decodeBootSnapshot(data.sayloBoot));
-  const { instance, attachSource } = createBootInstance(boot);
+  const manifestUrl = untrack(() => data.sayloManifestUrl);
+  const client = createBootInstance(boot);
+  const { instance } = client;
   const i18n = setSayloContext(instance);
   const support = createSupportRecorder(__SAYLO_SUPPORT_ENV__);
   const lastRendered: { current: StoreSnapshot<AppSchema> | undefined } = { current: undefined };
@@ -40,8 +43,24 @@
     handshakeMessage].filter(Boolean).join('\n'));
   let pendingLocale = $state<string>();
   let transitionError = $state('');
+  let namespaceError = $state('');
   let navigationGeneration = 0;
   let routeGeneration = 0;
+  let prefetching: AbortController | undefined;
+  const routeScope = $derived(catalogNamespacesForRoute(data.sayloRoute, $i18n.availableNamespaces));
+  const prefetchEnabled = $derived(page.url.searchParams.get('prefetch') === '1');
+  const navigationSearch = $derived(`?locale=${$i18n.locale}${prefetchEnabled ? '&prefetch=1' : ''}`);
+
+  function prefetchAbout() {
+    if (!ready || !prefetchEnabled || prefetching) return;
+    const controller = new AbortController();
+    prefetching = controller;
+    const namespaces = catalogNamespacesForRoute('/(saylo)/about', instance.getSnapshot().availableNamespaces);
+    // Speculative errors do not affect the screen. Navigation retains its own error handling.
+    void instance.prefetchNamespaces(namespaces, { signal: controller.signal }).catch(() => {}).finally(() => {
+      if (prefetching === controller) prefetching = undefined;
+    });
+  }
 
   async function selectLocale(locale: string) {
     const generation = ++navigationGeneration;
@@ -62,7 +81,7 @@
 
   onMount(() => {
     let active = true;
-    const connection = connectBootClient({ boot, instance, attachSource, hot: import.meta.hot,
+    const connection = connectBootClient({ boot, client, hot: import.meta.hot, manifestUrl,
       onDiagnostic: value => { support.onDiagnostic(value); if (value.operation === 'handshake') handshakeMessage = value.message; else diagnostic = value; },
       onSyncState: value => { support.onSyncState(value); syncState = value; if (value.status === 'connected') handshakeMessage = ''; }
     });
@@ -71,13 +90,13 @@
     }).catch(error => {
       if (active) diagnostic = { message: error instanceof Error ? error.message : String(error), diagnostics: [] };
     });
-    return () => { active = false; connection.stop(); };
+    return () => { active = false; prefetching?.abort(); connection.stop(); };
   });
   onDestroy(() => instance.dispose());
   $effect(() => { document.documentElement.lang = $i18n.locale; });
   $effect(() => {
     if (!ready) return;
-    const locale = decodeBootSnapshot(data.sayloBoot).locale;
+    const locale = data.sayloLocale;
     const generation = ++routeGeneration;
     pendingLocale = locale === instance.getSnapshot().locale ? undefined : locale;
     transitionError = '';
@@ -90,12 +109,21 @@
       }
     });
   });
+  $effect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    namespaceError = '';
+    void instance.setNamespaces(routeScope, { signal: controller.signal }).catch(error => {
+      if (!controller.signal.aborted) namespaceError = error instanceof Error ? error.message : String(error);
+    });
+    return () => controller.abort();
+  });
 </script>
 
 <svelte:head><title>Saylo · SvelteKit SSR demo</title></svelte:head>
 <main data-ready={ready} id="saylo-layout" lang={presentation.locale}>
   <header lang="ko">
-    <a class="brand" href="/?locale={$i18n.locale}">Saylo <span lang="en">SvelteKit 3 · SSR</span></a>
+    <a class="brand" href="/{navigationSearch}">Saylo <span lang="en">SvelteKit 3 · SSR</span></a>
     <label class="locale-control">화면 언어
       <select id="locale" value={pendingLocale ?? $i18n.locale} onchange={event => { void selectLocale(event.currentTarget.value); }}>
         {#each $i18n.availableLocales as locale (locale)}
@@ -105,11 +133,12 @@
     </label>
   </header>
   <nav class="demo-nav" aria-label="예제 페이지" lang="ko">
-    <a id="home-link" lang={presentation.locale} href="/?locale={$i18n.locale}" aria-current={page.url.pathname === '/' ? 'page' : undefined}>{text.home}</a>
-    <a id="about-link" lang={presentation.locale} href="/about?locale={$i18n.locale}" aria-current={page.url.pathname === '/about' ? 'page' : undefined}>{text.about}</a>
+    <a id="home-link" lang={presentation.locale} href="/{navigationSearch}" aria-current={page.url.pathname === '/' ? 'page' : undefined}>{text.home}</a>
+    <a id="about-link" lang={presentation.locale} href="/about{navigationSearch}" onpointerenter={prefetchAbout} onfocus={prefetchAbout}
+      aria-current={page.url.pathname === '/about' ? 'page' : undefined}>{text.about}</a>
     <a id="leave-link" href="/plain?locale={$i18n.locale}">번역 화면 나가기</a>
   </nav>
-  <p id="transition-error" role="alert" lang="ko">{transitionError}</p>
+  <p id="transition-error" role="alert" lang="ko">{transitionError || namespaceError}</p>
   <p id="render-error" class="hint" role="alert" lang="ko">{presentation.error}</p>
   {@render children()}
   <Workbench bind:name connection={connectionStatus} {details} messages={text} renderError={presentation.error} />

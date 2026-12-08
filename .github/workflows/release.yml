@@ -36,7 +36,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main' && github.repository == '0disoft/saylo'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: npm-release
     permissions:
       contents: read
@@ -68,10 +68,10 @@ jobs:
           npm run audit:dependencies -- --prefix examples/sveltekit --workspaces=false
       - name: Check runtime and consumer types
         run: npm run check
-      - name: Pack and verify the artifacts to be published
-        run: npm run release:pack
-      - name: Validate publication plan without registry writes
-        run: npm run release:publish -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG"
+      - name: Verify one set of release tarballs with JS, TS and SvelteKit consumers
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          npm run release:verify-artifacts -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG"
       - uses: actions/upload-artifact@v7
         with:
           name: saylo-npm-${{ inputs.version }}

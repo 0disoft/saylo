@@ -7,13 +7,20 @@ const present = { key, status: 'present', catalog: { messages: { probe: { source
 const compact = { key, status: 'compact', catalog: { messages: [['other', 'unchanged'], ['probe', 'updated']] } };
 const patch = { key, status: 'patch', upsert: [['probe', { source: 'updated' }]] };
 
-test('edit receipts recognize full, compact and delta results from both wire transports', () => {
+test('edit receipts recognize full, compact and patch results from lazy and eager transports', () => {
   for (const result of [present, compact, patch]) {
     assert.deepEqual(catalogReceipt('saylo:catalog', { result }), { result, source: 'updated', transport: 'request' });
     const unrelated = { ...result, key: { ...key, locale: 'ko' } };
     assert.deepEqual(catalogReceipt('saylo:catalog-push', { kind: 'patch', outcomes: [unrelated, result] }),
       { result, source: 'updated', transport: 'push' });
+    assert.deepEqual(catalogReceipt('saylo:eager-delta', { kind: 'delta', outcomes: [unrelated, result] }),
+      { result, source: 'updated', transport: 'eager-delta' });
   }
+  const catalog = { ...key, ...present.catalog };
+  const catalogs = [{ ...catalog, locale: 'ko' }, catalog];
+  assert.deepEqual(catalogReceipt('saylo:eager-snapshot', { kind: 'update', catalogs }),
+    { result: { status: 'present', catalog }, source: 'updated', transport: 'eager-full' });
+  assert.equal(catalogReceipt('saylo:eager-snapshot', { kind: 'snapshot', catalogs }), undefined);
 });
 
 test('unrelated events, pairs and patches without the rendered key are not receipts', () => {

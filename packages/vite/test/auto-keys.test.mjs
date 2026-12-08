@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { build } from 'vite';
 import { parseCatalog } from '@0disoft/saylo-core';
-import saylo from '../dist/index.js';
+import saylo, { inspectKeyUsage } from '../dist/index.js';
 import { findIncludedKeys, readAutoKeys } from '../dist/auto-keys.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -200,6 +200,66 @@ async function fixture(t) {
 }
 const messages = { title: 'Hello', rich: '<b>Rich</b>', one: 'One', two: 'Two', fallback: 'Base only', unused: 'UNUSED_AUTO_KEY_MARKER' };
 const catalogs = [parseCatalog(JSON.stringify(messages), { locale: 'ko', namespace: 'demo' })];
+
+test('read-only key report shares build selection and preserves original JS, Vue and Svelte positions', async t => {
+  const root = await fixture(t);
+  const locales = path.join(root, 'locales/ko');
+  const base = JSON.stringify(messages);
+  await mkdir(locales, { recursive: true });
+  await writeFile(path.join(locales, 'demo.json'), base);
+  const ts = "import { translate as tr } from '@app/translate';\r\nconst marker = 'demo:rich';\r\ntr('demo:one');\r\ntr(`demo:t${suffix}`);\r\ntr(runtimeKey);";
+  const vue = `<script setup>\nconst label = t('demo:one');\n</script>\n<!-- ignore -->\n<template>\n  <p v-if="&quot;ok&quot; && t('demo:title')">{{ t('demo:two') }}</p>\n</template>`;
+  const svelte = `<script>\nconst label = t('demo:one');\n</script>\n{#each rows as { label = t('demo:rich') }}{label}{t('demo:two')}{/each}`;
+  await Promise.all([writeFile(path.join(root, 'src/main.ts'), ts), writeFile(path.join(root, 'src/View.vue'), vue),
+    writeFile(path.join(root, 'src/View.svelte'), svelte), writeFile(path.join(root, 'src/translate.ts'), 'export const translate = store.t;')]);
+  const resolveImport = async specifier => specifier === '@app/translate' ? path.join(root, 'src/translate.ts') : undefined;
+  const includeKeys = { from: ['src'], dynamicKeys: ['demo:fallback'] };
+  const options = { root, localesDir: 'locales', baseLocale: 'ko', includeKeys, resolveImport };
+  const report = await inspectKeyUsage(options);
+  assert.equal(report.format, 'saylo-key-usage/v1');
+  assert.equal(report.blocked, false);
+  assert.deepEqual(report.selectedKeys, await findIncludedKeys(root, catalogs, 'ko', includeKeys, undefined, resolveImport));
+  assert.deepEqual(report.declaredDynamicKeys, ['demo:fallback']);
+  assert.deepEqual(report.unreferencedCandidates, ['demo:unused']);
+  assert.deepEqual(report.diagnostics, [{ code: 'DYNAMIC_KEY', location: { file: 'src/main.ts', line: 5, column: 1 }, blocking: false,
+    message: 'The translation key cannot be determined statically.' }]);
+  for (const [file, source, line, text, key, kind] of [
+    ['src/main.ts', ts, 2, "'demo:rich'", 'demo:rich', 'literal'],
+    ['src/main.ts', ts, 3, 'tr(', 'demo:one', 'call'],
+    ['src/main.ts', ts, 4, 'tr(', 'demo:two', 'template'],
+    ['src/View.vue', vue, 2, 't(', 'demo:one', 'call'],
+    ['src/View.vue', vue, 6, "t('demo:title')", 'demo:title', 'call'],
+    ['src/View.vue', vue, 6, "t('demo:two')", 'demo:two', 'call'],
+    ['src/View.svelte', svelte, 4, "t('demo:rich')", 'demo:rich', 'call'],
+  ]) {
+    const column = source.split(/\r?\n/)[line - 1].indexOf(text) + 1;
+    assert.ok(report.usages.some(usage => usage.file === file && usage.line === line && usage.column === column &&
+      usage.key === key && usage.kind === kind), `${file}:${line}:${column} ${kind} ${key}`);
+  }
+  assert.deepEqual(await inspectKeyUsage(options), report);
+  assert.equal(await readFile(path.join(locales, 'demo.json'), 'utf8'), base);
+  await assert.rejects(readFile(path.join(root, 'generated.d.ts')), { code: 'ENOENT' });
+});
+
+test('key report preserves evidence while marking invalid sources, unresolved imports and dynamic keys as blocking', async t => {
+  const root = await fixture(t);
+  await mkdir(path.join(root, 'locales/ko'), { recursive: true });
+  await writeFile(path.join(root, 'locales/ko/demo.json'), JSON.stringify(messages));
+  await writeFile(path.join(root, 'src/broken.ts'), 'const broken = (');
+  await writeFile(path.join(root, 'src/main.ts'), `import { translate } from './missing.js';\nt('demo:one');\nt('demo:absent');\nt(runtimeKey);\nconsume(t);`);
+  const report = await inspectKeyUsage({ root, localesDir: 'locales', baseLocale: 'ko', includeKeys: { from: ['src'] } });
+  assert.equal(report.blocked, true);
+  assert.deepEqual(report.unreferencedCandidates, []);
+  assert.ok(report.usages.some(usage => usage.key === 'demo:one' && usage.kind === 'call'));
+  assert.deepEqual(report.diagnostics.map(({ code, location, blocking }) => [code, location?.file, location?.line, location?.column, blocking]), [
+    ['UNSUPPORTED_SOURCE', 'src/broken.ts', undefined, undefined, true],
+    ['UNRESOLVED_IMPORT', 'src/main.ts', 1, 27, true],
+    ['UNKNOWN_KEY', 'src/main.ts', 3, 1, true],
+    ['DYNAMIC_KEY', 'src/main.ts', 4, 1, true],
+    ['TRANSLATOR_ESCAPE', 'src/main.ts', 5, 1, true],
+  ]);
+  await assert.rejects(findIncludedKeys(root, catalogs, 'ko', { from: ['src'] }), /Cannot analyze/);
+});
 
 test('class field translator references require explicit dynamic preservation', async t => {
   const root = await fixture(t);

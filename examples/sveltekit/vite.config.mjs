@@ -10,6 +10,8 @@ const packageVersion = id => JSON.parse(readFileSync(new URL(`./node_modules/@0d
 export default defineConfig({
   plugins: [sveltekit({ adapter: adapter() }), saylo({
     localesDir: 'locales', baseLocale: 'ko', initialNamespaces: ['demo'], timeZone: 'UTC',
+    routeCatalogScopes: { shared: ['demo'], routes: { '/(saylo)/about': ['about'] } },
+    emitCatalogRelease: true,
     typegen: { outFile: 'src/lib/generated.d.ts' },
   })],
   define: { __SAYLO_SUPPORT_ENV__: JSON.stringify({ runtime: 'browser', node: process.versions.node, vite: version,

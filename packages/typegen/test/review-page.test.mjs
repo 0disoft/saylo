@@ -43,6 +43,46 @@ function mount(t, html, fetch, clock) {
   return { window, element, input, protectedDraft };
 }
 
+test('review page pages the queue, displays checkpoints, and submits an explicit resolution', async t => {
+  const requests = [], mutations = [];
+  const imported = { ...row(), workDraft: 'Work-file draft', source: 'Current source', originalTranslation: 'Current translation',
+    conflict: { code: 'SOURCE_CONFLICT', previous: { source: 'Previous source', originalTranslation: 'Previous translation' } } };
+  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+    if (options.method === 'POST') { mutations.push({ url, body: JSON.parse(options.body) }); return response({ blocked: false }); }
+    const params = new URL(url, 'http://localhost').searchParams;
+    requests.push(params);
+    const page = Number(params.get('page') ?? 1);
+    return response({ ...state('checkpoint', [page === 2 ? imported : row('first')]), page, pages: 2, total: 201 });
+  });
+  await wait(() => !f.element('next').disabled);
+  assert.equal(requests[0].has('snapshot'), false);
+  f.element('filter').value = 'conflict';
+  f.element('filter').dispatchEvent(new f.window.Event('change'));
+  await wait(() => requests.at(-1).get('filter') === 'conflict');
+  f.element('next').click();
+  await wait(() => f.element('page').textContent === 'Page 2 of 2');
+  assert.equal(requests.at(-1).get('page'), '2');
+  assert.equal(requests.at(-1).get('snapshot'), 'checkpoint');
+  f.element('list').firstChild.click();
+  assert.equal(f.element('source').textContent, 'Current source');
+  assert.equal(f.element('original').textContent, 'Current translation');
+  assert.equal(f.element('previous-source').textContent, 'Previous source');
+  assert.equal(f.element('previous-translation').textContent, 'Previous translation');
+  assert.equal(f.element('work-draft').textContent, 'Work-file draft');
+  assert.equal(f.element('approve').disabled, true);
+  f.element('use-draft').click();
+  assert.equal(f.element('draft').value, 'Work-file draft');
+  assert.equal(mutations.length, 0);
+  f.element('save').click();
+  await wait(() => mutations.length === 1);
+  assert.equal(mutations[0].url, '/api/resolve');
+  assert.equal(mutations[0].body.choice, 'save');
+  assert.equal(mutations[0].body.revision, 'checkpoint');
+  assert.equal(mutations[0].body.entry.translation, 'Work-file draft');
+  await wait(() => requests.length === 4);
+  assert.equal(requests.at(-1).has('snapshot'), false);
+});
+
 for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits, selection and the original save revision`, async t => {
   const reads = [], writes = [];
   let initial = true;
@@ -57,11 +97,13 @@ for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits
   if (mode === 'refresh') f.element('reload').click();
   else f.input('search', 'other');
   await wait(() => reads.length === 1);
-  if (mode === 'search') assert.match(reads[0].url, /q=other$/);
+  const query = new URL(reads[0].url, 'http://localhost').searchParams;
+  assert.equal(query.get('snapshot'), mode === 'search' ? 'original' : null);
+  if (mode === 'search') assert.equal(query.get('q'), 'other');
   f.input('draft', 'Draft written during ' + mode);
   editor.focus(); editor.setSelectionRange(2, 7);
   // The search result need not contain the selected row; its editor must survive.
-  reads[0].resolve(state('newer', mode === 'search' ? [row('other')] : [row(), row('other')]));
+  reads[0].resolve(mode === 'search' ? state('original', [row('other')]) : state('newer', [row(), row('other')]));
   await settle();
   assert.equal(f.element('draft'), editor);
   assert.equal(editor.value, 'Draft written during ' + mode);

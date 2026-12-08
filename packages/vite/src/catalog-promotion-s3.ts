@@ -1,0 +1,121 @@
+import { randomUUID } from 'node:crypto';
+import { CatalogLoadError } from '@0disoft/saylo-core';
+import { assertPointer, assertPromotionArtifact, assertPromotionManifest, samePointer, stalePointer } from './catalog-promotion-pointer.js';
+import type { CatalogPointer } from './catalog-promotion-pointer.js';
+import type { CatalogPromotionStore } from './catalog-promotion.js';
+
+export interface S3CatalogPromotionStoreOptions {
+  /** Absolute S3 data endpoint for the bucket and optional key prefix, with a trailing slash. */
+  readonly baseUrl: string | URL;
+  /** SigV4-authenticated fetch. It must preserve conditional headers and avoid automatic PUT retries. */
+  readonly fetch: typeof globalThis.fetch;
+  /** Per-request deadline including reading the body. Defaults to 10000 ms. */
+  readonly timeoutMs?: number;
+}
+
+const strongEtag = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
+
+function revision(response: Response) {
+  const tag = response.headers.get('etag');
+  if (tag === null || !strongEtag.test(tag))
+    throw new CatalogLoadError('CATALOG_POINTER_ETAG', 'S3 did not return a strong catalog pointer ETag.');
+  return tag;
+}
+
+const httpError = (action: string, status: number) =>
+  new CatalogLoadError('CATALOG_S3_STATUS', `S3 ${action} returned HTTP ${status}.`);
+
+async function releaseResponse(response: Response) {
+  try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
+}
+
+/** Keep versioned release objects immutable and only conditionally PUT the deployment pointer. */
+export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOptions): CatalogPromotionStore {
+  const base = new URL(options.baseUrl);
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const fetch = options.fetch;
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash ||
+      !base.pathname.endsWith('/')) throw new TypeError('S3 catalog baseUrl must be an HTTP(S) directory URL.');
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)
+    throw new RangeError('S3 request timeoutMs must be a positive timer duration.');
+  if (typeof fetch !== 'function') throw new TypeError('S3 catalog store requires an authenticated fetch function.');
+
+  function request(path: string, init?: RequestInit, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(timeoutMs);
+    return fetch(new URL(path, base), { ...init, cache: 'no-store', redirect: 'error', credentials: 'omit',
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+  }
+
+  async function readS3Pointer(signal?: AbortSignal): Promise<{ pointer: CatalogPointer; operationId?: unknown }> {
+    const response = await request('current.json', undefined, signal);
+    if (response.status === 404) {
+      await releaseResponse(response);
+      return { pointer: { manifest: null, revision: null } };
+    }
+    if (!response.ok) {
+      await releaseResponse(response);
+      throw httpError('pointer read', response.status);
+    }
+    const document = JSON.parse((await response.text()).replace(/^\uFEFF/, '')) as { manifest?: unknown; operationId?: unknown } | null;
+    assertPromotionManifest(document?.manifest);
+    return { pointer: { manifest: document.manifest, revision: revision(response) }, operationId: document.operationId };
+  }
+
+  async function confirmWrite(manifest: string, operationId: string, failure: unknown, conflict: boolean): Promise<CatalogPointer> {
+    // Once a PUT was sent, reconcile with a fresh deadline even if its original signal expired.
+    try {
+      const observed = await readS3Pointer();
+      if (observed.operationId === operationId && observed.pointer.manifest === manifest) return observed.pointer;
+    } catch (error) {
+      if (!conflict) throw new CatalogLoadError('CATALOG_POINTER_WRITE_UNKNOWN',
+        'S3 pointer write could not be confirmed. Read the current pointer before making another plan.',
+        { cause: new AggregateError([failure, error]) });
+    }
+    if (conflict) throw stalePointer();
+    throw new CatalogLoadError('CATALOG_POINTER_WRITE_UNKNOWN',
+      'S3 pointer write could not be confirmed. Read the current pointer before making another plan.', { cause: failure });
+  }
+
+  return {
+    id: `s3:${base.href}`,
+    async readPointer() { return (await readS3Pointer()).pointer; },
+    async readArtifact(relativePath, signal) {
+      assertPromotionArtifact(relativePath);
+      const response = await request(relativePath, undefined, signal);
+      if (!response.ok) {
+        await releaseResponse(response);
+        if (response.status === 404) return undefined;
+        throw httpError('artifact read', response.status);
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    async compareAndSwap(expected, manifest, signal) {
+      assertPointer(expected);
+      assertPromotionManifest(manifest);
+      const { pointer } = await readS3Pointer(signal);
+      if (!samePointer(pointer, expected)) throw stalePointer();
+      if (pointer.manifest === manifest) return pointer;
+      const operationId = randomUUID();
+      const conditional = pointer.revision === null ? { 'If-None-Match': '*' } : { 'If-Match': pointer.revision };
+      signal?.throwIfAborted();
+      let response: Response;
+      try {
+        response = await request('current.json', { method: 'PUT',
+          headers: { ...conditional, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+          body: JSON.stringify({ manifest, operationId }) + '\n' }, signal);
+      } catch (error) { return confirmWrite(manifest, operationId, error, false); }
+      await releaseResponse(response);
+      if (response.ok) {
+        try { return { manifest, revision: revision(response) }; }
+        catch (error) { return confirmWrite(manifest, operationId, error, false); }
+      }
+      const status = response.status;
+      const error = httpError('pointer write', status);
+      if (status === 409 || status === 412 || (status === 404 && pointer.revision !== null))
+        return confirmWrite(manifest, operationId, error, true);
+      if (status === 408 || status >= 500) return confirmWrite(manifest, operationId, error, false);
+      throw error;
+    },
+  };
+}

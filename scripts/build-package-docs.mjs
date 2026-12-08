@@ -13,6 +13,8 @@ const sourceOnlyDocNames = [
   'fallback-chains',
   'translation-metadata',
   'translation-po',
+  'translation-xliff',
+  'translation-review-report',
   'local-review',
   'migration-directory',
   'cache-budgets',
@@ -30,7 +32,7 @@ const sourceOnlyDocInputs = sourceOnlyDocNames
 export const packageDocInputs = [
   { source: 'SUPPORT.md', target: 'support.md' },
   { source: 'SECURITY.md', target: 'security.md' },
-  ...['getting-started', 'getting-started-react', 'getting-started-svelte', 'getting-started-sveltekit', 'init', 'init-sveltekit', 'migration', 'production-catalogs', 'runtime-error-policy',
+  ...['getting-started', 'getting-started-react', 'getting-started-svelte', 'getting-started-sveltekit', 'init', 'init-sveltekit', 'migration', 'production-catalogs', 'http-catalog-releases', 'runtime-error-policy',
     'dev-sync-state', 'support-report'].map(name => ({ source: `docs/${name}.md`, target: `${name}.md` })),
   ...packageIds.map(name => ({ source: `packages/${name}/README.md`, target: `api/${name}.md` })),
   ...sourceOnlyDocInputs,

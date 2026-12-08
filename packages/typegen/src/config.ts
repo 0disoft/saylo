@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseCatalog } from '@0disoft/saylo-core';
 import type { CatalogOptions, ParsedCatalog } from '@0disoft/saylo-core';
+import { baseCatalogsByNamespace, unknownRichTextKeys } from './catalog-validation.js';
 
 export type RichTextPolicies = Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>;
 
@@ -111,11 +112,9 @@ export function loadProjectConfig(filename: string): SayloProjectConfig {
 /** Catch misspelled policy declarations before generation or production projection. */
 export function assertRichTextKeys(catalogs: readonly ParsedCatalog[], baseLocale: string, richText?: RichTextPolicies): void {
   if (richText === undefined) return;
-  const bases = new Map(catalogs.filter(catalog => catalog.locale === baseLocale).map(catalog => [catalog.namespace, catalog]));
-  for (const [name, messages] of Object.entries(richText ?? {})) {
-    const base = bases.get(name);
-    if (!base) throw new RangeError(`Rich text namespace ${JSON.stringify(name)} is absent from the base catalogs.`);
-    for (const id of Object.keys(messages)) if (!Object.hasOwn(base.messages, id))
-      throw new RangeError(`Rich text key ${JSON.stringify(`${name}:${id}`)} is absent from the base catalogs.`);
+  const bases = baseCatalogsByNamespace(catalogs, baseLocale);
+  for (const { namespace, id } of unknownRichTextKeys(bases, richText)) {
+    if (id === undefined) throw new RangeError(`Rich text namespace ${JSON.stringify(namespace)} is absent from the base catalogs.`);
+    throw new RangeError(`Rich text key ${JSON.stringify(`${namespace}:${id}`)} is absent from the base catalogs.`);
   }
 }

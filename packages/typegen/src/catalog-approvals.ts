@@ -29,6 +29,12 @@ export interface ApprovalFile {
 export const approvalIdentity = (entry: Pick<ReviewApproval, 'locale' | 'namespace' | 'id'>) => JSON.stringify([entry.locale, entry.namespace, entry.id]);
 export const translationHash = (message: ParsedMessage) =>
   createHash('sha256').update(JSON.stringify([message.source, message.richTextTags ?? null])).digest('hex');
+
+export function reviewApprovalStatus(approved: ReviewApproval | undefined, sourceHash: string, message: ParsedMessage) {
+  if (!approved) return 'unapproved';
+  if (approved.sourceHash !== sourceHash) return 'stale-source';
+  return approved.translationHash === translationHash(message) ? 'approved' : 'stale-translation';
+}
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fields = (value: Record<string, unknown>, names: readonly string[]) =>
   Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
@@ -89,8 +95,9 @@ export function applyReviewApprovals(input: Pick<CatalogInspection, 'files'>, re
       if (!sourceHash) continue; // Existing missing/unknown catalog diagnostics remain authoritative.
       const identity = approvalIdentity({ locale: catalog.locale, namespace: catalog.namespace, id });
       const approved = records.get(identity);
-      if (approved?.sourceHash === sourceHash && approved.translationHash === translationHash(message)) continue;
-      const code = approved ? approved.sourceHash !== sourceHash ? 'SOURCE_CHANGED' : 'TRANSLATION_CHANGED'
+      const status = reviewApprovalStatus(approved, sourceHash, message);
+      if (status === 'approved') continue;
+      const code = status === 'stale-source' ? 'SOURCE_CHANGED' : status === 'stale-translation' ? 'TRANSLATION_CHANGED'
         : sourceIssues.get(identity)?.code ?? 'REVIEW_REQUIRED';
       diagnostics.push({ code, severity: 'warning', locale: catalog.locale, namespace: catalog.namespace, id,
         sourceName: catalog.sourceName, position: message.position, message: 'Current source and translation need explicit review approval.' });

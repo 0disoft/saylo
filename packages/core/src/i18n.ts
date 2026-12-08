@@ -7,10 +7,11 @@ import { aborted, nextRevision, timeoutDuration } from './loading-runtime.js';
 import { normalizeFallbackLocales } from './locale-chain.js';
 import { acceptOutcome, assertManifestTransition, assertNamespace, canonicalLocale, createLoadedSnapshot, keyId, manifestMembership, readManifest, scopeKeys } from './loading-registry.js';
 import { captureErrorPolicy } from './translation-policy.js';
+import { createSnapshotPublisher } from './snapshot-publisher.js';
 import { readPseudoLocale } from './pseudo-locale.js';
 import { createDevSchemaRecovery } from './dev-schema-recovery.js';
 import type { PseudoLocaleMode } from './pseudo-locale.js';
-import type { CatalogOutcome, CreateI18nOptions, I18n, I18nRequestOptions } from './loading-types.js';
+import type { CatalogOutcome, CatalogPrefetchOptions, CreateI18nOptions, PrefetchingI18n, I18nRequestOptions } from './loading-types.js';
 import type { Schema, StoreSnapshot, Translate, TranslateParts } from './types.js';
 
 interface Waiter {
@@ -22,7 +23,7 @@ interface Waiter {
 }
 
 /** Async desired-scope coordinator; SSR instances start from a pinned boot manifest. */
-export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions): I18n<S> {
+export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions): PrefetchingI18n<S> {
   const signal = options.signal;
   if (signal?.aborted) throw aborted(signal);
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
@@ -70,12 +71,13 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
   const recovery = createDevSchemaRecovery(options.devSchemaRecovery);
   const boot = createLoadedSnapshot<S>(manifest, desiredLocale, [...desiredNamespaces].sort(),
     initialKeys.map(key => initial.get(keyId(key))!), timeZone, formatter, decoded?.stateRevision ?? 0, fallbackLocales, policy, pseudoLocale, recovery);
-  let current = boot.snapshot;
-  recovery?.activate(current.t);
-  let planned = current;
+  recovery?.activate(boot.snapshot.t);
+  const snapshots = createSnapshotPublisher(boot.snapshot, current => {
+    recovery?.activate(current.t);
+    invalidateProtection();
+  }, 'Subscriber failures after i18n commit; committed snapshot is retained.');
+  let planned = boot.snapshot;
   let signature = boot.signature;
-  let notifying = false;
-  const pending: StoreSnapshot<S>[] = [];
   let committedManifest = manifest;
   let committedOutcomes = initialKeys.map(key => initial.get(keyId(key))!);
   let generation = 0;
@@ -84,13 +86,13 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
   let scheduled = false;
   const running = new Set<number>();
   const waiters = new Set<Waiter>();
-  const listeners = new Set<{ callback: (snapshot: StoreSnapshot<S>) => void }>();
   const disposers = new Set<{ callback: () => void }>();
   let protectionRevision = 0;
   let protectedCache: { readonly revision: number; readonly keys: ReadonlySet<string> } | undefined;
   function invalidateProtection() { protectionRevision++; }
   function protectedCatalogKeys(): ReadonlySet<string> {
     if (protectedCache?.revision === protectionRevision) return protectedCache.keys;
+    const current = snapshots.getSnapshot();
     const keys = new Set<string>();
     for (const key of scopeKeys(manifest, current.locale, current.loadedNamespaces, fallbackLocales)) keys.add(keyId(key));
     for (const key of scopeKeys(manifest, desiredLocale, [...desiredNamespaces], fallbackLocales)) keys.add(keyId(key));
@@ -109,6 +111,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
     for (const waiter of waiters) if (predicate(waiter)) { waiters.delete(waiter); waiter.reject(reason(waiter)); }
   }
   function rollbackDesired() {
+    const current = snapshots.getSnapshot();
     desiredLocale = manifestMembership(manifest).locales.has(current.locale) ? current.locale : baseLocale;
     desiredNamespaces = new Set(current.loadedNamespaces.filter(n => manifestMembership(manifest).namespaces.has(n)));
     invalidateProtection();
@@ -166,22 +169,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
     if (nextSignature === signature) return;
     signature = nextSignature;
     planned = snapshot;
-    pending.push(snapshot);
-    if (notifying) return;
-    notifying = true;
-    const errors: unknown[] = [];
-    try {
-      while (pending.length && !disposed) {
-        current = pending.shift()!;
-        recovery?.activate(current.t);
-        invalidateProtection();
-        for (const listener of [...listeners]) {
-          if (!listeners.has(listener)) continue;
-          try { listener.callback(current); } catch (error) { errors.push(error); }
-        }
-      }
-    } finally { notifying = false; }
-    return errors.length ? new AggregateError(errors, 'Subscriber failures after i18n commit; committed snapshot is retained.') : undefined;
+    return snapshots.publish(snapshot);
   }
 
   function publish(snapshot: StoreSnapshot<S>, nextSignature: string) {
@@ -207,9 +195,9 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       if (disposed || epoch !== generation) return;
       if (syncManifest()) return;
       const candidate = createLoadedSnapshot<S>(manifest, locale, namespaces, outcomes, timeZone, formatter,
-        current.stateRevision, fallbackLocales, policy, pseudoLocale, recovery);
+        snapshots.getSnapshot().stateRevision, fallbackLocales, policy, pseudoLocale, recovery);
       const snapshot = candidate.signature === signature ? candidate.snapshot :
-        Object.freeze({ ...candidate.snapshot, stateRevision: nextRevision(current.stateRevision) });
+        Object.freeze({ ...candidate.snapshot, stateRevision: nextRevision(snapshots.getSnapshot().stateRevision) });
       staleRetries = 0;
       committedManifest = manifest;
       committedOutcomes = outcomes;
@@ -244,20 +232,34 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
     catch (error) { return Promise.reject(error); }
   }
 
-  const instance: I18n<S> = Object.freeze({
-    t: ((key: string, args?: Record<string, unknown>) => (current.t as Translate<Schema>)(key, args)) as Translate<S>,
-    tParts: ((key: string, args?: Record<string, unknown>) => (current.tParts as TranslateParts<Schema>)(key, args)) as TranslateParts<S>,
-    getSnapshot: () => current,
+  function namespaceSet(namespaces: readonly string[]): Set<string> {
+    if (!Array.isArray(namespaces)) throw new TypeError('Namespaces must be an array.');
+    const next = new Set<string>();
+    for (const namespace of namespaces) {
+      assertNamespace(namespace);
+      if (!manifestMembership(manifest).namespaces.has(namespace)) throw new RangeError('Namespace is outside the manifest.');
+      if (next.has(namespace)) throw new RangeError('Duplicate namespace.');
+      next.add(namespace);
+    }
+    return next;
+  }
+
+  const instance: PrefetchingI18n<S> = Object.freeze({
+    t: ((key: string, args?: Record<string, unknown>) => (snapshots.getSnapshot().t as Translate<Schema>)(key, args)) as Translate<S>,
+    tParts: ((key: string, args?: Record<string, unknown>) => (snapshots.getSnapshot().tParts as TranslateParts<Schema>)(key, args)) as TranslateParts<S>,
+    getSnapshot: snapshots.getSnapshot,
     getServerSnapshot: () => boot.snapshot,
-    getBootSnapshot: () => createBootSnapshot({ manifest: committedManifest, locale: current.locale, timeZone,
-      stateRevision: current.stateRevision, loadedNamespaces: current.loadedNamespaces, fallbackLocales,
-      catalogOutcomes: committedOutcomes, ...(current.pseudoLocale ? { pseudoLocale: current.pseudoLocale } : {}) }),
-    getLocales: () => current.availableLocales,
-    getNamespaces: () => current.availableNamespaces,
+    getBootSnapshot() {
+      const current = snapshots.getSnapshot();
+      return createBootSnapshot({ manifest: committedManifest, locale: current.locale, timeZone,
+        stateRevision: current.stateRevision, loadedNamespaces: current.loadedNamespaces, fallbackLocales,
+        catalogOutcomes: committedOutcomes, ...(current.pseudoLocale ? { pseudoLocale: current.pseudoLocale } : {}) });
+    },
+    getLocales: () => snapshots.getSnapshot().availableLocales,
+    getNamespaces: () => snapshots.getSnapshot().availableNamespaces,
     subscribe(callback: (snapshot: StoreSnapshot<S>) => void) {
       assertActive();
-      const listener = { callback }; listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return snapshots.subscribe(callback);
     },
     onDispose(callback: () => void) {
       assertActive();
@@ -297,14 +299,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       return request('namespace', namespace, requestOptions.signal);
     }, requestOptions.signal); },
     setNamespaces(namespaces: readonly string[], requestOptions: I18nRequestOptions = {}) { return call(() => {
-      if (!Array.isArray(namespaces)) throw new TypeError('Namespaces must be an array.');
-      const next = new Set<string>();
-      for (const namespace of namespaces) {
-        assertNamespace(namespace);
-        if (!manifestMembership(manifest).namespaces.has(namespace)) throw new RangeError('Namespace is outside the manifest.');
-        if (next.has(namespace)) throw new RangeError('Duplicate namespace.');
-        next.add(namespace);
-      }
+      const next = namespaceSet(namespaces);
       const value = JSON.stringify([...next].sort());
       if (value !== JSON.stringify([...desiredNamespaces].sort())) {
         rejectWhere(w => w.kind === 'namespaces' || (w.kind === 'namespace' && !next.has(w.value)),
@@ -316,6 +311,16 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       staleRetries = 0;
       return request('namespaces', value, requestOptions.signal);
     }, requestOptions.signal); },
+    async prefetchNamespaces(namespaces: readonly string[], options: CatalogPrefetchOptions = {}) {
+      assertActive();
+      const { signal } = options;
+      if (signal?.aborted) throw aborted(signal);
+      const locale = options.locale === undefined ? snapshots.getSnapshot().locale : canonicalLocale(options.locale);
+      if (!manifestMembership(manifest).locales.has(locale)) throw new RangeError('Locale is outside the manifest.');
+      // Use the admitted manifest. Only a foreground operation may reconcile a newer manifest.
+      const keys = scopeKeys(manifest, locale, [...namespaceSet(namespaces)].sort(), fallbackLocales);
+      await loader.prefetch(keys, signal);
+    },
     refresh(requestOptions: I18nRequestOptions = {}) { return call(() => { staleRetries = 0; return request('refresh', '', requestOptions.signal); }, requestOptions.signal); },
     dispose() {
       if (disposed) return;
@@ -326,8 +331,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       const reason = new I18nDisposedError();
       rejectWhere(() => true, () => reason);
       loader.stop(reason);
-      listeners.clear();
-      pending.length = 0;
+      snapshots.clear();
       const errors: unknown[] = [];
       for (const listener of [...disposers]) {
         if (!disposers.has(listener)) continue;

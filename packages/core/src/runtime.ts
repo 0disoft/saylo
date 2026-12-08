@@ -6,7 +6,7 @@ export { encodeCatalog, decodeCatalog } from './catalog-codec.js';
 export type { CompactCatalog } from './catalog-codec.js';
 export { createBaseSchema, validateTranslation } from './schema.js';
 export { createTranslator } from './translator.js';
-export { createStore } from './store.js';
+export { createStore, validateStoreCatalogs } from './store.js';
 export { createI18n } from './i18n.js';
 export { createBootSnapshot, serializeBootSnapshot, decodeBootSnapshot } from './boot.js';
 export type { BootSnapshot, BootSnapshotInput } from './boot.js';
@@ -27,4 +27,5 @@ export type {
 export type { PseudoLocaleMode } from './pseudo-locale.js';
 export type { DevSchemaRecoveryConfig, DevSchemaRecoveryOptions, DevSchemaRecoveryDiagnostic } from './dev-schema-recovery.js';
 export type { CatalogKey, CatalogManifest, CatalogMetadata, CatalogOutcome, CatalogLoadResult,
-  CatalogSource, CatalogSchedule, I18nRequestOptions, CatalogCacheOptions, SharedI18nOptions, CreateI18nOptions, I18n } from './loading-types.js';
+  CatalogSource, CatalogSchedule, I18nRequestOptions, CatalogCacheOptions, SharedI18nOptions, CreateI18nOptions, I18n,
+  CatalogPrefetchOptions, PrefetchingI18n } from './loading-types.js';

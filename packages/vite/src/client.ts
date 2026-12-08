@@ -4,15 +4,18 @@ import type { DevSyncState } from './dev-sync.js';
 export type { DevSyncState } from './dev-sync.js';
 export { createSupportReport, createSupportRecorder } from './support-report.js';
 export type { SupportEnvironment, SupportDiagnostic, SupportEvent, SupportReport, SupportReportOptions, SupportRecorder } from './support-report.js';
-import { DIAGNOSTIC_EVENT, REQUEST_EVENT, SNAPSHOT_EVENT } from './types.js';
-import type { EagerCatalogEvent, LiveDiagnostic } from './types.js';
+import { DIAGNOSTIC_EVENT, EAGER_DELTA_EVENT, REQUEST_EVENT, SNAPSHOT_EVENT } from './types.js';
+import type { EagerCatalogDelta, EagerCatalogEvent, LiveDiagnostic } from './types.js';
 import { freezeCatalogs } from './freeze.js';
+import { applyEagerDelta } from './eager-catalog-delta.js';
 import { connectLazyDev } from './lazy-connection.js';
 import { deliverDiagnostic, diagnosticMessage } from './diagnostic-observers.js';
 import { timeoutDuration } from './scheduling.js';
 import type { DevRuntime } from './scheduling.js';
 export type { DevRuntime, Schedule } from './scheduling.js';
 import type { ConnectLazyDevOptions } from './lazy-connection.js';
+export { createBootClient } from './boot-client.js';
+export type { BootClient, BootClientConnection, BootClientOptions, PrefetchingBootClient } from './boot-client.js';
 export { freezeCatalogs } from './freeze.js';
 export { createDevCatalogSource } from './catalog-source.js';
 export { createStaticCatalogSource } from './static-catalog-source.js';
@@ -26,6 +29,8 @@ export interface ConnectDevOptions {
   readonly onUpdate?: (catalogs: readonly ParsedCatalog[]) => void;
   readonly onDiagnostic?: (diagnostic: LiveDiagnostic) => void;
   readonly onSyncState?: (state: DevSyncState) => void;
+  /** Opt into smaller eager dev updates. Initial and recovery snapshots stay full. */
+  readonly eagerUpdates?: 'delta-v1';
   /** Timeout per snapshot attempt. At most three attempts; defaults to 5000ms. */
   readonly requestTimeoutMs?: number;
   readonly runtime?: DevRuntime;
@@ -48,31 +53,39 @@ export function connectDev<S extends Schema>(store: Store<S> | I18n<S>, options:
   const hot = eagerOptions.hot ?? import.meta.hot;
   if (!hot) return noop;
   const timeoutMs = timeoutDuration(eagerOptions.requestTimeoutMs);
+  const delta = eagerOptions.eagerUpdates === 'delta-v1';
+  let baseline: readonly ParsedCatalog[] = [];
   let unwatchDispose = noop;
   const report = (error: unknown, operation: 'handshake' | 'observer' = 'handshake') => {
     if (bindings.get(store) === stop) deliverDiagnostic(options.onDiagnostic, { message: diagnosticMessage(error), diagnostics: [], operation });
   };
-  const sync = new EagerSync({ timeoutMs,
+  const sync = new EagerSync<EagerCatalogEvent | EagerCatalogDelta>({ timeoutMs,
     ...(eagerOptions.runtime ? { runtime: eagerOptions.runtime } : {}),
-    scope: () => ({ locale: store.getSnapshot().locale, namespaces: [...store.getSnapshot().loadedNamespaces] }),
+    scope: () => ({ locale: store.getSnapshot().locale, namespaces: [...store.getSnapshot().loadedNamespaces],
+      ...(delta ? { eagerUpdates: 'delta-v1' as const } : {}) }),
     send: request => hot.send(REQUEST_EVENT, request), report,
     onState: state => { if (bindings.get(store) === stop) eagerOptions.onSyncState?.(state); },
     commit: payload => {
       if (bindings.get(store) !== stop) return false;
       if (payload.baseLocale !== store.getSnapshot().baseLocale) { report(new Error('Plugin and store baseLocale differ.')); return false; }
-      try { store.replaceCatalogs(freezeCatalogs(payload.catalogs)); }
+      let catalogs: readonly ParsedCatalog[];
+      try { catalogs = payload.kind === 'delta' ? applyEagerDelta(baseline, payload) : freezeCatalogs(payload.catalogs); }
+      catch (error) { report(error); return false; }
+      try { store.replaceCatalogs(catalogs); }
       catch (error) {
         report(error, error instanceof AggregateError ? 'observer' : 'handshake');
         // Subscriber errors happen after commit. Do not replay the committed revision.
         if (!(error instanceof AggregateError)) return false;
       }
       if (bindings.get(store) === stop) {
-        try { options.onUpdate?.(payload.catalogs); } catch (error) { report(error, 'observer'); }
+        if (delta) baseline = catalogs;
+        try { options.onUpdate?.(catalogs); } catch (error) { report(error, 'observer'); }
       }
       return true;
     },
   });
-  const receive = (payload: EagerCatalogEvent) => sync.receive(payload);
+  const receive = (payload: EagerCatalogEvent | EagerCatalogDelta) => { if (payload?.kind !== 'delta') sync.receive(payload); };
+  const receiveDelta = (payload: EagerCatalogDelta) => { if (payload?.kind === 'delta') sync.receive(payload); };
   const disconnect = () => sync.disconnect();
   const reconnect = () => sync.reconnect();
   const receiveDiagnostic = (diagnostic: LiveDiagnostic) => {
@@ -81,10 +94,12 @@ export function connectDev<S extends Schema>(store: Store<S> | I18n<S>, options:
   const stop = () => {
     if (bindings.get(store) !== stop) return;
     hot.off(SNAPSHOT_EVENT, receive);
+    if (delta) hot.off(EAGER_DELTA_EVENT, receiveDelta);
     hot.off(DIAGNOSTIC_EVENT, receiveDiagnostic);
     hot.off('vite:ws:disconnect', disconnect);
     hot.off('vite:ws:connect', reconnect);
     bindings.delete(store);
+    baseline = [];
     sync.stop();
     unwatchDispose();
     hotBindings.get(hot)?.delete(stop);
@@ -100,6 +115,7 @@ export function connectDev<S extends Schema>(store: Store<S> | I18n<S>, options:
   bindings.set(store, stop);
   live.add(stop);
   hot.on(SNAPSHOT_EVENT, receive);
+  if (delta) hot.on(EAGER_DELTA_EVENT, receiveDelta);
   hot.on(DIAGNOSTIC_EVENT, receiveDiagnostic);
   hot.on('vite:ws:disconnect', disconnect);
   hot.on('vite:ws:connect', reconnect);

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
-import saylo, { loadProjectConfig } from '../dist/index.js';
+import saylo, { loadProjectConfig, writeCatalogRelease } from '../dist/index.js';
 import { TranslationReviewError } from '@0disoft/saylo-typegen/review-check';
 import { inspectProject } from '../../typegen/dist/catalog-audit.js';
 import { applyReviewApprovals, readReviewApprovals } from '../../typegen/dist/catalog-approvals.js';
@@ -105,6 +107,51 @@ test('review enforcement requires completeness even when the completeness option
   await f.write('en', { title: 'en title', hidden: 'en hidden' });
   await assert.rejects(build(f.options({ initialLocale: 'fr' })),
     error => error.diagnostics?.some(issue => issue.code === 'MISSING_NAMESPACE' && issue.locale === 'fr'));
+});
+
+test('CLI, production build and catalog release preserve validation order and their own review scope', async t => {
+  const f = await fixture(t);
+  await f.approve();
+  const out = await build(f.options({ emitCatalogRelease: true, checkLocales: ['en'], includeKeys: ['demo:title'] }));
+  const contract = JSON.parse(out.output.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
+  const produce = () => build(f.options({ checkLocales: ['en'], includeKeys: ['demo:title'] }));
+  const release = () => writeCatalogRelease({ root: f.root, localesDir: 'locales', outDir: 'release', contract, reviews: 'reviews.json' });
+  const cli = fileURLToPath(new URL('../../typegen/dist/catalog-cli.js', import.meta.url));
+  const check = (...args) => {
+    const result = spawnSync(process.execPath, [cli, 'check', '--json', '--locales-dir', 'locales',
+      '--base-locale', 'ko', '--locales', 'en', '--reviews', 'reviews.json', ...args],
+    { cwd: f.root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    return { status: result.status, report: JSON.parse(result.stdout) };
+  };
+  const originalLedger = await readFile(f.reviews);
+  const en = path.join(f.root, 'locales/en/demo.json');
+  await f.write('fr', { title: 'fr title' });
+  assert.deepEqual(check().report.diagnostics, []);
+  for (const run of [produce, release]) await assert.rejects(run(), error => {
+    assert.ok(error instanceof TranslationReviewError);
+    assert.deepEqual(error.diagnostics.map(issue => [issue.code, issue.locale, issue.id]), [['REVIEW_REQUIRED', 'fr', 'title']]);
+    return true;
+  });
+
+  await f.write('en', { title: 'Changed target' });
+  const expected = ['MISSING_MESSAGE', 'TRANSLATION_CHANGED'];
+  const missing = check();
+  assert.equal(missing.status, 1);
+  assert.deepEqual(missing.report.diagnostics.map(issue => issue.code), expected);
+  for (const run of [produce, release]) await assert.rejects(run(), error => {
+    assert.deepEqual(error.diagnostics.map(issue => [issue.code, issue.locale, issue.id]), [['MISSING_MESSAGE', 'en', 'hidden']]);
+    return true;
+  });
+
+  await writeFile(en, '{broken');
+  const invalid = check();
+  assert.equal(invalid.status, 1);
+  assert.deepEqual(invalid.report.diagnostics.map(issue => issue.code), ['INVALID_JSON']);
+  for (const run of [produce, release]) await assert.rejects(run(), error => {
+    assert.deepEqual(error.diagnostics.map(issue => issue.code), ['INVALID_JSON']);
+    return true;
+  });
+  assert.deepEqual(await readFile(f.reviews), originalLedger);
 });
 
 test('shared review paths stay relative to the JSON config instead of Vite root', async t => {

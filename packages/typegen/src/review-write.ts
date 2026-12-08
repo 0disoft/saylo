@@ -14,6 +14,10 @@ export interface ReviewWriteOptions {
   readonly replace?: typeof replaceGenerated;
 }
 
+class ReviewRecordWriteError extends Error {
+  constructor(message: string, readonly written: boolean, cause: unknown) { super(message, { cause }); }
+}
+
 /** Serialize approvals for this ledger and atomically replace only its JSON, with fresh catalog guards. */
 export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWriteOptions = {}): Promise<ApprovalReport> {
   if (plan.report.blocked) throw new Error('Cannot apply blocked review approval.');
@@ -26,10 +30,24 @@ export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWri
     throw new Error('Review approvals must be outside the locales directory.');
   assertSafePath(parent, target);
   if (!plan.report.changes.length) return { ...plan.report, dryRun: false };
-  const ledgerGuard = [{ file: target, source: plan.ledger.source }];
+  try {
+    await writeReviewRecord(target, plan.ledger.source, plan.approvals,
+      () => assertCurrent(plan.root, plan.guards, options.signal), options, 'Review approval');
+  } catch (error) {
+    if (!(error instanceof ReviewRecordWriteError)) throw error;
+    throw new ReviewApprovalWriteError(error.message, error.written ? [target] : [], error.cause);
+  }
+  return { ...plan.report, dryRun: false, writtenFiles: [target] };
+}
+
+/** Serialize edits to one review JSON file under its lock and recheck the previous bytes before rename. */
+export async function writeReviewRecord(target: string, previous: string | null, value: object, assertInputs: () => void,
+  options: ReviewWriteOptions, operation: string, initialMode = 0o666): Promise<void> {
+  const parent = path.dirname(target);
+  const guard = [{ file: target, source: previous }];
   const current = () => {
-    assertCurrent(plan.root, plan.guards, options.signal);
-    assertCurrent(parent, ledgerGuard, options.signal);
+    assertInputs();
+    assertCurrent(parent, guard, options.signal);
     return true;
   };
   const lockFile = path.join(parent, `.${path.basename(target)}.saylo-review.lock`);
@@ -44,15 +62,15 @@ export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWri
     options.signal?.throwIfAborted();
     await lock.writeFile(JSON.stringify({ pid: process.pid }));
     current();
-    const handle = await open(temp, 'wx', plan.ledger.source === null ? 0o666 : lstatSync(target).mode & 0o777);
+    const handle = await open(temp, 'wx', previous === null ? initialMode : lstatSync(target).mode & 0o777);
     owned = true;
     const errors: unknown[] = [];
-    try { options.signal?.throwIfAborted(); await handle.writeFile(JSON.stringify(plan.approvals, null, 2) + '\n'); } catch (error) { errors.push(error); }
+    try { options.signal?.throwIfAborted(); await handle.writeFile(JSON.stringify(value, null, 2) + '\n'); } catch (error) { errors.push(error); }
     try { await handle.close(); } catch (error) { errors.push(error); }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, 'Review staging and cleanup failed', { cause: errors[0] });
     if (await (options.replace ?? replaceGenerated)(temp, target, current, undefined, options.signal) !== 'written')
-      throw new Error('Review approval cancelled before commit.');
+      throw new Error(`${operation} cancelled before commit.`);
     written = true;
   } catch (error) { failed = true; failure = error; }
   if (owned && !written) try { await rm(temp, { force: true }); } catch (error) { cleanupErrors.push(error); }
@@ -62,8 +80,6 @@ export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWri
   }
   if (failed || cleanupErrors.length) {
     const cause = cleanupErrors.length ? new AggregateError([...(failed ? [failure] : []), ...cleanupErrors], 'Review cleanup failed') : failure;
-    throw new ReviewApprovalWriteError(`Review approval failed: ${failure instanceof Error ? failure.message : 'Resource cleanup failed'}`,
-      written ? [target] : [], cause);
+    throw new ReviewRecordWriteError(`${operation} failed: ${failure instanceof Error ? failure.message : 'Resource cleanup failed'}`, written, cause);
   }
-  return { ...plan.report, dryRun: false, writtenFiles: [target] };
 }

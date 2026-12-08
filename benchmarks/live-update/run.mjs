@@ -27,6 +27,7 @@ const repository = fileURLToPath(new URL('../..', import.meta.url));
 const { values } = parseArgs({ options: { samples: { type: 'string', default: '50' }, warmup: { type: 'string', default: '5' },
   calibrations: { type: 'string', default: '25' }, scenario: { type: 'string', default: 'all' },
   mode: { type: 'string', default: 'edit' },
+  transport: { type: 'string', default: 'lazy' },
   browser: { type: 'string' }, out: { type: 'string', default: 'benchmarks/results/live-update.json' },
   'no-typegen': { type: 'boolean', default: false }, 'cpu-profile': { type: 'boolean', default: false },
   'browser-stages': { type: 'boolean', default: false },
@@ -45,6 +46,9 @@ const settings = { samples: integer('samples', 1), warmup: integer('warmup', 0),
 const selected = scenarios.filter(s => values.scenario === 'all' || s.id === values.scenario);
 if (!selected.length) throw new Error('Unknown scenario; use all, 1k-3-locales or 10k-20-locales.');
 if (!['edit', 'locale-add'].includes(values.mode)) throw new Error('Use --mode edit or locale-add.');
+if (!['lazy', 'eager', 'eager-delta'].includes(values.transport) ||
+    (values.transport !== 'lazy' && (values.mode !== 'edit' || values['browser-stages'])))
+  throw new Error('Use --transport lazy, eager or eager-delta (eager supports edit without browser stage profiling).');
 if (values['reply-stages'] && (values.mode !== 'locale-add' || values['browser-stages']))
   throw new Error('--reply-stages requires locale-add with normal prebundling; do not combine with --browser-stages.');
 if (values['client-stages'] && !values['reply-stages'])
@@ -89,6 +93,8 @@ measuredFiles.push('benchmarks/live-update/runtime-profile.mjs');
 measuredFiles.push('benchmarks/live-update/reply-profile.mjs', 'benchmarks/live-update/reply-receipt.mjs');
 measuredFiles.push('benchmarks/live-update/client-profile.mjs', 'benchmarks/live-update/client-probe.mjs');
 if (values.mode === 'locale-add') measuredFiles.push('benchmarks/live-update/locale-channel.mjs', 'benchmarks/live-update/locale-app.jsx');
+if (values.transport !== 'lazy') measuredFiles.push('packages/core/dist/store.js', 'packages/vite/dist/client.js', 'packages/vite/dist/dev-sync.js');
+if (values.transport === 'eager-delta') measuredFiles.push('packages/vite/dist/eager-catalog-delta.js');
 const codeHashes = Object.fromEntries(await Promise.all(measuredFiles.map(async file =>
   [file, createHash('sha256').update(await readFile(path.join(repository, file))).digest('hex')])));
 
@@ -114,7 +120,7 @@ async function runScenario(scenario) {
   process.once('SIGINT', interrupted); process.once('SIGTERM', interrupted);
   try {
     const appRoot = path.join(root, 'app');
-    const fixture = await createFixture(appRoot, scenario, values.mode === 'locale-add' ? 'locale-app.jsx' : 'app.jsx');
+    const fixture = await createFixture(appRoot, scenario, values.mode === 'locale-add' ? 'locale-app.jsx' : 'app.jsx', values.transport);
     if (cancelled) throw new Error('Benchmark interrupted.');
     const channelFactory = values.mode === 'locale-add' ? createLocaleChannel : createChannel;
     channel = channelFactory({ scenario, target: fixture.target, ...settings, stageProbe, cpuProbe, runtimeProbe,
@@ -149,6 +155,8 @@ async function runScenario(scenario) {
     clientProbe.assertTransformed();
     const measured = collected.results.filter(sample => !sample.warmup);
     if (measured.length !== settings.samples) throw new Error('Incomplete benchmark sample set.');
+    if (values.transport === 'eager-delta' && measured.some(sample => sample.catalogReplyTransport !== 'eager-delta'))
+      throw new Error('The eager delta client received a legacy full update.');
     const afterDeclaration = declaration ? await stat(path.join(appRoot, 'generated.d.ts')) : undefined;
     if (declaration && (declaration.mtimeMs !== afterDeclaration.mtimeMs || declaration.size !== afterDeclaration.size))
       throw new Error('Catalog edits unexpectedly rewrote generated declarations.');
@@ -208,17 +216,21 @@ async function runScenario(scenario) {
       controlRoundTrip: summarize(collected.roundTrips), controlRoundTripsMs: collected.roundTrips, samples: collected.results };
     const summary = Object.fromEntries(['saveToAckMs', 'saveToManifestBroadcastMs', 'receiveToCommitMs', 'commitToAckDispatchMs', 'fileWriteMs']
       .map(metric => [metric, summarize(measured.map(sample => sample[metric]))]));
-    const replySizes = summarize(measured.map(sample => sample.catalogReplyBytes));
+    const editBytes = measured.map(sample => sample.catalogReplyBytes + sample.manifestBroadcastBytes);
     return { ...scenario, namespaces: fixture.namespaces, catalogFiles: fixture.catalogFiles, catalogBytes: fixture.catalogBytes,
       renderedMessages: 2, editedLocale: 'en', editedNamespace: 'bench', changedKeysPerSave: 1,
       typegenEnabled: !values['no-typegen'], declarationRewritten: false, browser, serverStartupMs,
       wire: { patchReplies: measured.filter(s => s.catalogReplyKind === 'patch').length,
         pushReplies: measured.filter(s => s.catalogReplyTransport === 'push').length,
+        eagerDeltaReplies: measured.filter(s => s.catalogReplyTransport === 'eager-delta').length,
         requestReplies: measured.filter(s => s.catalogReplyTransport === 'request').length,
         fullReplies: measured.filter(s => s.catalogReplyKind === 'present' || s.catalogReplyKind === 'compact').length,
         maxChangedMessages: Math.max(...measured.map(s => s.changedMessages)),
         maxPositionUpdates: Math.max(...measured.map(s => s.positionUpdates)),
-        catalogReplyBytes: { p50Bytes: replySizes.p50Ms, p95Bytes: replySizes.p95Ms, minBytes: replySizes.minMs, maxBytes: replySizes.maxMs } },
+        catalogReplyBytes: byteSummary(measured.map(sample => sample.catalogReplyBytes)),
+        manifestBroadcastBytes: byteSummary(measured.map(sample => sample.manifestBroadcastBytes)),
+        editBytes: byteSummary(editBytes) },
+      retainedInputAndFocus: true,
       browserBootMs: readyAt - launchedAt, summary, controlRoundTrip: summarize(collected.roundTrips),
       ...(runtimeStages ? { runtimeStages } : {}),
       ...(serverFileStages ? { serverFileStages } : {}),
@@ -252,7 +264,7 @@ for (const scenario of selected) {
   console.log(`[bench] ${scenario.id}: ${values.mode} p50=${metric.p50Ms.toFixed(2)}ms p95=${metric.p95Ms.toFixed(2)}ms`);
 }
 const output = { schema: 'saylo-live-update-benchmark-v1', measuredAt: new Date().toISOString(),
-  gitRevision: (await exec('git', ['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim(), settings, mode: values.mode,
+  gitRevision: (await exec('git', ['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim(), settings, mode: values.mode, transport: values.transport,
   instrumentation: { cpuProfile: values['cpu-profile'], browserStages: values['browser-stages'], serverFileStages: values['server-file-stages'], replyStages: values['reply-stages'], clientStages: values['client-stages'], ...(values['runtime-stages'] ? { runtimeStages: true } : {}) },
   workingTreeStatus: (await exec('git', ['status', '--short'], { cwd: repository })).stdout.trim(),
   codeHashes,
@@ -263,7 +275,7 @@ const output = { schema: 'saylo-live-update-benchmark-v1', measuredAt: new Date(
     : 'Node performance.now: writeFile resolved -> DOM-commit ack body received; browser-relative stages reported separately',
   acknowledgement: 'Includes HTTP acknowledgement cost. Control round trip is reported separately, never subtracted or added to stage p95s.',
   scope: values.mode === 'locale-add' ? 'Fresh en-GB directory and catalog per round; directory creation excluded from file-save latency. List option commit then automated locale selection; target never loaded before list ack. Reset to en and await locale removal before next round. React development, no paint timing.'
-    : 'Loaded English namespace edits; one rendered changed key, one rendered unchanged key; Chromium headless, React development mode; no paint timing.',
+    : 'Loaded English namespace edits; one rendered changed key, one rendered unchanged key; Chromium headless, React development mode; no paint timing. Edit bytes sum the uncompressed UTF-8 catalog and manifest JSON frames, excluding WebSocket framing, handshake and HTTP control requests.',
   results };
 const out = path.resolve(values.out);
 await mkdir(path.dirname(out), { recursive: true });

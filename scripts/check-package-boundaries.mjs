@@ -110,11 +110,12 @@ export function checkBoundaries(manifests, sources) {
     runtimeEdges.set(file, edges);
   }
   const browserRoots = [...sources.keys()].filter(file => ['core', 'react', 'svelte', 'vue'].includes(file.split('/')[1]) && !file.endsWith('.d.ts'));
-  const client = manifests.vite?.exports?.['./client'];
-  if (client) {
+  for (const subpath of ['./client', './http']) {
+    const client = manifests.vite?.exports?.[subpath];
+    if (!client) continue;
     const entry = resolveSource(`packages/vite/${sourceTarget(client.import)}`);
     if (entry) browserRoots.push(entry);
-    else report('packages/vite/package.json', 'MISSING_SOURCE', 'Vite client runtime source does not exist');
+    else report('packages/vite/package.json', 'MISSING_SOURCE', `Vite ${subpath} runtime source does not exist`);
   }
   const visited = new Set();
   const queue = browserRoots.map(file => ({ file, via: file }));

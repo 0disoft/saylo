@@ -8,12 +8,24 @@ export const scenarios = [
   { id: '10k-20-locales', messagesPerLocale: 10000, localeCount: 20 },
 ];
 
-export async function createFixture(root, scenario, app = 'app.jsx') {
+export async function createFixture(root, scenario, app = 'app.jsx', transport = 'lazy') {
   await mkdir(root, { recursive: true });
   await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
   await copyFile(fileURLToPath(new URL(app, import.meta.url)), path.join(root, 'app.jsx'));
   await copyFile(fileURLToPath(new URL('catalog-receipt.mjs', import.meta.url)), path.join(root, 'catalog-receipt.mjs'));
   await copyFile(fileURLToPath(new URL('index.html', import.meta.url)), path.join(root, 'index.html'));
+  if (app === 'app.jsx') {
+    const eager = transport !== 'lazy';
+    await writeFile(path.join(root, 'connection.mjs'), `
+import { ${eager ? 'createStore' : 'createI18n'} } from '@0disoft/saylo-core';
+import { connectDev } from '@0disoft/saylo-vite/client';
+import { initialCatalogs, initialLocale, ${eager ? 'baseLocale' : 'catalogSource, initialNamespaces'} } from 'virtual:saylo${eager ? '' : '/lazy'}';
+export const instance = ${eager ? 'createStore({ catalogs: initialCatalogs, locale: initialLocale, baseLocale })'
+    : 'createI18n({ catalogSource, initialCatalogs, locale: initialLocale, initialNamespaces })'};
+export const connect = options => connectDev(instance, { ...options${transport === 'eager-delta' ? ", eagerUpdates: 'delta-v1'"
+    : eager ? '' : ', catalogSource'} });
+`);
+  }
   let catalogBytes = 0;
   let target;
   for (const locale of locales.slice(0, scenario.localeCount)) {

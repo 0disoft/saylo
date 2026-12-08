@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { decodeBootSnapshot, createI18n, createServerI18n, parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
+import { createHttpCatalogDeployment, openHttpCatalogRelease } from '@0disoft/saylo-vite/http';
+import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
+import { build } from 'vite';
+import saylo, { writeCatalogRelease } from '../dist/index.js';
+import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback } from '../dist/catalog-promotion.js';
+import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
+
+const hash = value => createHash('sha256').update(value).digest('hex');
+const origin = 'https://catalog.test/';
+
+async function fixture(t, extra = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-http-release-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const local = (locale, namespace) => path.join(root, 'locales', locale, `${namespace}.json`);
+  const save = (locale, namespace, messages) => writeFile(local(locale, namespace), JSON.stringify(messages));
+  for (const locale of ['ko', 'en']) await mkdir(path.dirname(local(locale, 'demo')), { recursive: true });
+  await save('ko', 'demo', { headline: 'A Korean {name}', unused: 'not bundled' });
+  await save('en', 'demo', { headline: 'A English {name}' });
+  await save('ko', 'help', { label: 'A fallback' });
+  const entry = path.join(root, 'entry.mjs');
+  await writeFile(entry, "export const keys = ['demo:headline', 'help:label'];");
+  const config = emitCatalogRelease => build({ root, configFile: false, logLevel: 'silent',
+    plugins: [saylo({ localesDir: 'locales', baseLocale: 'ko', initialLocale: 'en', emitCatalogRelease,
+      includeKeys: { from: ['entry.mjs'] }, ...extra })], build: { write: false, lib: { entry, formats: ['es'] } } });
+  const assets = output => [output].flat().flatMap(result => result.output.filter(asset => asset.type === 'asset'));
+  const emitted = assets(await config(true));
+  const contract = JSON.parse(emitted.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
+  const blobs = new Map(emitted.filter(asset => asset.fileName.includes('/releases/'))
+    .map(asset => [new URL(asset.fileName.replace('saylo-catalogs/', ''), origin).href, asset.source]));
+  const a = [...blobs.keys()].find(key => key.endsWith('/manifest.json'));
+  assert.ok(a);
+  const publish = (overrides = {}) => writeCatalogRelease({ root, localesDir: 'locales', outDir: 'publish', contract, ...overrides });
+  const add = async release => {
+    const directory = path.join(root, 'publish', path.dirname(release.manifestPath));
+    for (const file of await readdir(directory)) {
+      blobs.set(new URL(`${path.posix.dirname(release.manifestPath)}/${file}`, origin).href, await readFile(path.join(directory, file), 'utf8'));
+    }
+    return new URL(release.manifestPath, origin).href;
+  };
+  return { root, config, assets, contract, blobs, a, save, publish, add, local };
+}
+
+test('opt-in Vite assets and standalone releases enforce the resolved app key and schema contract', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(f.contract.selectedKeys, ['demo:headline', 'help:label']);
+  assert.equal(f.assets(await f.config(false)).some(asset => asset.fileName.startsWith('saylo-catalogs/')), false);
+  assert.equal(await f.add(await f.publish()), f.a, 'Independent publication reproduces the app build release');
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const [b, repeated] = await Promise.all([f.publish(), f.publish()]);
+  assert.deepEqual(b, repeated);
+  assert.notEqual(await f.add(b), f.a);
+  assert.deepEqual((await readdir(path.join(f.root, 'publish/releases'))).sort(), [new URL(f.a).pathname.split('/')[2], b.releaseId].sort());
+  await assert.rejects(f.publish({ contract: { ...f.contract, requireReviewedTranslations: true } }), /review ledger/);
+  await assert.rejects(f.publish({ contract: { ...f.contract, requireCompleteTranslations: true } }), /Missing namespace/);
+  await f.save('ko', 'demo', { unused: 'key deletion' });
+  await f.save('en', 'demo', {});
+  await assert.rejects(f.publish(), /includeKeys contains keys absent/);
+  await f.save('ko', 'demo', { headline: 'Uses {name, number}' });
+  await assert.rejects(f.publish(), { code: 'CATALOG_CONTRACT' });
+});
+
+test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {
+  const f = await fixture(t);
+  const a = await f.publish();
+  const root = path.join(f.root, 'publish');
+  const pointer = path.join(root, 'current.json');
+  const store = await createFileCatalogPromotionStore(root);
+  const options = { store, contract: f.contract };
+  const initial = await planCatalogPromotion(options, a.manifestPath);
+  assert.deepEqual(initial.expected, { manifest: null, revision: null });
+  await assert.rejects(readFile(pointer), { code: 'ENOENT' });
+  assert.deepEqual((await readdir(root)).sort(), ['releases']);
+  const first = await applyCatalogPromotion(options, initial);
+  assert.deepEqual(JSON.parse(await readFile(pointer, 'utf8')), { manifest: a.manifestPath });
+  await assert.rejects(planCatalogRollback(options, first), /no earlier manifest/);
+  await assert.rejects(planCatalogPromotion(options, a.manifestPath + '\n'), /catalog path/);
+
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish();
+  const manifest = JSON.parse(await readFile(path.join(root, b.manifestPath), 'utf8'));
+  const asset = path.join(root, path.dirname(b.manifestPath), manifest.assets[0].sha256 + '.json');
+  const original = await readFile(asset);
+  await rm(asset);
+  await assert.rejects(planCatalogPromotion(options, b.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
+  await writeFile(asset, original);
+  const plan = await planCatalogPromotion(options, b.manifestPath);
+  await writeFile(asset, '{}');
+  await assert.rejects(applyCatalogPromotion(options, plan), { code: 'CATALOG_INTEGRITY' });
+  assert.deepEqual(await store.readPointer(), first.current);
+  await writeFile(asset, original);
+  await assert.rejects(applyCatalogPromotion({ ...options, contract: { ...f.contract, requireCompleteTranslations: true } }, plan), /different store or catalog contract/);
+  await assert.rejects(planCatalogPromotion({ ...options, contract: { ...f.contract, requireCompleteTranslations: true } }, b.manifestPath), /Missing namespace/);
+  await assert.rejects(planCatalogPromotion({ ...options, contract: { ...f.contract, requireReviewedTranslations: true } }, b.manifestPath), /requires a review ledger/);
+
+  const peer = { ...options, store: await createFileCatalogPromotionStore(root) };
+  const applied = await Promise.allSettled([applyCatalogPromotion(options, plan), applyCatalogPromotion(peer, plan)]);
+  assert.equal(applied.filter(result => result.status === 'fulfilled').length, 1);
+  const rejected = applied.find(result => result.status === 'rejected').reason;
+  assert.match(rejected.code, /^CATALOG_POINTER_(CHANGED|BUSY)$/);
+  const receipt = applied.find(result => result.status === 'fulfilled').value;
+  const fetch = async url => {
+    const bytes = await store.readArtifact(url.pathname.slice(1));
+    return bytes ? new Response(bytes) : new Response(null, { status: 404 });
+  };
+  const deploy = createHttpCatalogDeployment(f.contract, { fetch });
+  const bRelease = await deploy.activate(new URL((await store.readPointer()).manifest, origin));
+  const pinned = await createServerI18n({ catalogSource: bRelease.catalogSource, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => pinned.dispose());
+  const rollback = await planCatalogRollback(options, receipt);
+  assert.equal((await store.readPointer()).manifest, b.manifestPath);
+  assert.equal((await applyCatalogPromotion(options, rollback)).current.manifest, a.manifestPath);
+  const aRelease = await deploy.activate(new URL((await store.readPointer()).manifest, origin));
+  const fresh = await createServerI18n({ catalogSource: aRelease.catalogSource, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => fresh.dispose());
+  assert.equal(fresh.t('demo:headline', { name: 'Ada' }), 'A English Ada');
+  assert.equal(pinned.t('demo:headline', { name: 'Ada' }), 'B English Ada');
+  await assert.rejects(applyCatalogPromotion(options, plan), { code: 'CATALOG_POINTER_CHANGED' });
+  await assert.rejects(planCatalogRollback(options, receipt), { code: 'CATALOG_POINTER_CHANGED' });
+  assert.deepEqual((await readdir(root)).sort(), ['current.json', 'releases']);
+});
+
+test('catalog release CLI plans and restores a manually configured pointer', async t => {
+  const f = await fixture(t);
+  const a = await f.publish();
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish();
+  const root = path.join(f.root, 'publish'), pointer = path.join(root, 'current.json');
+  const planFile = path.join(f.root, 'plan.json'), receiptFile = path.join(f.root, 'receipt.json');
+  const contract = path.join(f.root, 'contract.json');
+  await writeFile(contract, JSON.stringify(f.contract));
+  await writeFile(pointer, JSON.stringify({ manifest: a.manifestPath }));
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const run = async (command, ...args) => (await promisify(execFile)(process.execPath,
+    [cli, command, '--store', root, '--contract', contract, ...args])).stdout;
+  await writeFile(planFile, await run('plan', '--manifest', b.manifestPath));
+  assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, a.manifestPath);
+  await writeFile(receiptFile, await run('apply', '--plan', planFile));
+  assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, b.manifestPath);
+  await writeFile(planFile, await run('rollback', '--receipt', receiptFile));
+  assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, b.manifestPath);
+  await run('apply', '--plan', planFile);
+  assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, a.manifestPath);
+});
+
+test('HTTP sources pin boot and lazy reads, reject malformed assets, and switch or roll back atomically', async t => {
+  const f = await fixture(t);
+  const requests = [];
+  let interrupted;
+  const fetch = async (url, init) => {
+    const address = url.href;
+    requests.push(address);
+    if (address === interrupted) await new Promise((_, reject) => {
+      if (init.signal.aborted) reject(init.signal.reason);
+      else init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    });
+    return f.blobs.has(address) ? new Response(f.blobs.get(address)) : new Response(null, { status: 404 });
+  };
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch, timeoutMs: 750 });
+  const a = await deployment.activate(f.a);
+  const server = await createServerI18n({ catalogSource: a.catalogSource, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => server.dispose());
+  assert.equal(server.t('demo:headline', { name: 'Ada' }), 'A English Ada');
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  await f.save('ko', 'help', { label: 'B fallback' });
+  const bUrl = await f.add(await f.publish());
+  const bDescriptor = JSON.parse(f.blobs.get(bUrl));
+  const asset = bDescriptor.assets.find(item => item.key.locale === 'en');
+  const bAsset = new URL(`${asset.sha256}.json`, bUrl).href;
+  const contents = f.blobs.get(bAsset);
+  f.blobs.delete(bAsset);
+  await assert.rejects(deployment.activate(bUrl), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(deployment.readActive(), a);
+  f.blobs.set(bAsset, '{}');
+  await assert.rejects(deployment.activate(bUrl), { code: 'CATALOG_INTEGRITY' });
+  f.blobs.set(bAsset, contents);
+
+  const wire = { ...JSON.parse(contents), sessionId: a.catalogSource.readManifest().sessionId };
+  const invalidBytes = JSON.stringify(wire);
+  asset.sha256 = hash(invalidBytes);
+  const invalidDescriptor = JSON.stringify(bDescriptor);
+  const invalidUrl = new URL(`releases/${hash(invalidDescriptor)}/manifest.json`, origin).href;
+  f.blobs.set(invalidUrl, invalidDescriptor);
+  for (const item of JSON.parse(f.blobs.get(bUrl)).assets) {
+    f.blobs.set(new URL(`${item.sha256}.json`, invalidUrl).href, f.blobs.get(new URL(`${item.sha256}.json`, bUrl).href));
+  }
+  f.blobs.set(new URL(`${asset.sha256}.json`, invalidUrl).href, invalidBytes);
+  await assert.rejects(deployment.activate(invalidUrl), { code: 'CATALOG_RELEASE_PAIR' });
+  assert.equal(deployment.readActive(), a);
+
+  interrupted = bAsset;
+  const keepAlive = setTimeout(() => {}, 2000);
+  t.after(() => clearTimeout(keepAlive));
+  await assert.rejects(deployment.activate(bUrl), { code: 'TIMEOUT' });
+  const superseded = deployment.activate(bUrl);
+  const supersededError = assert.rejects(superseded);
+  assert.equal(await deployment.activate(f.a), a);
+  await supersededError;
+  interrupted = undefined;
+  const b = await deployment.activate(bUrl);
+  assert.equal(deployment.readActive(), b);
+  assert.equal(server.t('demo:headline', { name: 'Ada' }), 'A English Ada');
+  for (const compact of [false, true]) {
+    const boot = decodeBootSnapshot(serializeBootSnapshot(server.getBootSnapshot(), { compact }));
+    await assert.rejects(openHttpCatalogRelease(bUrl, { fetch, initialSnapshot: boot }), { code: 'CATALOG_BOOT_RELEASE' });
+    const before = requests.length;
+    const pinned = await openHttpCatalogRelease(f.a, { fetch, initialSnapshot: boot });
+    assert.deepEqual(requests.slice(before), [f.a]);
+    const client = createI18n({ catalogSource: pinned.catalogSource, initialSnapshot: boot });
+    try {
+      await client.setNamespaces(['demo', 'help']);
+      assert.equal(client.t('help:label'), 'A fallback');
+      assert.equal(requests.slice(before).every(url => url.startsWith(new URL('./', f.a).href)), true);
+    } finally { client.dispose(); }
+  }
+  const restored = await deployment.activate(f.a);
+  assert.equal(restored.manifestUrl, f.a);
+  assert.equal(deployment.readActive(), restored);
+});
+
+test('preflight keeps the read budget full behind a slow pair and finishes the bases before translations', { timeout: 5000 }, async () => {
+  const keys = Array.from({ length: 10 }, (_, i) => ({ locale: 'en', namespace: 'ns' + i }));
+  const bases = keys.map(key => ({ ...key, locale: 'ko' }));
+  const slow = Promise.withResolvers();
+  const baseDone = new Set(), accepted = new Map();
+  let active = 0, peak = 0;
+  const source = {
+    readManifest: () => ({ baseLocale: 'ko', catalogs: [...keys, ...bases].map(key => ({ key, status: 'present' })) }),
+    async loadCatalog(locale, namespace) {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      if (locale === 'ko') baseDone.add(namespace);
+      else {
+        assert.equal(baseDone.size, bases.length);
+        if (namespace === 'ns8') slow.resolve();
+        if (namespace === 'ns0') await slow.promise;
+      }
+      active--;
+      return { status: 'present', catalog: parseCatalog('{"label":"Value {name}"}', { locale, namespace }) };
+    },
+  };
+  await verifyCatalogPairs(source, undefined, (catalog, index) => accepted.set(index, catalog));
+  assert.equal(peak, 8);
+  assert.equal(active, 0);
+  assert.deepEqual([...keys, ...bases], Array.from({ length: accepted.size }, (_, index) => {
+    const { locale, namespace } = accepted.get(index);
+    return { locale, namespace };
+  }));
+});
+
+test('the global activation deadline aborts pair reads and preserves the previously verified release', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.add(await f.publish());
+  const newAssets = new URL('./', b).href;
+  const held = Promise.withResolvers();
+  const deployment = createHttpCatalogDeployment(f.contract, { activationTimeoutMs: 750, timeoutMs: 4000,
+    async fetch(url, { signal }) {
+      if (url.href.startsWith(newAssets) && url.href !== b) {
+        await new Promise((_, reject) => signal.addEventListener('abort', () => {
+          held.resolve(); reject(signal.reason);
+        }, { once: true }));
+      }
+      return new Response(f.blobs.get(url.href));
+    },
+  });
+  const initial = await deployment.activate(f.a);
+  await assert.rejects(deployment.activate(b), { code: 'TIMEOUT', message: 'Catalog release activation timed out.' });
+  await held.promise;
+  assert.equal(deployment.readActive(), initial);
+});
+
+test('promotion applies completeness to the same parsed pair reads in each plan and apply', async t => {
+  const f = await fixture(t);
+  const contract = { ...f.contract, requireCompleteTranslations: true };
+  await f.save('en', 'demo', { headline: 'A English {name}', unused: 'Not bundled either' });
+  await f.save('en', 'help', { label: 'English help' });
+  const release = await f.publish({ contract });
+  const local = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const reads = new Map();
+  const store = { ...local, readArtifact(file, signal) {
+    reads.set(file, (reads.get(file) ?? 0) + 1);
+    return local.readArtifact(file, signal);
+  } };
+  const options = { store, contract };
+  const plan = await planCatalogPromotion(options, release.manifestPath);
+  assert.equal(reads.size, 5);
+  assert.ok([...reads.values()].every(value => value === 1));
+  await applyCatalogPromotion(options, plan);
+  assert.equal(reads.size, 5);
+  assert.ok([...reads.values()].every(value => value === 2));
+});
+
+test('server pointer coalesces checks, reuses verified ETags and pins last-good state across failures and rollback', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.add(await f.publish());
+  const pointer = new URL('current.json', origin).href;
+  const prefix = new URL('./', b).href;
+  const reads = [], errors = [];
+  let selected = f.a, etag = 'W/"a"', incomplete = false, pending;
+  const fetch = async (url, init) => {
+    if (url.href === pointer) {
+      const previous = new Headers(init.headers).get('If-None-Match');
+      reads.push(previous);
+      assert.equal(init.cache, 'no-store');
+      assert.equal(init.redirect, 'error');
+      const headers = { etag };
+      return previous === etag ? new Response(null, { status: 304, headers })
+        : new Response(JSON.stringify({ manifest: selected }), { headers });
+    }
+    if (url.href.startsWith(prefix)) {
+      if (incomplete && url.href !== b) return new Response(null, { status: 404 });
+      if (pending && url.href === b) await pending.promise;
+    }
+    return new Response(f.blobs.get(url.href));
+  };
+  const manager = createHttpCatalogPointer(f.contract, pointer, {
+    fetch, refreshIntervalMs: 60_000, conditionalRequests: true, onError: error => errors.push(error.code),
+  });
+  const start = manager.select();
+  assert.equal(manager.select(), start, 'simultaneous selections share one check');
+  const a = await start;
+  assert.equal(a.manifestUrl, f.a);
+  assert.equal(await manager.select(), a);
+  assert.deepEqual(reads, [null]);
+  assert.equal(await manager.refresh(), a);
+  assert.deepEqual(reads, [null, 'W/"a"']);
+
+  selected = b; etag = '"b"'; incomplete = true;
+  assert.equal(await manager.refresh(), a);
+  assert.deepEqual(errors, ['CATALOG_HTTP_STATUS']);
+  assert.equal(reads.at(-1), 'W/"a"');
+  incomplete = false;
+  pending = Promise.withResolvers();
+  const next = manager.refresh();
+  assert.equal(manager.select(), next);
+  assert.equal(manager.readActive(), a);
+  pending.resolve();
+  const active = await next;
+  assert.equal(active.manifestUrl, b);
+  assert.equal(reads.at(-1), 'W/"a"', 'a failed candidate ETag must not suppress its retry');
+  assert.equal(await manager.refresh(), active);
+  assert.equal(reads.at(-1), '"b"');
+
+  selected = 'https://different.test/releases/invalid/manifest.json'; etag = '"other"';
+  assert.equal(await manager.refresh(), active);
+  assert.deepEqual(errors, ['CATALOG_HTTP_STATUS', 'CATALOG_POINTER_ORIGIN']);
+  selected = f.a; etag = '"a-again"';
+  assert.equal((await manager.refresh()).manifestUrl, f.a);
+  assert.equal(active.manifestUrl, b, 'previous selections remain pinned');
+});

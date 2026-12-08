@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { loadProjectConfig, resolveProjectConfig } from '@0disoft/saylo-typegen/config';
+import { moduleCandidates } from './auto-key-modules.js';
+import type { ImportResolver } from './auto-key-modules.js';
+import { inspectKeyUsage } from './key-usage.js';
+import type { KeyUsageOptions } from './key-usage.js';
+import { readRegistrationInput, registerKeys } from './key-registration.js';
+
+const help = `Usage: saylo-key-usage --from <path> [options]
+
+  --from <path>              Source file or directory relative to the root. Repeat to scan more paths.
+  --root <directory>         Project root. Defaults to the current directory.
+  --config <file.json>       Saylo JSON settings. Defaults to saylo.config.json in the root when present.
+  --locales-dir <directory>  Override the catalog directory relative to the root.
+  --base-locale <locale>     Override the base BCP 47 locale.
+  --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
+  --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
+  --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
+  --apply                   Apply a registration preview. Requires --register and --expect-plan.
+  --expect-plan <sha256>     The plan ID printed by a registration preview.
+  --help, -h                Show this help.
+
+Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
+Exit codes: 0 complete report, 1 partial report with blocking diagnostics, 2 command or input error.`;
+
+function inside(root: string, filename: string): boolean {
+  const relative = path.relative(root, filename);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
+function aliasResolver(root: string, aliases: readonly string[]): ImportResolver {
+  const rules = new Map<string, string>();
+  for (const rule of aliases) {
+    const separator = rule.indexOf('=');
+    const name = rule.slice(0, separator);
+    const target = rule.slice(separator + 1);
+    if (separator <= 0 || !/^[^./\\\s][^\\\s]*$/.test(name) || name.endsWith('/') || !target.trim())
+      throw new TypeError('--alias must be an import name and a path, such as @app=src.');
+    const directory = path.resolve(root, target);
+    if (!inside(root, directory)) throw new RangeError('--alias target must be inside the project root.');
+    if (rules.has(name)) throw new TypeError(`Duplicate import alias ${JSON.stringify(name)}.`);
+    rules.set(name, directory);
+  }
+  return async specifier => {
+    for (const [name, target] of rules) {
+      if (specifier !== name && !specifier.startsWith(name + '/')) continue;
+      const filename = path.resolve(target + specifier.slice(name.length));
+      if (!inside(root, filename)) throw new RangeError(`Alias ${JSON.stringify(specifier)} escapes the project root.`);
+      for (const candidate of moduleCandidates(filename)) {
+        if (!inside(root, candidate)) continue;
+        try {
+          if ((await lstat(candidate)).isFile()) return candidate;
+        } catch (error) {
+          if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        }
+      }
+      throw new Error(`Cannot resolve aliased import ${JSON.stringify(specifier)} inside the project root.`);
+    }
+  };
+}
+
+async function run() {
+  const { values } = parseArgs({ options: {
+    from: { type: 'string', multiple: true }, root: { type: 'string' },
+    config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
+    'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
+    register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
+    help: { type: 'boolean', short: 'h' },
+  } });
+  if (values.help) {
+    console.log(help);
+    return;
+  }
+  if (!values.from?.length) throw new TypeError('Supply at least one --from <path>.');
+  if (values.register !== undefined && !values.register.trim()) throw new TypeError('--register must name a source file.');
+  if (values.apply && (!values.register || !/^[a-f0-9]{64}$/.test(values['expect-plan'] ?? '')))
+    throw new TypeError('--apply requires --register and a valid --expect-plan from the preview.');
+  if (values['expect-plan'] !== undefined && !values.apply) throw new TypeError('--expect-plan requires --apply.');
+  for (const value of [values.root, values.config]) {
+    if (value !== undefined && !value.trim()) throw new TypeError('--root and --config must name a path.');
+  }
+  const root = await realpath(path.resolve(values.root ?? process.cwd()));
+  const configPath = path.resolve(root, values.config ?? 'saylo.config.json');
+  const configGuard = values.register ? readRegistrationInput(configPath) : null;
+  const loaded = values.config !== undefined || existsSync(configPath) ? loadProjectConfig(configPath) : {};
+  const project = resolveProjectConfig({ ...loaded,
+    ...(values['locales-dir'] === undefined ? {} : { localesDir: values['locales-dir'] }),
+    ...(values['base-locale'] === undefined ? {} : { baseLocale: values['base-locale'] }),
+  }, root);
+  const { localesDir, baseLocale, richText } = project;
+  const options: KeyUsageOptions = { root, localesDir, baseLocale, ...(richText ? { richText } : {}),
+    includeKeys: { from: values.from, ...(values['dynamic-key'] ? { dynamicKeys: values['dynamic-key'] } : {}) },
+    ...(values.alias ? { resolveImport: aliasResolver(root, values.alias) } : {}),
+  };
+  const report = values.register
+    ? await registerKeys(options, path.resolve(root, values.register), [configPath, configGuard], values['expect-plan'])
+    : await inspectKeyUsage(options);
+  console.log(JSON.stringify(report));
+  process.exitCode = report.blocked ? 1 : 0;
+}
+
+try { await run(); }
+catch (error) {
+  console.error(`[saylo-key-usage] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 2;
+}

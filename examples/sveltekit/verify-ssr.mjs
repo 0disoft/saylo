@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { createServer } from 'vite';
 import { decodeBootSnapshot } from '@0disoft/saylo-core';
 
@@ -16,27 +17,34 @@ try {
     const address = server.httpServer.address();
     origin = `http://127.0.0.1:${address.port}`;
   }
-  const request = async (query, expected, headers = {}) => {
+  const request = async (query, expected, headers = {}, path = '/') => {
     const search = query === undefined ? '' : `?locale=${encodeURIComponent(query)}`;
-    const response = await requestFetch(`${origin}/${search}`, { headers, signal: AbortSignal.timeout(15000) });
+    const about = path === '/about';
+    const response = await requestFetch(`${origin}${path}${search}`, { headers, signal: AbortSignal.timeout(15000) });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const html = await response.text();
     assert.ok(html.includes(`<html lang="${expected}">`));
-    assert.ok(html.includes(expected === 'en' ? 'New words. Same input.' : '번역을 바꿔도, 입력은 그대로'));
+    assert.ok(html.includes(about ? (expected === 'en' ? 'New page. Same input.' : '페이지를 이동해도, 입력은 그대로')
+      : (expected === 'en' ? 'New words. Same input.' : '번역을 바꿔도, 입력은 그대로')));
     // Svelte's SSR snippets insert hydration comments inside otherwise identical text.
     const markup = html.replace(/<!--[\s\S]*?-->/g, '');
     assert.ok(markup.includes('<strong>Saylo</strong>'), 'SSR rich name missing');
     assert.ok(markup.includes('<a href="#order-form">'), 'SSR app-owned rich link missing');
-    const dataResponse = await requestFetch(`${origin}/__data.json${search}`, { headers, signal: AbortSignal.timeout(15000) });
+    const dataResponse = await requestFetch(`${origin}${about ? path : ''}/__data.json${search}`, { headers, signal: AbortSignal.timeout(15000) });
     assert.equal(dataResponse.status, 200);
     const data = await dataResponse.json();
     const layout = data.nodes.find(node => node?.type === 'data' && node.data?.[0]?.sayloBoot !== undefined);
     assert.ok(layout, 'Layout boot data missing');
-    const boot = decodeBootSnapshot(layout.data[layout.data[0].sayloBoot]);
+    const serialized = layout.data[layout.data[0].sayloBoot];
+    const boot = decodeBootSnapshot(serialized);
     assert.equal(boot.locale, expected);
     assert.equal(boot.timeZone, 'UTC');
-    assert.deepEqual(boot.loadedNamespaces, ['demo']);
+    const namespaces = about ? ['about', 'demo'] : ['demo'];
+    assert.deepEqual(boot.loadedNamespaces, namespaces);
+    assert.deepEqual([...new Set(boot.catalogOutcomes.map(value => value.key.namespace))].sort(), namespaces);
+    assert.deepEqual(boot.manifest.availableNamespaces, ['about', 'demo']);
+    return { bytes: Buffer.byteLength(serialized), gzipBytes: gzipSync(serialized).length };
   };
   const concurrent = await Promise.allSettled([
     request('ko', 'ko', { 'accept-language': 'en' }),
@@ -60,10 +68,14 @@ try {
   await request('en_US', 'en', { cookie: 'saylo-locale=en' });
   await request('fr', 'en', { cookie: 'saylo-locale=en_US', 'accept-language': 'en' });
   await request('en', 'en', { cookie: 'saylo-locale=ko', 'accept-language': 'en;q=0' });
+  const home = await request('en', 'en');
+  const about = await request('en', 'en', {}, '/about');
+  assert.ok(home.bytes < about.bytes && home.gzipBytes < about.gzipBytes);
+  console.log(`[sveltekit] Serialized SSR boot for en (bytes/gzip) / ${home.bytes}/${home.gzipBytes}, /about ${about.bytes}/${about.gzipBytes}.`);
   console.log('[sveltekit] Concurrent SSR, matching boot data, parent lookup, query/cookie/header priority and q=0 passed.');
   if (server) {
     const { createRequestI18n } = await server.ssrLoadModule('virtual:saylo/server');
-    const prepared = await createRequestI18n({ locale: 'en' });
+    const prepared = await createRequestI18n({ locale: 'en', initialNamespaces: ['demo'] });
     let boot;
     try { boot = prepared.getBootSnapshot(); } finally { prepared.dispose(); }
     const { createBootInstance } = await server.ssrLoadModule('/src/lib/i18n.ts');
@@ -78,20 +90,17 @@ try {
     const current = createBootInstance(boot);
     let connection;
     try {
-      connection = connectBootClient({ boot, ...current, hot });
+      connection = connectBootClient({ boot, client: current, hot });
       assert.equal(await connection.ready, true);
       assert.ok(count() > 0, 'Live source did not register listeners');
       connection.stop(); connection.stop();
       assert.equal(count(), 0, 'Owned listeners survived layout cleanup');
     } finally { connection?.stop(); current.instance.dispose(); }
     const late = createBootInstance(boot);
-    let attached = 0;
     try {
-      connection = connectBootClient({ boot, instance: late.instance, hot,
-        attachSource(source) { attached++; late.attachSource(source); } });
+      connection = connectBootClient({ boot, client: late, hot });
       connection.stop();
       assert.equal(await connection.ready, false);
-      assert.equal(attached, 0, 'Late source reconnected after cleanup');
       assert.equal(count(), 0);
     } finally { connection?.stop(); late.instance.dispose(); }
     console.log('[sveltekit] Owned listener cleanup, idempotent stop and late connection cancellation passed.');

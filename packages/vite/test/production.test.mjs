@@ -614,3 +614,36 @@ export const instance = createI18n({ catalogSource, initialCatalogs, locale: ini
   await writeFile(path.join(root, 'locales', 'en', 'demo.json'), '{');
   await assert.rejects(build(config()));
 });
+test('route scopes are shared by browser and server and reject missing base namespaces in production', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-route-scopes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'locales/ko'), { recursive: true });
+  for (const ns of ['shared', 'details,extra'])
+    await writeFile(path.join(root, 'locales/ko', ns + '.json'), '{"title":"Title"}');
+  const settings = { shared: ['shared'], routes: { '/details': ['details,extra', 'shared'] } };
+  const options = { localesDir: 'locales', baseLocale: 'ko' };
+  for (const invalid of [{ routes: { '/': ['../path'] } }, { routes: { '/': ['shared', 'shared'] } }, { routes: { '': [] } }])
+    assert.throws(() => saylo({ ...options, routeCatalogScopes: invalid }), /routeCatalogScopes/);
+  const plugin = saylo({ ...options, routeCatalogScopes: settings });
+  settings.shared.push('mutated');
+  settings.routes['/details'].length = 0;
+  try {
+    await plugin.configResolved({ root, command: 'build' });
+    const id = plugin.resolveId('virtual:saylo/route-catalog-scopes');
+    const client = plugin.load.call({ environment: { name: 'client' } }, id);
+    const server = plugin.load.call({ environment: { name: 'ssr' } }, id);
+    assert.equal(client, server);
+    const { catalogNamespacesForRoute: scope } = await import('data:text/javascript,' + encodeURIComponent(client));
+    assert.deepEqual(scope('/details'), ['details,extra', 'shared']);
+    assert.deepEqual(scope('/details', ['shared']), ['shared']);
+    assert.deepEqual(scope('/constructor'), ['shared']);
+    assert.deepEqual(scope(null, []), []);
+    assert.equal(Object.isFrozen(scope('/details')), true);
+  } finally { await plugin.closeBundle(); }
+
+  const invalid = saylo({ ...options, routeCatalogScopes: { routes: { '/missing': ['absent'] } } });
+  try {
+    await assert.rejects(invalid.configResolved({ root, command: 'build' }), /namespaces absent.*"absent"/);
+    await invalid.configResolved({ root, command: 'serve' }); // Live catalog recovery can restore missing namespaces.
+  } finally { await invalid.closeBundle(); }
+});

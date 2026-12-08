@@ -1,0 +1,161 @@
+import { readFile } from 'node:fs/promises';
+import { createReviewBaseline } from './catalog-review.js';
+import type { CatalogReviewBaseline } from './catalog-review.js';
+import { approvalIdentity, reviewApprovalStatus } from './catalog-approvals.js';
+import type { ReviewApprovals } from './catalog-approvals.js';
+import { planCatalogSync } from './catalog-sync.js';
+import type { CatalogSyncChange } from './catalog-sync.js';
+import { refreshTranslationWorkfile } from './catalog-refresh.js';
+import type { TranslationRefreshConflict } from './catalog-refresh.js';
+import type { TranslationWorkfile } from './catalog-workfile.js';
+import type { CatalogInspection } from './catalog-files.js';
+import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
+
+interface UsageLocation { readonly file: string; readonly line?: number; readonly column?: number }
+interface Usage { readonly key: string; readonly kind: 'call' | 'literal' | 'template'; readonly location: UsageLocation }
+interface UsageIssue { readonly key?: string; readonly code: string; readonly message: string; readonly blocking: boolean; readonly location?: UsageLocation }
+interface UsageEvidence { readonly blocked: boolean; readonly usages: readonly Usage[]; readonly diagnostics: readonly UsageIssue[] }
+
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const keyText = (value: unknown): value is string => typeof value === 'string' && /^[^:]+:[^:]+$/.test(value);
+const invalidUsage = () => new TypeError('Expected a valid saylo-key-usage/v1 report with the project base locale.');
+function location(value: unknown): UsageLocation {
+  if (!object(value) || typeof value.file !== 'string' || !value.file || /[\x00-\x1f]/.test(value.file) ||
+      (value.line !== undefined && !positive(value.line)) ||
+      (value.column !== undefined && (!positive(value.column) || value.line === undefined))) throw invalidUsage();
+  return { file: value.file, ...(value.line === undefined ? {} : { line: value.line }),
+    ...(value.column === undefined ? {} : { column: value.column }) };
+}
+
+/** Typegen consumes the versioned Vite report as data and does not load Vite. */
+export async function readReviewUsage(file: string, baseLocale: string): Promise<UsageEvidence> {
+  const value: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  if (!object(value) || value.format !== 'saylo-key-usage/v1' || value.baseLocale !== baseLocale || typeof value.blocked !== 'boolean' ||
+      !Array.isArray(value.usages) || !Array.isArray(value.diagnostics)) throw invalidUsage();
+  const usages = value.usages.map((entry: unknown): Usage => {
+    if (!object(entry) || !keyText(entry.key) || (entry.kind !== 'call' && entry.kind !== 'literal' && entry.kind !== 'template')) throw invalidUsage();
+    return { key: entry.key, kind: entry.kind, location: location(entry) };
+  });
+  const diagnostics = value.diagnostics.map((entry: unknown): UsageIssue => {
+    if (!object(entry) || typeof entry.code !== 'string' || typeof entry.message !== 'string' ||
+        typeof entry.blocking !== 'boolean' || (entry.key !== undefined && typeof entry.key !== 'string')) throw invalidUsage();
+    return { code: entry.code, message: entry.message, blocking: entry.blocking,
+      ...(entry.key === undefined ? {} : { key: entry.key }), ...(entry.location === undefined ? {} : { location: location(entry.location) }) };
+  });
+  return { blocked: value.blocked || diagnostics.some(diagnostic => diagnostic.blocking), usages, diagnostics };
+}
+
+type SourceChange = 'added' | 'changed' | 'removed' | 'unchanged' | 'untracked' | 'unavailable';
+interface ReviewTarget {
+  tasks: { action: CatalogSyncChange['action']; reason: string; sourceName: string }[];
+  conflicts: TranslationRefreshConflict[];
+  diagnostics: CatalogIssue[];
+}
+interface ReviewRow { sourceChange: SourceChange; targets: Map<string, ReviewTarget> }
+const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+const splitKey = (key: string) => { const at = key.indexOf(':'); return [key.slice(0, at), key.slice(at + 1)] as const; };
+
+function classifySource(previous: string | undefined, current: string | undefined, unavailable: boolean): SourceChange {
+  if (unavailable) return 'unavailable';
+  if (previous === undefined) return current === undefined ? 'untracked' : 'added';
+  if (current === undefined) return 'removed';
+  return previous === current ? 'unchanged' : 'changed';
+}
+
+export function createCatalogReviewReport(input: CatalogInspection, checked: CatalogCheckReport, baseline: CatalogReviewBaseline | undefined, options: {
+  approvals?: ReviewApprovals; work?: TranslationWorkfile; usage?: UsageEvidence;
+} = {}) {
+  const { approvals, work, usage } = options;
+  const { baseLocale } = checked;
+  const current = createReviewBaseline(input, baseLocale).messages;
+  const previous = baseline?.messages ?? current;
+  const targets = checked.locales.filter(locale => locale !== baseLocale);
+  const plan = planCatalogSync(input, checked);
+  const refresh = work ? refreshTranslationWorkfile(input, checked, work) : undefined;
+  const catalogs = new Map(input.files.map(file => [pair(file.catalog.locale, file.catalog.namespace), file.catalog]));
+  const unavailable = new Set(input.invalidCatalogs.map(file => pair(file.locale, file.namespace)));
+  const ledger = new Map(approvals?.entries.map(entry => [approvalIdentity(entry), entry]));
+  const rows = new Map<string, ReviewRow>();
+  const row = (key: string) => {
+    let value = rows.get(key);
+    if (!value) {
+      const [namespace] = splitKey(key);
+      const sourceChange = classifySource(previous[key], current[key], unavailable.has(pair(baseLocale, namespace)));
+      value = { sourceChange, targets: new Map() };
+      rows.set(key, value);
+    }
+    return value;
+  };
+  const target = (key: string, locale: string) => {
+    const result = row(key);
+    let value = result.targets.get(locale);
+    if (!value) { value = { tasks: [], conflicts: [], diagnostics: [] }; result.targets.set(locale, value); }
+    return value;
+  };
+
+  if (baseline) for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+    if (previous[key] === current[key]) continue;
+    for (const locale of targets) target(key, locale);
+    row(key);
+  }
+  for (const { namespace, id, locale, action, reason, sourceName } of plan.changes)
+    target(`${namespace}:${id}`, locale).tasks.push({ action, reason, sourceName });
+  for (const issue of checked.diagnostics) {
+    if (issue.locale !== baseLocale && issue.id !== undefined) target(`${issue.namespace}:${issue.id}`, issue.locale).diagnostics.push(issue);
+  }
+  for (const conflict of refresh?.conflicts ?? []) {
+    const { namespace, id, locale } = conflict.previous;
+    target(`${namespace}:${id}`, locale).conflicts.push(conflict);
+  }
+
+  const locationsByKey = new Map<string, Usage[]>();
+  for (const found of usage?.usages ?? []) {
+    let values = locationsByKey.get(found.key);
+    if (!values) { values = []; locationsByKey.set(found.key, values); }
+    values.push(found);
+  }
+  const changes = [...rows].sort(([a], [b]) => compare(a, b)).map(([key, value]) => {
+    const [namespace, id] = splitKey(key);
+    const base = catalogs.get(pair(baseLocale, namespace));
+    const hash = current[key];
+    const locales = [...value.targets].sort(([a], [b]) => compare(a, b)).map(([locale, entry]) => {
+      const pairId = pair(locale, namespace);
+      const message = catalogs.get(pairId)?.messages[id];
+      const approved = ledger.get(approvalIdentity({ locale, namespace, id }));
+      const approval = !approvals ? 'not-tracked' : unavailable.has(pairId) || value.sourceChange === 'unavailable' ? 'unavailable'
+        : !hash ? approved ? 'obsolete' : 'not-applicable' : !message ? approved ? 'stale-translation' : 'not-applicable'
+        : reviewApprovalStatus(approved, hash, message);
+      return { locale, approval, translation: message?.source ?? null, ...entry };
+    });
+    return { key, sourceChange: value.sourceChange, previousSourceHash: previous[key] ?? null, sourceHash: hash ?? null,
+      source: base?.messages[id]?.source ?? null, ...(base?.messages[id] ? { sourceName: base.sourceName, position: base.messages[id]!.position } : {}),
+      locales, usages: locationsByKey.get(key) ?? [] };
+  });
+  const summary = { added: 0, changed: 0, removed: 0, unchanged: 0, untracked: 0, unavailable: 0, conflicts: refresh?.conflicts.length ?? 0 };
+  for (const entry of changes) summary[entry.sourceChange]++;
+  return { format: 'saylo-review-report/v1' as const, baseLocale, locales: targets, reviewTracking: checked.reviewTracking,
+    blocked: plan.blocked || refresh?.blocked === true, summary, changes,
+    diagnostics: checked.diagnostics.filter(issue => issue.id === undefined || issue.locale === baseLocale),
+    keyUsage: { status: usage ? usage.blocked ? 'partial' as const : 'reported' as const : 'not-provided' as const,
+      diagnostics: usage?.diagnostics ?? [] } };
+}
+
+export function printCatalogReviewReport(report: ReturnType<typeof createCatalogReviewReport>) {
+  const lines: string[] = [];
+  for (const change of report.changes) {
+    lines.push(`${change.sourceChange} ${change.key}`);
+    for (const target of change.locales) {
+      const reasons = new Set([...target.tasks.map(task => task.reason), ...target.diagnostics.map(issue => issue.code),
+        ...target.conflicts.map(conflict => conflict.code)]);
+      lines.push(`  ${target.locale} ${target.approval}${reasons.size ? ` (${[...reasons].join(', ')})` : ''}`);
+    }
+    for (const { kind, location: where } of change.usages)
+      lines.push(`  ${kind} ${where.file}${where.line === undefined ? '' : `:${where.line}${where.column === undefined ? '' : `:${where.column}`}`}`);
+  }
+  for (const issue of report.diagnostics) lines.push(`${issue.severity} ${issue.code} ${issue.sourceName}: ${issue.message}`);
+  for (const issue of report.keyUsage.diagnostics) lines.push(`usage ${issue.code}${issue.key ? ` ${issue.key}` : ''}: ${issue.message}`);
+  lines.push(`[saylo:review-report] ${report.changes.length} key(s), ${report.summary.conflicts} conflict(s), key usage ${report.keyUsage.status}, blocked=${report.blocked}.`);
+  return lines.join('\n');
+}
