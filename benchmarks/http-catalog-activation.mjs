@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { parseCatalog } from '@0disoft/saylo-core';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
-import { CatalogRegistry } from '../packages/vite/dist/catalog-registry.js';
-import { buildReleaseAssets, createReleaseContract } from '../packages/vite/dist/catalog-release-build.js';
+import { createActivationFixture } from './http-catalog-activation-fixture.mjs';
 
 const { values } = parseArgs({ options: {
   format: { type: 'string', default: 'v2' }, samples: { type: 'string', default: '20' },
@@ -22,22 +20,13 @@ assert.ok(format === 'v1' || format === 'v2', 'Use --format v1 or v2.');
 const samples = integer(values.samples, 'samples', 1, 100);
 const delayMs = integer(values['delay-ms'], 'delay-ms', 0, 100);
 const verificationConcurrency = values.concurrency === undefined ? undefined : integer(values.concurrency, 'concurrency', 1, 32);
-const locales = ['en', 'fr', 'ja', 'ko'], namespaces = 16, messages = 32;
+const { contract, catalogs, messagesPerCatalog, release } = createActivationFixture(format);
 const origin = 'https://catalog.test/';
 const pointer = new URL('current.json', origin).href;
 
-const catalog = (locale, namespace, changed = false) => parseCatalog(JSON.stringify(Object.fromEntries(
-  Array.from({ length: messages }, (_, i) => [`key${i}`,
-    `${locale} ${namespace} ${i} • ${changed && i === 0 ? 'Updated' : 'Original'} for {name}`]))),
-{ locale, namespace });
-const original = locales.flatMap(locale => Array.from({ length: namespaces }, (_, i) => catalog(locale, `section-${i}`)));
-const changed = original.map(entry => entry.locale === 'fr' && entry.namespace === 'section-0'
-  ? catalog(entry.locale, entry.namespace, true) : entry);
-const contract = createReleaseContract(new CatalogRegistry('bench', 'en', original).manifest(), 'fr', undefined, true, false);
 const bodies = new Map();
 const validators = new Map();
-function stage(catalogs) {
-  const release = buildReleaseAssets(catalogs, contract, format);
+function stage(release) {
   const manifest = new URL(release.manifestPath, origin);
   for (const [file, body] of release.blobs) bodies.set(new URL(file, manifest).href, Buffer.from(body));
   for (const [file, body] of release.sharedBlobs) {
@@ -47,7 +36,7 @@ function stage(catalogs) {
   }
   return { manifest: manifest.href, etag: '"' + release.releaseId + '"' };
 }
-const before = stage(original), after = stage(changed);
+const before = stage(release()), after = stage(release('Updated'));
 const oldPair = JSON.parse(bodies.get(before.manifest)).assets.find(asset => asset.key.locale === 'fr' && asset.key.namespace === 'section-0');
 const oldArtifact = (format === 'v2' ? new URL('blobs/' + oldPair.sha256 + '.json', origin)
   : new URL(oldPair.sha256 + '.json', before.manifest)).href;
@@ -87,7 +76,7 @@ async function sample() {
     flight = { bytes: 0, requests: 0, peakBytes: 0, peakRequests: 0 };
     assert.equal((await manager.refresh()).manifestUrl, expected.manifest);
     assert.equal(event.outcome, outcome);
-    if (outcome === 'activated') assert.equal(event.activationMetrics.requests, original.length + 1);
+    if (outcome === 'activated') assert.equal(event.activationMetrics.requests, catalogs + 1);
     return { durationMs: event.durationMs, work: event.activationMetrics, peakBytes: flight.peakBytes, peakRequests: flight.peakRequests };
   }
   const cold = await refresh('activated', before);
@@ -95,7 +84,7 @@ async function sample() {
   assert.equal(unchanged.work, undefined);
   selected = after;
   const updated = await refresh('activated', after);
-  if (values['conditional-blobs'] && format === 'v2') assert.equal(updated.work.notModifiedResponses, original.length - 1);
+  if (values['conditional-blobs'] && format === 'v2') assert.equal(updated.work.notModifiedResponses, catalogs - 1);
   selected = before;
   broken = true;
   const retained = await refresh('retained', after);
@@ -121,5 +110,5 @@ for (const name of Object.keys(observations[0])) {
 }
 console.log(JSON.stringify({ format, samples, delayMs, conditionalBlobs: values['conditional-blobs'] ?? false,
   concurrency: verificationConcurrency ?? 'default',
-  node: process.version, platform: process.platform, catalogs: original.length, messagesPerCatalog: messages,
+  node: process.version, platform: process.platform, catalogs, messagesPerCatalog,
   processPeakRssKiB: process.resourceUsage().maxRSS, stages }, null, 2));

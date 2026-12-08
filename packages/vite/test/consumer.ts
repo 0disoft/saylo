@@ -2,7 +2,7 @@ import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
 import { connectDev, createStaticCatalogSource, createSupportReport, createSupportRecorder } from '@0disoft/saylo-vite/client';
 import type { DevSyncState } from '@0disoft/saylo-vite/client';
 import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
-import type { CatalogReleaseContract } from '@0disoft/saylo-vite/http';
+import type { CatalogReleaseContract, HttpCatalogActivationReadLimits } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
 import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
@@ -14,14 +14,15 @@ import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:sa
 saylo({ localesDir: './locales', baseLocale: 'ko', astRuntime: true, requireCompleteTranslations: true, typegen: { outFile: 'generated.d.ts' } });
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: 32 });
 declare const contract: CatalogReleaseContract;
-createHttpCatalogDeployment(contract, { verificationConcurrency: 4, onActivationMetrics: metrics => {
+const activationReadLimits: HttpCatalogActivationReadLimits = { maxArtifactBytes: 1024, maxTotalBytes: 32_768 };
+createHttpCatalogDeployment(contract, { verificationConcurrency: 4, activationReadLimits, onActivationMetrics: metrics => {
   console.log(metrics.decodedCatalogs);
 } });
 createHttpCatalogPointer(contract, 'https://catalog.example/current.json', {
-  activationMetrics: true, verificationConcurrency: 4, onRefresh(event) {
+  activationMetrics: true, verificationConcurrency: 4, activationReadLimits, onRefresh(event) {
     const metrics: HttpCatalogActivationMetrics | undefined = event.activationMetrics;
     if (metrics) {
-      console.log(metrics.receivedBytes);
+      console.log(metrics.receivedBytes, metrics.readLimitExceeded);
       // @ts-expect-error activation measurements are immutable observations
       metrics.requests++;
     }

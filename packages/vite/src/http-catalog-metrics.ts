@@ -1,7 +1,10 @@
 /** Aggregate work for a single activation. Stage times are cumulative across requests. */
 export interface HttpCatalogActivationMetrics {
   readonly requests: number;
+  /** Artifact body bytes delivered by fetch. With read limits, includes the chunk that crossed a limit. */
   readonly receivedBytes: number;
+  /** First configured read limit exceeded in the attempt, if any. */
+  readonly readLimitExceeded?: 'artifact' | 'activation';
   /** HTTP 304 responses on v2 reads when the conditional blob cache is enabled. Includes fallback cases. */
   readonly notModifiedResponses?: number;
   /** Encoded bytes retained by a successful conditional activation. Zero on failure. */

@@ -11,6 +11,10 @@ import { createStaticCatalogSource } from './static-catalog-source.js';
 import { createActivationMeasurement, measureCatalogStage } from './http-catalog-metrics.js';
 import type { ActivationMeasurement, HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
+import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
+import type { HttpCatalogActivationReadLimits } from './http-catalog-read-budget.js';
+
+export type { HttpCatalogActivationReadLimits } from './http-catalog-read-budget.js';
 export type { CatalogReleaseContract } from './catalog-release.js';
 export type { HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
@@ -54,6 +58,8 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
   readonly decodedCatalogCache?: HttpCatalogDecodeCacheOptions | false;
   /** Revalidate verified v2 blob bytes with strong ETags. Defaults to false. */
   readonly conditionalBlobCache?: HttpCatalogConditionalBlobCacheOptions | false;
+  /** Optional limits on streamed artifact bodies read by one server activation. */
+  readonly activationReadLimits?: HttpCatalogActivationReadLimits;
   /** Observe work completed by each actual activation attempt. The observer is not awaited. */
   readonly onActivationMetrics?: (metrics: HttpCatalogActivationMetrics) => void | Promise<void>;
 }
@@ -68,6 +74,7 @@ interface BlobRevalidation {
   stage(url: string, blob: CachedBlob): void;
 }
 interface Activation {
+  budget: ReturnType<typeof createActivationReadBudget> | undefined;
   blobs?: BlobRevalidation | undefined;
   read: ((url: string, bytes: ArrayBuffer) => ParsedCatalog) | undefined;
   metrics: ActivationMeasurement | undefined;
@@ -104,7 +111,7 @@ async function matchesDigest(bytes: ArrayBuffer, digest: string, signal?: AbortS
 }
 
 async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal,
-  metrics?: ActivationMeasurement, revalidation?: BlobRevalidation): Promise<ArrayBuffer> {
+  metrics?: ActivationMeasurement, revalidation?: BlobRevalidation, budget?: Activation['budget']): Promise<ArrayBuffer> {
   const urlKey = url.href;
   const cached = revalidation?.previous?.get(urlKey);
 
@@ -124,8 +131,8 @@ async function readArtifact(url: URL, digest: string, request: typeof fetch, sig
         try { await response.body?.cancel(); } catch { /* Keep the HTTP status. */ }
         throw new CatalogLoadError('CATALOG_HTTP_STATUS', `Catalog release request returned HTTP ${response.status}.`);
       }
-      const bytes = await response.arrayBuffer();
-      if (metrics) metrics.receivedBytes += bytes.byteLength;
+      const bytes = await (budget ? budget.read(response, signal) : response.arrayBuffer());
+      if (metrics && !budget) metrics.receivedBytes += bytes.byteLength;
       return { response, bytes };
     } finally {
       if (metrics && started !== undefined) metrics.downloadMs += performance.now() - started;
@@ -207,7 +214,7 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const metrics = activation?.metrics;
-  const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics), metrics);
+  const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics, undefined, activation?.budget), metrics);
   const { format, manifest, boot, pairs } = measureCatalogStage(metrics, 'validationMs', () => {
     const document = readCatalogReleaseDocument(payload);
     if (document.format === 'v2' && !url.pathname.endsWith('/' + releaseManifestPath(digest)))
@@ -225,7 +232,8 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
       const metrics = activation?.metrics;
-      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics, shared ? activation?.blobs : undefined);
+      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics, shared ? activation?.blobs : undefined,
+        activation?.budget);
       let catalog: ParsedCatalog;
       if (shared) {
         catalog = activation?.read?.(assetUrl.href, bytes) ?? decodeArtifact(parseArtifact(bytes, metrics) as CompactCatalog, metrics);
@@ -256,7 +264,8 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
   const { activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
-    conditionalBlobCache = false, onActivationMetrics, ...release } = options;
+    conditionalBlobCache = false, activationReadLimits, onActivationMetrics, ...release } = options;
+  const readLimits = readActivationLimits(activationReadLimits);
   if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
     throw new TypeError('verificationOrder must be base-first or namespace.');
   const concurrency = readCatalogVerificationConcurrency(verificationConcurrency);
@@ -292,7 +301,8 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       const staged = reuseDecoded ? stageDecodedCatalogs(decoded, maxDecodedEntries, maxEncodedBytes, metrics) : undefined;
       const stagedBlobs = reuseBlobs ? new Map<string, CachedBlob>() : undefined;
       let indexedBlobBytes = 0;
-      const activation: Activation = { read: staged?.read, metrics };
+      const budget = readLimits ? createActivationReadBudget(readLimits, metrics) : undefined;
+      const activation: Activation = { budget, read: staged?.read, metrics };
       if (stagedBlobs) {
         if (metrics) { metrics.notModifiedResponses = 0; metrics.cachedBlobBytes = 0; }
         activation.blobs = { previous: blobs, stage(url, blob) {
@@ -318,6 +328,7 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
         throw error;
       } finally {
         // Pinned sources keep their own lazy loaders. Detach this activation's staging state.
+        activation.budget = undefined;
         activation.read = undefined;
         activation.blobs = undefined;
         activation.metrics = undefined;

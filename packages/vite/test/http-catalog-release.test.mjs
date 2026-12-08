@@ -659,6 +659,139 @@ test('conditional v2 activation revalidates shared blobs over real HTTP', async 
   assert.equal(metrics.at(-1).notModifiedResponses, 2);
 });
 
+test('a stream without Content-Length is cancelled at the artifact limit and can be retried', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.add(await f.publish());
+  const badUrl = new URL(JSON.parse(f.blobs.get(b)).assets.find(asset => asset.key.locale === 'en').sha256 + '.json', b).href;
+  const limit = Math.max(...[...f.blobs.values()].map(body => Buffer.byteLength(body)));
+  const aborted = Promise.withResolvers();
+  let oversized = false;
+  const server = createServer((request, response) => {
+    const key = new URL(request.url, origin).href;
+    if (oversized && key === badUrl) {
+      response.on('close', () => aborted.resolve());
+      response.writeHead(200);
+      response.write(Buffer.alloc(limit, 'x'));
+      response.write('x');
+    } else response.end(f.blobs.get(key));
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const originUrl = 'http://127.0.0.1:' + server.address().port;
+  const url = key => new URL(new URL(key).pathname, originUrl);
+  const metrics = [];
+  const deployment = createHttpCatalogDeployment(f.contract, { activationReadLimits: { maxArtifactBytes: limit },
+    onActivationMetrics: result => metrics.push(result) });
+  const original = await deployment.activate(url(f.a));
+  assert.equal(metrics.at(-1).readLimitExceeded, undefined);
+  oversized = true;
+  await assert.rejects(deployment.activate(url(b)), { code: 'CATALOG_ARTIFACT_LIMIT' });
+  const notice = AbortSignal.timeout(2000);
+  await Promise.race([aborted.promise, new Promise((_, reject) =>
+    notice.addEventListener('abort', () => reject(notice.reason), { once: true }))]);
+  assert.equal(deployment.readActive(), original);
+  assert.equal(metrics.at(-1).readLimitExceeded, 'artifact');
+  assert.ok(metrics.at(-1).receivedBytes > limit);
+  oversized = false;
+  assert.equal((await deployment.activate(url(b))).manifestUrl, url(b).href);
+  assert.equal(metrics.at(-1).readLimitExceeded, undefined);
+});
+
+test('one activation budget accounts for parallel reads and the manifest, cancels siblings and resets for retry', async t => {
+  const f = await fixture(t);
+  const size = manifest => {
+    const body = f.blobs.get(manifest);
+    return Buffer.byteLength(body) + JSON.parse(body).assets.reduce((sum, asset) =>
+      sum + Buffer.byteLength(f.blobs.get(new URL(asset.sha256 + '.json', manifest).href)), 0);
+  };
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.add(await f.publish());
+  const budget = size(b);
+  assert.equal(size(f.a), budget);
+  const basePaths = new Set(JSON.parse(f.blobs.get(b)).assets.filter(asset => asset.key.locale === 'ko')
+    .map(asset => new URL(asset.sha256 + '.json', b).href));
+  assert.equal(basePaths.size, 2);
+  const pointer = new URL('current.json', origin).href;
+  const streams = [], canceled = new Set(), metrics = [];
+  let selected = f.a, burst = false;
+  const manager = createHttpCatalogPointer(f.contract, pointer, {
+    activationReadLimits: { maxTotalBytes: budget }, verificationConcurrency: 2,
+    activationMetrics: true, onRefresh(event) { metrics.push(event); },
+    async fetch(url) {
+      if (url.href === pointer) return Response.json({ manifest: selected });
+      if (!burst || !basePaths.has(url.href)) return new Response(f.blobs.get(url.href));
+      return new Response(new ReadableStream({
+        start(controller) {
+          streams.push(controller);
+          if (streams.length === 2) {
+            const half = Math.floor((budget - Buffer.byteLength(f.blobs.get(b))) / 2) + 1;
+            for (const stream of streams) stream.enqueue(new Uint8Array(half));
+          }
+        },
+        cancel() { canceled.add(url.href); },
+      }));
+    },
+  });
+  assert.equal((await manager.refresh()).manifestUrl, f.a);
+  assert.equal(metrics.at(-1).activationMetrics.receivedBytes, budget);
+  selected = b;
+  burst = true;
+  assert.equal((await manager.refresh()).manifestUrl, f.a);
+  assert.deepEqual(canceled, basePaths);
+  assert.equal(metrics.at(-1).outcome, 'retained');
+  assert.equal(metrics.at(-1).errorCode, 'CATALOG_ACTIVATION_LIMIT');
+  assert.equal(metrics.at(-1).activationMetrics.readLimitExceeded, 'activation');
+  assert.equal(metrics.at(-1).activationMetrics.requests, 3);
+  assert.ok(metrics.at(-1).activationMetrics.receivedBytes > budget);
+  burst = false;
+  assert.equal((await manager.refresh()).manifestUrl, b);
+  assert.equal(metrics.at(-1).activationMetrics.receivedBytes, budget);
+  assert.equal(metrics.at(-1).activationMetrics.readLimitExceeded, undefined);
+  for (const maxArtifactBytes of [-1, NaN, 1.5, Infinity]) {
+    assert.throws(() => createHttpCatalogDeployment(f.contract, { activationReadLimits: { maxArtifactBytes } }), /maxArtifactBytes/);
+  }
+  assert.throws(() => createHttpCatalogDeployment(f.contract, { activationReadLimits: { maxTotalBytes: '1000' } }), /maxTotalBytes/);
+});
+
+test('v2 read limits count conditional fallbacks and exclude verified cached bodies from the activation budget', async t => {
+  const f = await fixture(t);
+  const a = await f.publish({ releaseFormat: 'v2' });
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v2' });
+  const files = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const aManifest = await files.readArtifact(a.manifestPath);
+  const assets = JSON.parse(aManifest).assets;
+  const total = aManifest.byteLength + (await Promise.all(assets.map(({ sha256 }) =>
+    files.readArtifact('blobs/' + sha256 + '.json')))).reduce((sum, body) => sum + body.byteLength, 0);
+  const metrics = [], requests = [];
+  let mismatched304 = false;
+  const deployment = createHttpCatalogDeployment(f.contract, { activationReadLimits: { maxTotalBytes: total },
+    conditionalBlobCache: {}, onActivationMetrics: event => metrics.push(event),
+    async fetch(url, init) {
+      const file = url.pathname.slice(1);
+      const body = await files.readArtifact(file);
+      const etag = '"' + hash(body) + '"';
+      const conditional = file.startsWith('blobs/') && new Headers(init.headers).get('if-none-match') === etag;
+      requests.push({ file, conditional });
+      return conditional ? new Response(null, { status: 304, headers: { etag: mismatched304 ? '"changed"' : etag } })
+        : new Response(body, { headers: { etag } });
+    },
+  });
+  const open = release => deployment.activate(new URL(release.manifestPath, origin));
+  await open(a);
+  assert.equal(metrics.at(-1).receivedBytes, total);
+  await open(b);
+  assert.equal(metrics.at(-1).notModifiedResponses, assets.length - 1);
+  assert.ok(metrics.at(-1).receivedBytes < total);
+  mismatched304 = true;
+  requests.length = 0;
+  await open(a);
+  assert.equal(metrics.at(-1).notModifiedResponses, assets.length - 1);
+  assert.equal(metrics.at(-1).receivedBytes, total);
+  assert.equal(requests.length, 2 * assets.length);
+});
+
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {
   const f = await fixture(t);
   const a = await f.publish();

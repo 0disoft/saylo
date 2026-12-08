@@ -150,6 +150,23 @@ For v2 activation, the deployment can reuse immutable decoded catalogs from the 
 
 The index uses weak references, with a default limit of 64 entries and 4 MiB of encoded input per verified release. These limits are separate from the active source's `maxCachedCatalogs`. Use `decodedCatalogCache: { maxEntries, maxEncodedBytes }` on the deployment or pointer manager to tune the index. Set `decodedCatalogCache: false`, or set either limit to zero, to disable reuse. Standalone release opens and promotion use their own verification paths.
 
+### Bound server activation downloads
+
+Set either or both limits on `createHttpCatalogDeployment` or `createHttpCatalogPointer`.
+
+```js
+const deployment = createHttpCatalogDeployment(contract, {
+  activationReadLimits: { maxArtifactBytes: 2 * 1024 ** 2, maxTotalBytes: 10 * 1024 ** 2 },
+  onActivationMetrics(metrics) {
+    console.log(metrics.receivedBytes, metrics.readLimitExceeded)
+  },
+})
+```
+
+`maxArtifactBytes` caps one body, including the release manifest. `maxTotalBytes` shares a budget across the manifest and concurrent catalog reads in one activation. Both accept nonnegative integers in bytes. The limits are unset by default. Saylo counts the bytes delivered by Fetch after any HTTP decompression. It enforces the limits on each stream chunk even when a server omits `Content-Length`. Bytes acknowledged by a verified `304` come from the retained cache and use no download budget. A full GET after an unusable `304` consumes the budget normally.
+
+On excess, Saylo cancels the read and aborts sibling verification work. The deployment keeps its last verified release, and a retry gets a fresh budget. Use `CATALOG_ARTIFACT_LIMIT` or `CATALOG_ACTIVATION_LIMIT` for alerts. With metrics enabled, `readLimitExceeded` identifies the limit and `receivedBytes` includes the detected excess chunk. The pointer body, browser lazy reads, promotion and cache retention have their own paths. Process RSS also includes buffers, decoded catalogs and the runtime.
+
 ### Conditional revalidation for v2 blobs
 
 For server-side deployment or pointer refresh, set `conditionalBlobCache: {}` to retain up to 64 verified v2 blob bodies and 4 MiB of their encoded bytes from the last successful activation. Adjust the limits with `maxEntries` or `maxEncodedBytes`. The default is `false`, and either limit set to zero disables the cache. The active and staged caches can each reach the configured limits during a switch. The limit measures retained artifact bytes and excludes decoded catalogs and request working memory.
@@ -201,6 +218,27 @@ Set `activationMetrics: true` with `onRefresh` to receive an immutable `event.ac
 | `decodeMs`, `validationMs` | Accumulated text, JSON and catalog decoding time, and manifest, pair and schema checks. |
 
 Stage times can overlap. Use `activationMs` for elapsed time. A failed activation reports work recorded by the time it settles, and a pending abort can leave an incomplete stage. The counters exclude the pointer fetch and later lazy reads from already selected releases.
+
+### Compare two server instances over HTTP
+
+Build the Vite and Core workspaces first. The loopback test starts two independent Node processes for each profile. Both load the same immutable releases using real HTTP. It covers cold activation, unchanged pointer, update, incomplete upload and rollback. The report includes each process's p50 and p95, peak RSS, request counts, delivered artifact bytes and the number of incomplete uploads that retained the last verified release.
+
+```sh
+node benchmarks/http-catalog-staging.mjs --format v2 --samples 12
+node benchmarks/http-catalog-staging.mjs --format v2 --samples 12 --validators absent
+node benchmarks/http-catalog-staging.mjs --format v2 --samples 12 --validators changed
+```
+
+The first loopback command uses strong ETags. The other two exercise an origin without artifact validators and a `304` with a mismatched validator. The latter falls back to a full GET. Set `--concurrency` to compare verification settings.
+
+To run the same comparison on a staging CDN, generate a fixture directory and upload it to a dedicated prefix on that CDN. Preserve the relative paths and serve missing files as HTTP 404. Use a fresh prefix if replacing a previous run's fixtures. The runner selects immutable pointer files for each scenario, so it can assess correctness without repeatedly overwriting a shared staging pointer.
+
+```sh
+node benchmarks/http-catalog-staging.mjs --format v2 --prepare .release/staging-v2
+node benchmarks/http-catalog-staging.mjs --format v2 --samples 12 --origin https://staging.example/saylo-fixtures/
+```
+
+The trailing slash identifies the fixture directory. The report records cache status headers if the CDN provides them. Keep the sample count, concurrency, fixture format and client location fixed when comparing runs. A local cache simulation measures client behavior. CDN hit rates and cross-region latency depend on the staging setup.
 
 ### Compare verification concurrency locally
 
