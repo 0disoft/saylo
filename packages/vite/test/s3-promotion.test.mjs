@@ -50,6 +50,63 @@ function releases() {
 const releaseObjects = release => [...release.sharedBlobs, ...[...release.blobs].map(([name, body]) =>
   [`releases/${release.releaseId}/${name}`, body])];
 
+test('promotion cancels an oversized storage stream and reports the failing object without writing the pointer', async () => {
+  const { contract, a } = releases();
+  const base = new URL('https://s3.example.test/streaming/');
+  let pulls = 0, cancelled = false;
+  const calls = [];
+  const store = createS3CatalogPromotionStore({ baseUrl: base, async fetch(url, init) {
+    calls.push([url.pathname, init.method ?? 'GET']);
+    if (url.pathname.endsWith('/current.json')) return new Response(null, { status: 404 });
+    return new Response(new ReadableStream({
+      pull(controller) { pulls++; controller.enqueue(new Uint8Array(4)); },
+      cancel() { cancelled = true; },
+    }));
+  } });
+  const reports = [];
+  await assert.rejects(planCatalogPromotion({ store, contract, verificationReadLimits: { maxArtifactBytes: 3 },
+    onVerification: report => reports.push(report) }, a.manifestPath), { code: 'CATALOG_ARTIFACT_LIMIT' });
+  assert.ok(cancelled);
+  assert.ok(pulls <= 2);
+  assert.deepEqual(calls.map(([, method]) => method), ['GET', 'GET']);
+  assert.equal(reports[0].root.receivedBytes, 4);
+  assert.equal(reports[0].profiles[0].failure.artifact, a.manifestPath);
+});
+
+test('a buffered legacy store honors the attempt deadline and total read budget before CAS', async t => {
+  const { contract, a } = releases();
+  const objects = new Map(releaseObjects(a));
+  const reports = [];
+  let swaps = 0, stopped;
+  const store = { id: 'buffered', readPointer: async () => ({ revision: null, manifest: null }),
+    async readArtifact(file, signal) {
+      if (!stopped && file === a.manifestPath) {
+        stopped = signal;
+        await new Promise(resolve => { const timer = setTimeout(resolve, 600); t.after(() => clearTimeout(timer)); });
+      }
+      const text = objects.get(file);
+      return text === undefined ? undefined : Buffer.from(text);
+    },
+    async compareAndSwap() { swaps++; throw new Error('Unexpected pointer write'); },
+  };
+  const manifestSize = Buffer.byteLength(objects.get(a.manifestPath));
+  const options = { store, contract, onVerification: report => reports.push(report) };
+  const baseline = { ...options, store: { ...store, async readArtifact(file) {
+    const text = objects.get(file);
+    return text === undefined ? undefined : Buffer.from(text);
+  } } };
+  const plan = await planCatalogPromotion(baseline, a.manifestPath);
+  await assert.rejects(applyCatalogPromotion({ ...baseline, verificationReadLimits: { maxTotalBytes: manifestSize } }, plan),
+    { code: 'CATALOG_PROMOTION_LIMIT' });
+  const limited = reports.at(-1);
+  assert.equal(limited.outcome, 'rejected');
+  assert.equal(limited.profiles[0].failure.stage, 'catalogs');
+  assert.ok(limited.profiles[0].receivedBytes > 0);
+  await assert.rejects(applyCatalogPromotion({ ...options, verificationTimeoutMs: 150 }, plan), { code: 'TIMEOUT' });
+  assert.ok(stopped?.aborted);
+  assert.equal(swaps, 0);
+});
+
 test('S3 storage listing follows opaque continuation tokens and protects manifests across pages', async () => {
   const { a, b } = releases();
   const base = new URL('https://s3.example.test/tenant/catalogs/');

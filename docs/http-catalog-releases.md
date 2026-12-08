@@ -209,6 +209,18 @@ Pass `verificationOrder: 'namespace'` to the deployment or pointer manager to ma
 
 Set `verificationConcurrency` to an integer from 1 through 32 on a deployment, pointer manager or promotion. It defaults to 8 concurrent pair loads. The manifest is fetched first with its own request deadline. For the local promotion CLI, use `--verification-concurrency 4` with `plan`, `apply` or `rollback`. This setting controls verification work outside the saved plan and receipt, so the apply job can choose its own limit. Promotion checks all bases before translations. Timeouts, aborts, integrity checks and compare-and-swap rules apply at every limit.
 
+### Set promotion read limits and inspect verification
+
+Coordinated promotion reads and verifies the v3 root once per attempt. Shared indexes and catalog payloads reuse SHA-256-verified data in a cache capped at 128 entries and 8 MiB of encoded content. A cache miss reads the object from the destination again. Each app still validates its namespace and locale pairs, schema, completeness, reviews, and message registry under its own contract. Plan, apply, and rollback use separate caches, so a saved plan provides no proof of a later destination read.
+
+```sh
+saylo-catalog-release plan --store catalog-origin --profiles profiles.json --manifest <release-manifest> --verification-max-artifact-bytes 2097152 --verification-max-total-bytes 10485760 --verification-timeout-ms 30000 --verification-report > plan.json
+```
+
+The API options are `verificationReadLimits` with `maxArtifactBytes` and `maxTotalBytes`, and `verificationTimeoutMs`. The limits count physical artifact reads, including the descriptor and bytes observed in the chunk or buffered result that exceeded a limit. Cached reads use no byte budget. The file and S3 stores stream bodies when limits are set, and verification cancels reads on excess. Existing adapters that only implement `readArtifact` enforce limits once the buffer arrives. Adapters can optionally implement `openArtifact` to support cancellation during the read. An exceeded limit reports `CATALOG_ARTIFACT_LIMIT` for one object or `CATALOG_PROMOTION_LIMIT` for the attempt. The verification deadline covers catalog and policy checks and excludes the pointer read and compare-and-swap.
+
+`--verification-report` writes a versioned JSON event to stderr for each attempted verification. The CLI still writes its saved plan or receipt to stdout, and failures keep their existing exit behavior. The API's `onVerification` receives the same event. It contains the root and per-profile counts for destination reads, reused objects and received bytes, and the stage, error code and relative artifact path when available. It reports verification outcome even if a later pointer write conflicts, and observer errors have no effect on the operation.
+
 For v2 activation, the deployment can reuse immutable decoded catalogs from the last verified release when the full blob URL matches. Every candidate blob still goes through fetch and SHA-256 verification, and the candidate's catalog pairs and schema contracts are checked before the switch. An absent or corrupted shared blob still blocks activation.
 
 The index uses weak references, with a default limit of 64 entries and 4 MiB of encoded input per verified release. These limits are separate from the active source's `maxCachedCatalogs`. Use `decodedCatalogCache: { maxEntries, maxEncodedBytes }` on the deployment or pointer manager to tune the index. Set `decodedCatalogCache: false`, or set either limit to zero, to disable reuse. Standalone release opens and promotion use their own verification paths.

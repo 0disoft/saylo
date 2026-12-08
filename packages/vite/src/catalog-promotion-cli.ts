@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { applyCatalogPromotion, applyCatalogRollout, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   readCatalogReleaseInventory } from './catalog-promotion.js';
-import type { CatalogPromotionProfile } from './catalog-promotion.js';
+import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
@@ -28,12 +28,27 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --message-registry <file.json>                    Persistent identities for a managed app contract.
   --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
   --verification-concurrency <1-32>                Concurrent catalog reads for plan, apply or rollback (default 8).
+  --verification-max-artifact-bytes <bytes>        Cap an individual artifact read.
+  --verification-max-total-bytes <bytes>           Cap physical artifact reads in one verification.
+  --verification-timeout-ms <ms>                   Set an optional verification deadline.
+  --verification-report                            Write a JSON verification report to stderr.
   --help, -h                                        Show this help.
 
 The local store uses current.json and immutable files under releases/ and, for v2 and v3, blobs/.
 The inventory reads manifests and any namespace indexes. Promotion verifies object availability and integrity before apply changes the pointer.`;
 
 const readJson = async (file: string) => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+
+const verificationFlags = ['verification-concurrency', 'verification-max-artifact-bytes', 'verification-max-total-bytes',
+  'verification-timeout-ms', 'verification-report'] as const;
+
+function readInteger(value: string | undefined, name: string, minimum: number) {
+  if (value === undefined) return;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum)
+    throw new TypeError(`--${name} must be a safe integer of at least ${minimum}.`);
+  return number;
+}
 
 async function readProfiles(file: string): Promise<CatalogPromotionProfile[]> {
   const data = await readJson(file) as { format?: unknown; profiles?: unknown } | null;
@@ -58,6 +73,8 @@ async function main(args: readonly string[]) {
     store: { type: 'string' }, contract: { type: 'string' }, profiles: { type: 'string' }, reviews: { type: 'string' },
     'message-registry': { type: 'string' }, manifest: { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
+    'verification-max-artifact-bytes': { type: 'string' }, 'verification-max-total-bytes': { type: 'string' },
+    'verification-timeout-ms': { type: 'string' }, 'verification-report': { type: 'boolean' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'retain-rollout-receipt': { type: 'string', multiple: true },
     'fail-on-incomplete': { type: 'boolean' },
@@ -65,6 +82,8 @@ async function main(args: readonly string[]) {
   } });
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
+  if (command !== 'plan' && command !== 'apply' && command !== 'rollback' && verificationFlags.some(flag => values[flag] !== undefined))
+    throw new TypeError('Verification options are only supported by plan, apply and rollback.');
   const age = values['minimum-age-ms'];
   if (positionals.length === 1 && command === 'storage-list') {
     if (!values.store || Object.keys(values).some(name => name !== 'store'))
@@ -74,7 +93,7 @@ async function main(args: readonly string[]) {
   }
   if (positionals.length === 1 && command === 'retention') {
     if (!values.store || !values.listing || age === undefined ||
-        (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'manifest', 'against', 'verification-concurrency'] as const)
+        (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'manifest', 'against'] as const)
           .some(name => values[name] !== undefined))
       throw new TypeError('retention requires --store, --listing and --minimum-age-ms; see --help for pin options.');
     if (!/^\d+$/.test(age)) throw new TypeError('--minimum-age-ms must be a nonnegative safe integer.');
@@ -94,7 +113,7 @@ async function main(args: readonly string[]) {
     throw new TypeError('Listing, retention age, pin, and incomplete-evidence options are only supported by retention.');
   if (positionals.length === 1 && command === 'inventory') {
     if (!values.store || !values.manifest ||
-        (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'verification-concurrency'] as const).some(name => values[name] !== undefined))
+        (['contract', 'reviews', 'message-registry', 'plan', 'receipt'] as const).some(name => values[name] !== undefined))
       throw new TypeError('inventory requires --store and --manifest, with optional --against.');
     const store = await createFileCatalogPromotionStore(values.store);
     console.log(JSON.stringify(await readCatalogReleaseInventory(store, values.manifest,
@@ -114,7 +133,18 @@ async function main(args: readonly string[]) {
   if (limit !== undefined && !/^\d+$/.test(limit))
     throw new TypeError('--verification-concurrency must be an integer between 1 and 32.');
   const verificationConcurrency = limit === undefined ? undefined : readCatalogVerificationConcurrency(Number(limit));
+  const maxArtifactBytes = readInteger(values['verification-max-artifact-bytes'], 'verification-max-artifact-bytes', 0);
+  const maxTotalBytes = readInteger(values['verification-max-total-bytes'], 'verification-max-total-bytes', 0);
+  const verificationTimeoutMs = readInteger(values['verification-timeout-ms'], 'verification-timeout-ms', 1);
+  const verification: CatalogPromotionVerificationOptions = {
+    ...(maxArtifactBytes === undefined && maxTotalBytes === undefined ? {} : { verificationReadLimits: {
+      ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }), ...(maxTotalBytes === undefined ? {} : { maxTotalBytes }),
+    } }),
+    ...(verificationTimeoutMs === undefined ? {} : { verificationTimeoutMs }),
+    ...(values['verification-report'] ? { onVerification: report => console.error(JSON.stringify(report)) } : {}),
+  };
   const common = { store: await createFileCatalogPromotionStore(values.store),
+    ...verification,
     ...(verificationConcurrency === undefined ? {} : { verificationConcurrency }) };
   if (values.profiles) {
     const options = { ...common, profiles: await readProfiles(values.profiles) };

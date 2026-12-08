@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CatalogLoadError } from '@0disoft/saylo-core';
+import type { CatalogSource } from '@0disoft/saylo-core';
 import { validateBuildCatalogs } from './build-validation.js';
 import type { CatalogFile } from './catalog-files.js';
 import { CONTRACT_FORMAT } from './catalog-release.js';
@@ -11,8 +12,12 @@ import { readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { selectMessageProject } from './catalog-release-build.js';
 import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import { openHttpCatalogRelease } from './http-catalog-source.js';
-import type { HttpCatalogRelease } from './http-catalog-source.js';
 import { catalogContractIdentity, isRevisionDocument, readRevisionProfiles } from './catalog-revision-document.js';
+import { openRevisionPayload } from './http-catalog-revision.js';
+import { releaseManifestDigest } from './catalog-release-layout.js';
+import { timeoutDuration } from './scheduling.js';
+import { createPromotionVerification } from './catalog-promotion-verification.js';
+import type { CatalogPromotionVerificationOptions } from './catalog-promotion-verification.js';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest as assertManifest,
   samePointer, stalePointer as stale } from './catalog-promotion-pointer.js';
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
@@ -22,6 +27,7 @@ export { readCatalogReleaseInventory } from './catalog-release-inventory.js';
 export type { CatalogReleaseInventory } from './catalog-release-inventory.js';
 export { planCatalogRetention } from './catalog-retention.js';
 export type { CatalogRetentionOptions, CatalogRetentionPlan, CatalogStorageListing } from './catalog-retention.js';
+export type { CatalogPromotionReadLimits, CatalogPromotionVerificationOptions, CatalogPromotionVerificationReport } from './catalog-promotion-verification.js';
 export { collectFileCatalogStorageListing, collectS3CatalogStorageListing } from './catalog-storage-listing.js';
 export type { S3CatalogStorageListingOptions, S3CatalogStoragePage } from './catalog-storage-listing.js';
 
@@ -29,6 +35,8 @@ export interface CatalogPromotionStore {
   readonly id: string;
   readPointer(): Promise<CatalogPointer>;
   readArtifact(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
+  /** Optional byte stream for bounded artifact reads. The consumer cancels on failure or abort. */
+  openArtifact?(relativePath: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | undefined>;
   /** Compare the expected revision and replace the pointer as one operation. */
   compareAndSwap(expected: CatalogPointer, manifest: string, signal?: AbortSignal): Promise<CatalogPointer>;
 }
@@ -47,7 +55,7 @@ export interface CatalogPromotionReceipt {
   readonly current: CatalogPointer;
 }
 
-interface PromotionStoreOptions {
+interface PromotionStoreOptions extends CatalogPromotionVerificationOptions {
   readonly store: CatalogPromotionStore;
   readonly signal?: AbortSignal;
   /** Maximum concurrent pair reads during verification, 1–32. Defaults to 8. */
@@ -105,37 +113,55 @@ function prepareRollout(inputs: readonly CatalogPromotionProfile[]) {
 
 async function verifyCandidate(options: PromotionStoreOptions, manifest: string, profiles: readonly CatalogPromotionProfile[],
   contractIds?: readonly string[]) {
-  const { store, signal } = options;
   const concurrency = readCatalogVerificationConcurrency(options.verificationConcurrency);
   assertManifest(manifest);
-  signal?.throwIfAborted();
-  // Read one immutable root from the destination during each plan or apply.
-  // Keep this local to the attempt so apply always checks storage again.
-  let root: Uint8Array<ArrayBuffer> | undefined;
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const relativePath = new URL(String(input)).pathname.slice(1);
-    assertPromotionArtifact(relativePath);
-    if (relativePath === manifest && root) return new Response(root);
-    const body = await store.readArtifact(relativePath, init?.signal ?? undefined);
-    if (body === undefined) return new Response(null, { status: 404 });
-    const bytes = Uint8Array.from(body);
-    if (relativePath === manifest) root = bytes;
-    return new Response(bytes);
-  };
-  for (const [index, profile] of profiles.entries()) {
-    if (profile.contract.requireReviewedTranslations && !profile.reviews?.trim())
-      throw new TypeError('This catalog contract requires a review ledger.');
-    const verified = await openHttpCatalogRelease(new URL(manifest, origin), {
-      fetch, contract: profile.contract, ...(signal ? { signal } : {}),
-    });
-    if (index === 0) assertCandidateProfiles(root!, contractIds);
-    await verifyProfilePolicies(verified, profile, concurrency, signal);
+  const attempt = createPromotionVerification(options, manifest);
+  const { signal } = attempt;
+  const url = new URL(manifest, origin);
+  const releaseId = releaseManifestDigest(manifest)!;
+  try {
+    signal.throwIfAborted();
+    if (contractIds) {
+      const payload = await attempt.verified(manifest, releaseId, attempt.root);
+      assertCandidateProfiles(payload, contractIds);
+      for (const profile of profiles) {
+        const id = digest(catalogContractIdentity(profile.contract));
+        await attempt.profile(id, async (stats, stage) => {
+          if (profile.contract.requireReviewedTranslations && !profile.reviews?.trim())
+            throw new TypeError('This catalog contract requires a review ledger.');
+          const revision = await openRevisionPayload(payload, url, releaseId,
+            (asset, hash, abort) => attempt.verified(asset.pathname.slice(1), hash, stats, abort),
+            { contract: profile.contract, timeoutMs: timeoutDuration(), maxCachedCatalogs: 0 });
+          const source = await revision.openScope(revision.namespaces, signal);
+          await verifyProfilePolicies(source, profile, concurrency, stage, signal);
+        });
+      }
+    } else {
+      const profile = profiles[0]!;
+      await attempt.profile(contractId(profile.contract), async (stats, stage) => {
+        if (profile.contract.requireReviewedTranslations && !profile.reviews?.trim())
+          throw new TypeError('This catalog contract requires a review ledger.');
+        let root: Uint8Array | undefined;
+        const verified = await openHttpCatalogRelease(url, { contract: profile.contract, signal, async fetch(input, init) {
+          const path = new URL(String(input)).pathname.slice(1);
+          const body = await attempt.read(path, path === manifest ? attempt.root : stats, init?.signal ?? undefined);
+          if (path === manifest) root = body;
+          return body ? new Response(body) : new Response(null, { status: 404 });
+        } });
+        assertCandidateProfiles(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(root)));
+        await verifyProfilePolicies(verified.catalogSource, profile, concurrency, stage, signal);
+      });
+    }
+    signal.throwIfAborted();
+    attempt.report('verified');
+  } catch (error) {
+    const rejected = attempt.normalize(error);
+    attempt.report('rejected', rejected);
+    throw rejected;
   }
-  signal?.throwIfAborted();
 }
 
-function assertCandidateProfiles(bytes: Uint8Array, expected?: readonly string[]) {
-  const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+function assertCandidateProfiles(document: unknown, expected?: readonly string[]) {
   if (!isRevisionDocument(document)) {
     if (expected) throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'A catalog rollout needs a v3 revision.');
     return;
@@ -150,15 +176,18 @@ function assertCandidateProfiles(bytes: Uint8Array, expected?: readonly string[]
     throw new CatalogLoadError('CATALOG_CONTRACT', 'The catalog revision must contain exactly the app contracts in the rollout.');
 }
 
-async function verifyProfilePolicies(verified: HttpCatalogRelease, { contract, reviews, messageRegistry }: CatalogPromotionProfile,
-  concurrency: number, signal?: AbortSignal) {
+async function verifyProfilePolicies(source: CatalogSource, { contract, reviews, messageRegistry }: CatalogPromotionProfile,
+  concurrency: number, stage: (stage: 'catalogs' | 'policy') => void, signal?: AbortSignal) {
+  stage('policy');
   const registry = messageRegistry === undefined ? undefined : await readMessageRegistry(messageRegistry, undefined, signal);
   if (!!contract.messageProject !== !!registry) throw new TypeError('A managed app catalog contract requires its message registry.');
   const files: CatalogFile[] | undefined = contract.requireCompleteTranslations || contract.requireReviewedTranslations || registry ? [] : undefined;
-  await verifyCatalogPairs(verified.catalogSource, signal, files && ((catalog, index) => {
+  stage('catalogs');
+  await verifyCatalogPairs(source, signal, files && ((catalog, index) => {
     files[index] = { file: catalog.sourceName, source: '', catalog };
   }), { concurrency });
   if (files) {
+    stage('policy');
     // Keep manifest order for policy diagnostics, skipping missing pairs.
     const catalogs = files.flat();
     if (JSON.stringify(selectMessageProject(catalogs.map(file => file.catalog), contract.baseLocale, registry)) !==
@@ -301,16 +330,30 @@ export async function createFileCatalogPromotionStore(directory: string): Promis
       throw error;
     }
   }
+  async function artifactPath(relativePath: string) {
+    assertPromotionArtifact(relativePath);
+    const resolved = await realpath(path.join(root, relativePath));
+    if (path.relative(root, resolved).split(path.sep).join('/') !== relativePath || !(await lstat(resolved)).isFile())
+      throw new TypeError('Catalog artifacts must be regular files in the release directory.');
+    return resolved;
+  }
   return {
     id: root, readPointer,
     async readArtifact(relativePath, signal) {
-      assertPromotionArtifact(relativePath);
       try {
-        const file = path.join(root, relativePath);
-        const resolved = await realpath(file);
-        if (path.relative(root, resolved).split(path.sep).join('/') !== relativePath || !(await lstat(resolved)).isFile())
-          throw new TypeError('Catalog artifacts must be regular files in the release directory.');
-        return await readFile(resolved, signal ? { signal } : {});
+        return await readFile(await artifactPath(relativePath), signal ? { signal } : {});
+      } catch (error) { if (!missing(error)) throw error; }
+    },
+    async openArtifact(relativePath, signal) {
+      try {
+        const file = await artifactPath(relativePath);
+        signal?.throwIfAborted();
+        const handle = await open(file, 'r');
+        try {
+          signal?.throwIfAborted();
+          // Node and DOM declare BYOB readers differently, but the default reader yields the same bytes.
+          return handle.readableWebStream({ autoClose: true }) as unknown as ReadableStream<Uint8Array>;
+        } catch (error) { await handle.close(); throw error; }
       } catch (error) { if (!missing(error)) throw error; }
     },
     async compareAndSwap(expected, manifest, signal) {

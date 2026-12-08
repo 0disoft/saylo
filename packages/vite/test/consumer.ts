@@ -5,8 +5,9 @@ import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
 import type { CatalogReleaseContract, HttpCatalogActivationReadLimits } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
-import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
-import type { CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
+import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, planCatalogRollout, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
+import type { CatalogPromotionReadLimits, CatalogPromotionStore, CatalogPromotionVerificationReport,
+  CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
 import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:saylo';
@@ -36,6 +37,15 @@ const readOnlyStore = {
   async readPointer() { return { manifest: null, revision: null }; },
   async readArtifact() { return undefined; },
 };
+declare const promotionStore: CatalogPromotionStore;
+const verificationReadLimits: CatalogPromotionReadLimits = { maxTotalBytes: 32768 };
+void planCatalogRollout({ store: promotionStore, profiles: [{ contract }, { contract }], verificationReadLimits,
+  onVerification(report: CatalogPromotionVerificationReport) {
+    console.log(report.root.receivedBytes, report.profiles[0]?.failure?.artifact);
+    // @ts-expect-error observed read counts are immutable
+    report.root.storeReads++;
+  },
+}, 'releases/example/manifest.json');
 const retention: Promise<CatalogRetentionPlan> = planCatalogRetention(readOnlyStore, { minimumAgeMs: 86400000, listing });
 void retention.then(plan => plan.objects.find(object => object.disposition === 'protected')?.manifests);
 void collectFileCatalogStorageListing('catalog-output').then(listing =>

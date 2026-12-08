@@ -969,12 +969,36 @@ test('one rollout serves two independent SSR apps, rejects partial uploads and r
   const oldOnly = await writeCatalogRelease({ root: f.root, outDir: 'publish', ...f.profiles[0], releaseFormat: 'v3' });
   await assert.rejects(planCatalogRollout(options, oldOnly.manifestPath), /exactly the app contracts/);
   await assert.rejects(planCatalogRollout({ store, profiles: [f.profiles[0], f.profiles[0]] }, a.manifestPath), /duplicate app contracts/);
-  const aPlan = await planCatalogRollout(options, a.manifestPath);
-  assert.deepEqual(aPlan.contractIds, a.contractIds);
-  assert.equal(swaps, 0);
   reads.length = 0;
-  const aReceipt = await applyCatalogRollout(options, aPlan);
-  assert.equal(reads.filter(file => file === a.manifestPath).length, 1, 'Apply reads the destination root once for both profiles.');
+  const reports = [];
+  const observed = { ...options, onVerification: report => reports.push(report) };
+  const aPlan = await planCatalogRollout(observed, a.manifestPath);
+  assert.deepEqual(aPlan.contractIds, a.contractIds);
+  const addresses = inventory.artifacts.map(item => item.path).sort();
+  assert.deepEqual([...reads].sort(), addresses, 'Plan reads each addressed object once.');
+  const physicalBytes = (await Promise.all(addresses.map(file => files.readArtifact(file))))
+    .reduce((sum, bytes) => sum + bytes.byteLength, 0);
+  assert.deepEqual(await planCatalogRollout({ ...observed, verificationReadLimits: { maxTotalBytes: physicalBytes } }, a.manifestPath),
+    aPlan, 'Streaming reads count each stored object once, including addresses shared between contracts.');
+  assert.equal(swaps, 0);
+  const root = JSON.parse(await files.readArtifact(a.manifestPath));
+  const [sharedId, secondId] = root.profiles.map(profile => profile.namespaces.find(entry => entry.namespace === 'help').sha256);
+  assert.equal(sharedId, secondId);
+  const shared = 'blobs/' + sharedId + '.json';
+  const savedIndex = await files.readArtifact(shared);
+  await rm(path.join(directory, shared));
+  await assert.rejects(applyCatalogRollout(observed, aPlan), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(swaps, 0);
+  assert.equal(reports.at(-1).profiles.at(-1).failure.artifact, shared);
+  await writeFile(path.join(directory, shared), savedIndex);
+  reads.length = 0;
+  const aReceipt = await applyCatalogRollout(observed, aPlan);
+  assert.deepEqual([...reads].sort(), addresses, 'Apply independently reads each addressed object once.');
+  const report = reports.at(-1);
+  assert.equal(report.outcome, 'verified');
+  assert.equal(report.root.storeReads, 1);
+  assert.equal(report.profiles.reduce((total, profile) => total + profile.reusedReads, 0), 2);
+  assert.equal(report.profiles.reduce((total, profile) => total + profile.storeReads, 0), addresses.length - 1);
   assert.equal(swaps, 1);
 
   const cdn = await listenOnLoopback(t, async (request, response) => {
@@ -1113,8 +1137,20 @@ test('coordinated CLI plans and applies every profile policy with persistent IDs
   const promotion = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
   const run = (command, ...args) => cli(promotion, [command, '--store', 'publish', '--profiles', 'rollout/profiles.json', ...args]);
   const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
-  const planA = JSON.parse((await run('plan', '--manifest', a.manifestPath)).stdout);
+  const verifiedA = await run('plan', '--manifest', a.manifestPath, '--verification-report', '--verification-max-total-bytes', '20000');
+  const planA = JSON.parse(verifiedA.stdout);
+  const report = JSON.parse(verifiedA.stderr);
+  assert.equal(report.format, 'saylo-catalog-promotion-verification/v1');
+  assert.equal(report.outcome, 'verified');
+  assert.deepEqual(report.profiles.map(profile => profile.contractId).sort(), a.contractIds);
   assert.deepEqual(planA.contractIds, a.contractIds);
+  await assert.rejects(run('plan', '--manifest', a.manifestPath, '--verification-report', '--verification-max-artifact-bytes', '0'), error => {
+    assert.equal(error.stdout, '');
+    const rejected = JSON.parse(error.stderr.split(/\r?\n/)[0]);
+    assert.equal(rejected.outcome, 'rejected');
+    assert.deepEqual(rejected.root.failure, { stage: 'root', code: 'CATALOG_ARTIFACT_LIMIT', artifact: a.manifestPath });
+    return true;
+  });
   await save('plan.json', planA);
   await save('reviews.json', { ...review, entries: review.entries.filter(entry => entry.messageId !== movedMessage) });
   await assert.rejects(run('apply', '--plan', 'plan.json'), { stderr: /Review|approval|approved/i });

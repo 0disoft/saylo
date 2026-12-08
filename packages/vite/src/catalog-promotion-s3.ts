@@ -77,18 +77,24 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
       'S3 pointer write could not be confirmed. Read the current pointer before making another plan.', { cause: failure });
   }
 
+  async function artifactResponse(relativePath: string, signal?: AbortSignal) {
+    assertPromotionArtifact(relativePath);
+    const response = await request(relativePath, undefined, signal);
+    if (response.ok) return response;
+    await releaseResponse(response);
+    if (response.status !== 404) throw httpError('artifact read', response.status);
+  }
+
   return {
     id: `s3:${base.href}`,
     async readPointer() { return (await readS3Pointer()).pointer; },
     async readArtifact(relativePath, signal) {
-      assertPromotionArtifact(relativePath);
-      const response = await request(relativePath, undefined, signal);
-      if (!response.ok) {
-        await releaseResponse(response);
-        if (response.status === 404) return undefined;
-        throw httpError('artifact read', response.status);
-      }
-      return new Uint8Array(await response.arrayBuffer());
+      const response = await artifactResponse(relativePath, signal);
+      return response === undefined ? undefined : new Uint8Array(await response.arrayBuffer());
+    },
+    async openArtifact(relativePath, signal) {
+      const response = await artifactResponse(relativePath, signal);
+      if (response) return response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
     },
     async compareAndSwap(expected, manifest, signal) {
       assertPointer(expected);

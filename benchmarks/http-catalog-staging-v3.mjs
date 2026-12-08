@@ -167,6 +167,7 @@ async function runScenario(root, api, fixture, options) {
     const pointer = new URL('current.json', origin);
     const stageFor = new Map(Object.entries(releases).map(([stage, release]) => [release.manifestPath, stage]));
     const promotionReads = [];
+    const verification = [];
     const store = { ...files, async readArtifact(file, signal) {
       const url = new URL(file, origin);
       const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])]) });
@@ -177,13 +178,16 @@ async function runScenario(root, api, fixture, options) {
       row.bodyBytes = bytes.byteLength;
       return bytes;
     } };
-    const config = { store, profiles, verificationConcurrency: options.concurrency };
+    const config = { store, profiles, verificationConcurrency: options.concurrency,
+      onVerification: report => verification.push(report) };
     const promotionSteps = {};
     async function phase(name, task) {
       const start = performance.now();
       const first = promotionReads.length;
+      const firstVerification = verification.length;
       const result = await task();
-      promotionSteps[name] = { durationMs: performance.now() - start, requests: promotionReads.slice(first) };
+      promotionSteps[name] = { durationMs: performance.now() - start, requests: promotionReads.slice(first),
+        ...(verification.length > firstVerification ? { verification: verification.slice(firstVerification) } : {}) };
       return result;
     }
     const before = await phase('baseline', async () => api.promotion.applyCatalogRollout(config,
