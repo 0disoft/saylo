@@ -1,6 +1,6 @@
 # Vue package release readiness
 
-The Vue 3 adapter is published at `0.1.4` under `latest` with npm provenance, alongside core, React, Svelte, typegen and Vite. It uses Vue major 3 as a peer and depends on the matching core version. The workspace lockfile carries the same version. The [release record](../releases/0.1.4.md) links CI, registry integrity and provenance evidence.
+The Vue 3 adapter is part of the [Saylo 1.5.0 release](../releases/1.5.0.md) alongside core, React, Svelte, typegen and Vite. It uses Vue major 3 as a peer and depends on the matching core version. The [0.1.4 release record](../releases/0.1.4.md) retains the earlier CI, registry integrity and provenance evidence.
 
 The public package list in `scripts/release-check.mjs` owns release metadata checks, candidate version promotion and source verification, artifact manifests, publication order and package-scoped OIDC checks. Vue participates in all six-package paths. Candidate verification rejects unexpected Vue metadata edits, including restoring `private` or leaving its old version behind.
 

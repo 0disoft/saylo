@@ -1,6 +1,6 @@
 # Documentation guide
 
-All six packages, including Vue, are published at `0.1.4` under the npm `latest` tag. Start with the [0.1.4 release notes](../releases/0.1.4.md) and [release procedure](09-release.md). The Vue adapter is included in candidate, pack and publication tooling with core `0.1.4`. Historical alpha release records retain their original versions and integrity evidence.
+Start with the [1.5.0 release notes](../releases/1.5.0.md) and the [release procedure](09-release.md). Release validation covers all six packages, including Vue. Historical release records retain their original versions and integrity evidence.
 
 This directory holds Saylo's design contracts and local validation records. Design drafts are mixed with current behavior that has already been implemented and validated, so if the documents and the actual code disagree, the current code in `packages/*/README.md` and `packages/*/src` takes precedence. In this directory, `proposal`, `goal`, `unresolved`, and `unvalidated` describe design intent, while labels such as `local implementation complete` indicate the scope of validation that was run. [08-update-protocol.md](08-update-protocol.md) is the single source of truth for the update wire, and measured and directly verified records are in [06-validation-and-roadmap.md](06-validation-and-roadmap.md).
 
@@ -162,7 +162,7 @@ The existing detailed history of validation and the roadmap is preserved in [06-
 
 ## Writing principles
 
-The current release is documented in the [alpha.7 release record](../releases/0.1.0-alpha.7.md). The [alpha.6 release record](../releases/0.1.0-alpha.6.md) and earlier [alpha.5 candidate plan](../releases/0.1.0-alpha.5-plan.md) remain historical evidence. Read candidate validation, version promotion, npm publication, and registry consumer acceptance as separate states.
+The [alpha.7 release record](../releases/0.1.0-alpha.7.md), [alpha.6 release record](../releases/0.1.0-alpha.6.md) and [alpha.5 candidate plan](../releases/0.1.0-alpha.5-plan.md) remain historical evidence.
 
 - Write document prose in clear English.
 - Do not state that a feature is available before it has been built.

@@ -1,10 +1,10 @@
 # 09. Release
 
-Stable `0.1.4` is published under `latest` for core, React, Svelte, Vue, typegen and Vite. All six package versions carry npm provenance and their registry integrity values match the approved CI manifest. See the [0.1.4 release record](../releases/0.1.4.md). Recheck the approved artifacts with `npm run verify:registry:stable`. Historical alpha records below retain their original versions and evidence.
+See the [1.5.0 release record](../releases/1.5.0.md) for core, React, Svelte, Vue, typegen and Vite. The [0.1.4 release record](../releases/0.1.4.md) retains the previous registry integrity and provenance evidence.
 
 ## Historical publication records
 
-These dated alpha records describe earlier releases. The current release uses `0.1.4` and `latest`.
+These dated alpha records describe earlier releases.
 
 Alpha.8 was published on 2026-10-26. The [release record](../releases/0.1.0-alpha.8.md), [CI run](https://github.com/0disoft/saylo/actions/runs/40217372424), and [approved manifest](../releases/0.1.0-alpha.8.json) record publication of all five packages and registry download integrity. Existing calls remain compatible. Vue remains private; the earlier results below are historical evidence.
 
@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 0.1.4 --tag latest
+npm run release:check -- --version 1.5.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,9 +67,10 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `0.1.4` |
+| `version` | Exact committed version string. Default `1.5.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
+| `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
 | `verify_oidc` | boolean. Default `false`. When `true`, verify the OIDC token exchange for all six release-target Trusted Publishers before validation or publication; all six exchanges passed in release run 44522926893 |
 
 A single job runs on Ubuntu, Node 24, and npm 11, on `main` in repository `0disoft/saylo`. Its environment is `npm-release` with `contents: read` and `id-token: write` permissions. After metadata validation, optional OIDC verification, dependency installation and audits, and `npm run check`, the job runs `npm run release:verify-artifacts -- --version <version> --tag <tag>`. That command verifies one set of tarballs with independent JS, TS, SvelteKit SSR, and Chromium consumers and runs the publication dry run. The same SvelteKit installation also verifies HTTP catalog v1 and v2 from inventory-driven uploads, including partial availability and rollback. It records the version, tag, and manifest SHA-256 in `.release/npm/release-verification.json`. The job uploads the tarballs, manifest, and record together. When `publish` is true, `release:publish --publish` checks the record and tarball hashes before contacting the registry. Publish order is core → react → svelte → vue → typegen → vite through OIDC.
