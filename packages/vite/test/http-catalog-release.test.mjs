@@ -9,7 +9,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { decodeBootSnapshot, createI18n, createServerI18n, parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
-import { createHttpCatalogDeployment, openHttpCatalogRelease } from '@0disoft/saylo-vite/http';
+import { createRevisionI18n, decodeRevisionBootSnapshot, hydrateRevisionI18n, serializeRevisionBootSnapshot } from '@0disoft/saylo-core';
+import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
 import saylo, { writeCatalogRelease } from '../dist/index.js';
@@ -790,6 +791,67 @@ test('v2 read limits count conditional fallbacks and exclude verified cached bod
   assert.equal(metrics.at(-1).notModifiedResponses, assets.length - 1);
   assert.equal(metrics.at(-1).receivedBytes, total);
   assert.equal(requests.length, 2 * assets.length);
+});
+
+test('v3 releases pin one app contract and hydrate scoped boot before loading the next namespace', async t => {
+  const f = await fixture(t);
+  const a = await f.publish({ releaseFormat: 'v3' });
+  const files = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const read = [];
+  const fetch = async url => {
+    const key = url.pathname.slice(1);
+    read.push(key);
+    const body = await files.readArtifact(key);
+    return new Response(body ?? null, { status: body ? 200 : 404 });
+  };
+  const manifestUrl = new URL(a.manifestPath, origin);
+  const revision = await openHttpCatalogRevision(manifestUrl, { contract: f.contract, fetch });
+  assert.deepEqual(read, [a.manifestPath]);
+  assert.deepEqual(revision.namespaces, ['demo', 'help']);
+  const ssr = await createRevisionI18n({ revision, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => ssr.dispose());
+  assert.equal(ssr.t('demo:headline', { name: 'Lia' }), 'A English Lia');
+  const boot = serializeRevisionBootSnapshot(ssr.getRevisionBootSnapshot());
+  assert.deepEqual(decodeRevisionBootSnapshot(boot).snapshot.manifest.availableNamespaces, ['demo']);
+  assert.deepEqual(decodeRevisionBootSnapshot(boot).snapshot.manifest.catalogs.map(row => row.key.namespace), ['demo', 'demo']);
+  assert.equal(read.length, 4, 'SSR reads the root, one index and the two rendered catalogs');
+  assert.throws(() => decodeBootSnapshot(boot), { code: 'INVALID_BOOT' });
+  const decoded = decodeRevisionBootSnapshot(boot);
+  assert.throws(() => connectHttpCatalogRevision(new URL(f.a), decoded, { fetch }), { code: 'CATALOG_BOOT_RELEASE' });
+  await assert.rejects(openHttpCatalogRevision(manifestUrl, { fetch, contractId: '0'.repeat(64) }), { code: 'CATALOG_CONTRACT' });
+  read.length = 0;
+  const client = hydrateRevisionI18n(connectHttpCatalogRevision(manifestUrl, decoded, { fetch }), decoded);
+  t.after(() => client.dispose());
+  assert.equal(client.t('demo:headline', { name: 'Lia' }), 'A English Lia');
+  assert.deepEqual(read, []);
+  await client.setNamespaces(['help']);
+  assert.equal(client.t('help:label'), 'A fallback');
+  assert.deepEqual(client.getRevisionBootSnapshot().snapshot.manifest.availableNamespaces, ['help']);
+  assert.ok(read.every(file => file.startsWith('blobs/') || file === a.manifestPath));
+  assert.equal(read.length, 3, 'Navigation reads the pinned root, the help index and its base');
+  await assert.rejects(openHttpCatalogRelease(manifestUrl, { initialSnapshot: decoded.snapshot, fetch }), { code: 'CATALOG_BOOT_RELEASE' });
+
+  const inventory = await readCatalogReleaseInventory(files, a.manifestPath);
+  assert.equal(inventory.releaseFormat, 'v3');
+  assert.equal(inventory.artifacts.filter(row => row.kind === 'index').length, 2);
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch });
+  const first = await deployment.activate(manifestUrl);
+  const options = { store: files, contract: f.contract };
+  await applyCatalogPromotion(options, await planCatalogPromotion(options, a.manifestPath));
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v3' });
+  const bRoot = JSON.parse(await files.readArtifact(b.manifestPath));
+  const demoPath = 'blobs/' + bRoot.profiles[0].namespaces.find(entry => entry.namespace === 'demo').sha256 + '.json';
+  const storedIndex = await files.readArtifact(demoPath);
+  await rm(path.join(f.root, 'publish', demoPath));
+  await assert.rejects(deployment.activate(new URL(b.manifestPath, origin)), { code: 'CATALOG_HTTP_STATUS' });
+  await assert.rejects(planCatalogPromotion(options, b.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(deployment.readActive(), first);
+  await writeFile(path.join(f.root, 'publish', demoPath), storedIndex);
+  assert.equal((await deployment.activate(new URL(b.manifestPath, origin))).manifestUrl, new URL(b.manifestPath, origin).href);
+  const promoted = await applyCatalogPromotion(options, await planCatalogPromotion(options, b.manifestPath));
+  const rolled = await applyCatalogPromotion(options, await planCatalogRollback(options, promoted));
+  assert.equal(rolled.current.manifest, a.manifestPath);
 });
 
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {

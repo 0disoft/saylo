@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { decodeBootSnapshot } from '@0disoft/saylo-core';
+  import { decodeBootSnapshot, decodeRevisionBootSnapshot, hydrateRevisionI18n } from '@0disoft/saylo-core';
+  import { connectHttpCatalogRevision } from '@0disoft/saylo-vite/http';
   import type { StoreSnapshot } from '@0disoft/saylo-core';
   import type { AppSchema } from '#lib/generated.d.ts';
   import type { DevSyncState, LiveDiagnostic } from '@0disoft/saylo-vite/client';
@@ -18,10 +19,17 @@
   import { projectDemoMessages, setDemoView } from '#lib/demo-messages.ts';
 
   let { data, children }: LayoutProps = $props();
-  const boot = untrack(() => decodeBootSnapshot(data.sayloBoot));
   const manifestUrl = untrack(() => data.sayloManifestUrl);
-  const client = createBootInstance(boot);
-  const { instance } = client;
+  const layoutBoot = untrack(() => {
+    if (data.sayloBootFormat === 'revision') {
+      const boot = decodeRevisionBootSnapshot(data.sayloBoot);
+      return { instance: hydrateRevisionI18n<AppSchema>(connectHttpCatalogRevision(data.sayloManifestUrl, boot), boot) };
+    }
+    const boot = decodeBootSnapshot(data.sayloBoot);
+    const client = createBootInstance(boot);
+    return { instance: client.instance, legacy: { boot, client } };
+  });
+  const { instance, legacy } = layoutBoot;
   const i18n = setSayloContext(instance);
   const support = createSupportRecorder(__SAYLO_SUPPORT_ENV__);
   const lastRendered: { current: StoreSnapshot<AppSchema> | undefined } = { current: undefined };
@@ -80,8 +88,12 @@
   }
 
   onMount(() => {
+    if (!legacy) {
+      ready = true;
+      return () => { prefetching?.abort(); };
+    }
     let active = true;
-    const connection = connectBootClient({ boot, client, hot: import.meta.hot, manifestUrl,
+    const connection = connectBootClient({ ...legacy, hot: import.meta.hot, manifestUrl,
       onDiagnostic: value => { support.onDiagnostic(value); if (value.operation === 'handshake') handshakeMessage = value.message; else diagnostic = value; },
       onSyncState: value => { support.onSyncState(value); syncState = value; if (value.status === 'connected') handshakeMessage = ''; }
     });

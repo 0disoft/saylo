@@ -193,7 +193,7 @@ try {
   rejectBrowser = undefined;
   await stopBrowser(browser);
   if (richChecks) {
-    for (const format of ['v1', 'v2']) {
+    for (const format of ['v1', 'v2', 'v3']) {
       console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', format, '--browser', executable], app)).trim());
     }
     console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', 'v2', '--background-refresh'], app)).trim());

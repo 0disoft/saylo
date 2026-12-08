@@ -1,5 +1,7 @@
 # Saylo
 
+For the 1.0 candidate, see the [migration guide](docs/migration-1.0.md) for scoped HTTP revisions and persistent message IDs.
+
 Saylo `0.1.4` is published under `latest` for six packages, including the Vue 3 adapter. Install with `npm install @0disoft/saylo-core`; use matching versions of the adapters, typegen and Vite plugin. See the [0.1.4 release notes](releases/0.1.4.md) for scope and the release workflow. The release record includes registry integrity and consumer acceptance.
 
 The stable release includes [production catalog compaction](docs/production-catalogs.md), [i18next migration](docs/migration.md), and [`saylo init`](docs/init.md) for adding typed catalogs to Vite apps. The [React preset](docs/init-react.md) and [SvelteKit preset](docs/init-sveltekit.md) include locale persistence; SvelteKit also includes request-scoped SSR, hydration and Svelte context.

@@ -41,6 +41,7 @@ export interface SayloViteOptions {
   readonly requireReviewedTranslations?: boolean;
   /** Approval ledger relative to Vite root; required when requireReviewedTranslations is true. */
   readonly reviews?: string;
+  readonly messageRegistry?: string;
   /** Declaration file relative to Vite root. Startup awaits it; live updates do not. */
   readonly typegen?: { readonly outFile: string };
 }

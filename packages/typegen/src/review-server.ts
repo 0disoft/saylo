@@ -14,6 +14,8 @@ import type { TranslationImportReport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
+import { assertManagedWorkfile, catalogMessageKeys, readMessageRegistry, sha256 } from './message-registry.js';
+import type { MessageRegistry } from './message-registry.js';
 import { writeReviewApproval } from './review-write.js';
 import type { ReviewWriteOptions } from './review-write.js';
 import { readTranslationMetadata } from './translation-metadata.js';
@@ -147,20 +149,23 @@ export async function startReviewServer(config: SayloProjectConfig,
     : [];
   const persistence = options.resolutionsFile === undefined ? undefined
     : await openReviewResolutions(options.resolutionsFile, config, options.workFile!,
-      [reviews, config.baseline, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile, batchManifest, ...manifestInputs]);
+      [reviews, config.baseline, config.messageRegistry, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile, batchManifest, ...manifestInputs]);
   let queue = Promise.resolve(), pending = 0, origin = '';
   const acknowledged = new Map<string, string>();
   let cached: ReviewState | undefined;
   let canQueryCachedView = false;
   let appliedBatch: { fingerprint: string; work: TranslationWorkfile } | undefined;
-  async function readBatch(signal: AbortSignal): Promise<ReviewBatch | undefined> {
+  async function readBatch(signal: AbortSignal, registry?: MessageRegistry): Promise<ReviewBatch | undefined> {
     if (!hasBatch) return;
     const [batch, selection] = await Promise.all([
       batchManifest === undefined ? readTranslationWorkfiles(batchFiles, config.baseLocale, signal).then(workfiles => ({ workfiles }))
         : readTranslationBatch(batchManifest, config.baseLocale, signal),
-      batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale),
+      batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale, undefined, registry),
     ]);
-    return { ...batch, selection };
+    for (const input of batch.workfiles) assertManagedWorkfile(input.work, registry);
+    const sourceFingerprint = 'fingerprint' in batch && typeof batch.fingerprint === 'string' ? batch.fingerprint : undefined;
+    const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, sourceFingerprint ?? null, batch.workfiles])) : sourceFingerprint;
+    return { ...batch, selection, ...(fingerprint === undefined ? {} : { fingerprint }) };
   }
   async function approveWork(current: ReviewState, work: TranslationWorkfile, reviewer: unknown, signal: AbortSignal) {
     if (typeof reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
@@ -175,18 +180,22 @@ export async function startReviewServer(config: SayloProjectConfig,
     const inspection = await inspectCatalogs(config.localesDir, config.richText, { signal,
       ...(options.readCatalog ? { read: options.readCatalog } : {}), ...(reuse && cached ? { previousCatalogs: cached.catalogs } : {}) });
     signal.throwIfAborted();
+    const registry = config.messageRegistry === undefined ? undefined : await readMessageRegistry(config.messageRegistry,
+      catalogMessageKeys(inspection, config.baseLocale), signal);
     const [ledger, metadata, baseline, drafts, usage, resolutions, batch] = await Promise.all([
-      readReviewApprovals(reviews, config.baseLocale, true),
+      readReviewApprovals(reviews, config.baseLocale, true, registry),
       options.metadataFile === undefined ? undefined : readTranslationMetadata(options.metadataFile),
-      config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale),
+      config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale, registry),
       options.workFile === undefined ? undefined : readTranslationWorkfile(options.workFile, config.baseLocale),
       options.keyUsageFile === undefined ? undefined : readReviewUsage(options.keyUsageFile, config.baseLocale),
       persistence?.read(signal),
-      readBatch(signal),
+      readBatch(signal, registry),
     ]);
+    if (drafts) assertManagedWorkfile(drafts, registry);
     signal.throwIfAborted();
     const revision = createHash('sha256').update(JSON.stringify([config, inspection.root, [...inspection.localeDirectories],
       inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, drafts, usage,
+      ...(registry ? [registry.guard.source] : []),
       ...(resolutions ? [resolutions.source] : []),
       ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null,
         ...(batch.fingerprint === undefined ? [] : [batch.fingerprint])]] : [])])).digest('hex');
@@ -257,7 +266,8 @@ export async function startReviewServer(config: SayloProjectConfig,
         ? { fingerprint, work: workForBatchApproval(workfiles, plan.report, config.baseLocale) } : undefined;
       canQueryCachedView = false;
       try {
-        const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId, ...(selection ? { selection } : {}) });
+        const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId,
+          ...(current.ledger.managed ? { assertInputs: () => current.ledger.managed!.registry.assertCurrent(signal) } : {}), ...(selection ? { selection } : {}) });
         appliedBatch = reviewed;
         return result;
       } catch (error) {
@@ -272,7 +282,8 @@ export async function startReviewServer(config: SayloProjectConfig,
 
     const draft = readDraft(body, current.revision);
     const conflict = current.rows.get(draft.key)?.row.conflict;
-    const writeOptions = { signal, ...(options.replaceResolution ? { replace: options.replaceResolution } : {}) };
+    const assertInputs = current.ledger.managed ? () => current.ledger.managed!.registry.assertCurrent(signal) : undefined;
+    const writeOptions = { signal, ...(assertInputs ? { assertInputs } : {}), ...(options.replaceResolution ? { replace: options.replaceResolution } : {}) };
     if (action === 'resolve') {
       if (!conflict || isResolved(draft.key, conflict))
         throw new RequestError(409, 'The selected conflict is no longer open. Refresh the queue.');
@@ -299,7 +310,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       const resolution: ReviewResolution = { key: draft.key, choice: 'save', state: 'pending',
         version: resolutionVersion(draft.key, conflict, draft.translation) };
       const pending = await persistence.write(current.resolutions, resolution, writeOptions);
-      const result = await applyTranslationImport(plan, { signal });
+      const result = await applyTranslationImport(plan, { signal, ...(assertInputs ? { assertInputs } : {}) });
       try { await persistence.write(pending, { ...resolution, state: 'resolved' }, writeOptions); }
       catch {
         return { ...result, resolution: 'saved-record-pending',
@@ -307,7 +318,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       }
       return result;
     }
-    const result = await applyTranslationImport(plan, { signal });
+    const result = await applyTranslationImport(plan, { signal, ...(assertInputs ? { assertInputs } : {}) });
     if (action === 'resolve' && conflict) acknowledged.set(draft.key, reviewConflictVersion(conflict, draft.translation));
     return result;
   };

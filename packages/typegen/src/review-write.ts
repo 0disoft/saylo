@@ -4,6 +4,7 @@ import { open, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafePath, assertCurrent } from './catalog-io.js';
 import { replaceGenerated } from './replace.js';
+import { encodeManagedApprovals } from './managed-approvals.js';
 import type { ApprovalPlan, ApprovalReport } from './catalog-approve.js';
 
 export class ReviewApprovalWriteError extends Error {
@@ -31,8 +32,11 @@ export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWri
   assertSafePath(parent, target);
   if (!plan.report.changes.length) return { ...plan.report, dryRun: false };
   try {
-    await writeReviewRecord(target, plan.ledger.source, plan.approvals,
-      () => assertCurrent(plan.root, plan.guards, options.signal), options, 'Review approval');
+    const managed = plan.ledger.managed;
+    await writeReviewRecord(target, plan.ledger.source, managed ? encodeManagedApprovals(plan.approvals, managed) : plan.approvals, () => {
+      managed?.registry.assertCurrent(options.signal);
+      assertCurrent(plan.root, plan.guards, options.signal);
+    }, options, 'Review approval');
   } catch (error) {
     if (!(error instanceof ReviewRecordWriteError)) throw error;
     throw new ReviewApprovalWriteError(error.message, error.written ? [target] : [], error.cause);

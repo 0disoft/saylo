@@ -1,0 +1,225 @@
+import { createBootSnapshot, decodeBootSnapshot, serializeBootSnapshot } from './boot.js';
+import type { BootSnapshot } from './boot.js';
+import { createI18n } from './i18n.js';
+import { CatalogLoadError, I18nDisposedError } from './loading-errors.js';
+import { keyId, readManifest } from './loading-registry.js';
+import { createServerI18n } from './server.js';
+import type { ServerI18nOptions } from './server.js';
+import type { CatalogManifest, CatalogMetadata, CatalogSource, I18nRequestOptions, PrefetchingI18n } from './loading-types.js';
+import type { Schema, StoreSnapshot } from './types.js';
+
+const bootFormat = 'saylo-revision-boot/v1';
+const digest = /^[0-9a-f]{64}$/;
+
+export interface CatalogRevision {
+  readonly releaseId: string;
+  readonly contractId: string;
+  readonly namespaces: readonly string[];
+  /** The result contains exactly the requested namespaces and is fixed to this release and contract. */
+  openScope(namespaces: readonly string[], signal?: AbortSignal): Promise<CatalogSource>;
+}
+
+export interface RevisionBootSnapshot {
+  readonly format: typeof bootFormat;
+  readonly releaseId: string;
+  readonly contractId: string;
+  readonly snapshot: BootSnapshot;
+  /** Only the namespace names are global; catalog metadata is scoped. */
+  readonly namespaces: readonly string[];
+}
+
+export interface RevisionI18n<S extends Schema = Schema> extends PrefetchingI18n<S> {
+  getRevisionBootSnapshot(): RevisionBootSnapshot;
+}
+
+type Options = Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> & {
+  readonly revision: CatalogRevision;
+} & (
+  | { readonly locale: string; readonly initialNamespaces: readonly string[]; readonly boot?: never }
+  | { readonly boot: RevisionBootSnapshot; readonly locale?: never; readonly initialNamespaces?: never }
+);
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const badBoot = () => new CatalogLoadError('INVALID_REVISION_BOOT', 'Revision boot does not match the pinned release, app contract or scope.');
+
+function revisionBoot(releaseId: string, contractId: string, snapshot: BootSnapshot, namespaces: readonly string[]): RevisionBootSnapshot {
+  const directory = requestedScope(namespaces, namespaces);
+  if (!digest.test(releaseId) || !digest.test(contractId) || snapshot.manifest.sessionId !== releaseId + ':' + contractId ||
+      !same(snapshot.loadedNamespaces, snapshot.manifest.availableNamespaces) ||
+      snapshot.loadedNamespaces.some(name => !directory.includes(name))) throw badBoot();
+  return Object.freeze({ format: bootFormat, releaseId, contractId, snapshot, namespaces: Object.freeze(directory) });
+}
+
+export function serializeRevisionBootSnapshot(boot: RevisionBootSnapshot): string {
+  const { releaseId, contractId, snapshot, namespaces } = revisionBoot(boot.releaseId, boot.contractId, boot.snapshot, boot.namespaces);
+  return '{"format":"' + bootFormat + '","releaseId":"' + releaseId + '","contractId":"' + contractId +
+    '","namespaces":' + JSON.stringify(namespaces).replace(/[<\u2028\u2029]/g, value => '\\u' + value.charCodeAt(0).toString(16).padStart(4, '0')) +
+    ',"snapshot":' + serializeBootSnapshot(snapshot, { compact: true }) + '}';
+}
+
+export function decodeRevisionBootSnapshot(input: string): RevisionBootSnapshot {
+  try {
+    const value = JSON.parse(input) as RevisionBootSnapshot;
+    if (value?.format !== bootFormat || !Array.isArray(value.namespaces)) throw badBoot();
+    return revisionBoot(value.releaseId, value.contractId, decodeBootSnapshot(JSON.stringify(value.snapshot)), value.namespaces);
+  } catch (cause) {
+    throw new CatalogLoadError('INVALID_REVISION_BOOT', 'Unable to decode the revision boot snapshot.', { cause });
+  }
+}
+
+function requestedScope(namespaces: readonly string[], available: readonly string[]) {
+  const scope = [...namespaces].sort();
+  if (scope.some(name => typeof name !== 'string' || !name || name === '.' || name === '..' || /[:/\\\x00-\x1f]/.test(name)))
+    throw new RangeError('Invalid revision namespace.');
+  if (new Set(scope).size !== scope.length || scope.some(name => !available.includes(name)))
+    throw new RangeError('Revision scope must contain unique namespaces from the pinned app contract.');
+  return scope;
+}
+
+/** Hydrate trusted SSR data synchronously. Reopened scopes must match the pinned release. */
+export function hydrateRevisionI18n<S extends Schema = Schema>(
+  revision: CatalogRevision, boot: RevisionBootSnapshot, options: Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> = {},
+): RevisionI18n<S> {
+  if (boot.format !== bootFormat || boot.releaseId !== revision.releaseId || boot.contractId !== revision.contractId) throw badBoot();
+  const { snapshot } = revisionBoot(boot.releaseId, boot.contractId, boot.snapshot, boot.namespaces);
+  if (!same([...revision.namespaces].sort(), boot.namespaces)) throw badBoot();
+  const initial = requestedScope(snapshot.loadedNamespaces, revision.namespaces);
+  if (!initial.length) throw badBoot();
+  const scope = createScope(revision, snapshot.manifest, undefined, options.signal);
+  const i18n = createI18n<S>({ ...options, initialSnapshot: snapshot, catalogSource: scope });
+  return connectRevision(i18n, revision, scope);
+}
+
+export async function createRevisionI18n<S extends Schema = Schema>(options: Options): Promise<RevisionI18n<S>> {
+  const { revision, boot, locale, initialNamespaces, ...shared } = options;
+  if (boot) return hydrateRevisionI18n(revision, boot, shared);
+  const names = requestedScope(initialNamespaces, revision.namespaces);
+  if (!names.length) throw new RangeError('An initial revision scope needs at least one namespace.');
+  const initial = await revision.openScope(names, shared.signal);
+  const manifest = readScope(revision, initial, names);
+  const scope = createScope(revision, manifest, initial, shared.signal);
+  const i18n = await createServerI18n<S>({ ...shared, locale, initialNamespaces: names, catalogSource: scope });
+  return connectRevision(i18n as PrefetchingI18n<S>, revision, scope);
+}
+
+function readScope(revision: CatalogRevision, source: CatalogSource, names: readonly string[]) {
+  const manifest = readManifest(source.readManifest());
+  if (manifest.sessionId !== revision.releaseId + ':' + revision.contractId || !same(manifest.availableNamespaces, names) ||
+      manifest.catalogs.some(row => !names.includes(row.key.namespace))) {
+    throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Catalog source returned a different revision or namespace scope.');
+  }
+  return manifest;
+}
+
+function createScope(revision: CatalogRevision, initial: CatalogManifest, initialSource?: CatalogSource, signal?: AbortSignal) {
+  const sources = new Map<string, CatalogSource>();
+  if (initialSource) for (const name of initial.availableNamespaces) sources.set(name, initialSource);
+  const entries = new Map(initial.catalogs.map(row => [keyId(row.key), row]));
+  const loading = new Map<string, Promise<void>>();
+  const lifetime = new AbortController();
+  const owned = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+  let manifest = initial;
+
+  function adopt(name: string, source: CatalogSource) {
+    owned.throwIfAborted();
+    const reopened = readScope(revision, source, [name]);
+    if (reopened.baseLocale !== initial.baseLocale || !same(reopened.availableLocales, initial.availableLocales)) throw badBoot();
+    const known = initial.availableNamespaces.includes(name)
+      ? initial.catalogs.filter(entry => entry.key.namespace === name) : undefined;
+    if (known && !same(known, reopened.catalogs)) throw badBoot();
+    sources.set(name, source);
+    if (!known) {
+      for (const row of reopened.catalogs) entries.set(keyId(row.key), row);
+      manifest = readManifest({ ...manifest, registryRevision: manifest.registryRevision + 1,
+        availableNamespaces: [...new Set([...manifest.availableNamespaces, name])], catalogs: [...entries.values()] });
+    }
+  }
+
+  function load(name: string) {
+    if (sources.has(name)) return Promise.resolve();
+    const existing = loading.get(name);
+    if (existing) return existing;
+    const task = Promise.resolve().then(() => {
+      owned.throwIfAborted();
+      return revision.openScope([name], owned);
+    }).then(source => adopt(name, source)).finally(() => { loading.delete(name); });
+    loading.set(name, task);
+    return task;
+  }
+
+  return {
+    readManifest: () => manifest,
+    async loadCatalog(locale: string, namespace: string, request?: AbortSignal) {
+      await waitFor(load(namespace), request);
+      return sources.get(namespace)!.loadCatalog(locale, namespace, request);
+    },
+    prepare(names: readonly string[], request?: AbortSignal) {
+      request?.throwIfAborted();
+      return waitFor(Promise.all(names.map(load)).then(() => {}), request);
+    },
+    dispose() { lifetime.abort(new I18nDisposedError()); },
+  };
+}
+
+function waitFor<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return task;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    void task.then(resolve, reject).then(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+function connectRevision<S extends Schema>(i18n: PrefetchingI18n<S>, revision: CatalogRevision,
+  scope: ReturnType<typeof createScope>): RevisionI18n<S> {
+  const available = Object.freeze(requestedScope(revision.namespaces, revision.namespaces));
+  const snapshots = new WeakMap<StoreSnapshot<S>, StoreSnapshot<S>>();
+  function withDirectory(snapshot: StoreSnapshot<S>) {
+    const old = snapshots.get(snapshot);
+    if (old) return old;
+    const next = Object.freeze({ ...snapshot, availableNamespaces: available });
+    snapshots.set(snapshot, next);
+    return next;
+  }
+  i18n.onDispose(scope.dispose);
+  let selection = 0;
+  const synchronize = async () => {
+    // The core consumes a new scoped manifest on its next operation.
+    await i18n.refresh();
+  };
+  return Object.freeze({
+    ...i18n,
+    getNamespaces: () => available,
+    getSnapshot: () => withDirectory(i18n.getSnapshot()),
+    getServerSnapshot: () => withDirectory(i18n.getServerSnapshot()),
+    subscribe: (listener: (snapshot: StoreSnapshot<S>) => void) => i18n.subscribe(snapshot => listener(withDirectory(snapshot))),
+    async setNamespaces(names: readonly string[], options?: I18nRequestOptions) {
+      const requested = requestedScope(names, available);
+      if (!requested.length) throw new RangeError('A revision scope needs at least one namespace.');
+      const intent = ++selection;
+      await scope.prepare(requested, options?.signal);
+      if (intent !== selection) throw new CatalogLoadError('SCOPE_SUPERSEDED', 'Namespace scope was replaced by a newer selection.');
+      await i18n.setNamespaces(requested, options);
+    },
+    async loadNamespace(name: string, options?: I18nRequestOptions) {
+      const intent = selection;
+      await scope.prepare(requestedScope([name], available), options?.signal);
+      if (intent !== selection) throw new CatalogLoadError('SCOPE_SUPERSEDED', 'Namespace scope was replaced by a newer selection.');
+      await i18n.loadNamespace(name, options);
+    },
+    async prefetchNamespaces(names: readonly string[], options?: Parameters<PrefetchingI18n<S>['prefetchNamespaces']>[1]) {
+      const requested = requestedScope(names, available);
+      await scope.prepare(requested, options?.signal);
+      await synchronize();
+      await i18n.prefetchNamespaces(requested, options);
+    },
+    getRevisionBootSnapshot() {
+      const snapshot = i18n.getBootSnapshot();
+      const names = new Set(snapshot.loadedNamespaces);
+      const catalogs: readonly CatalogMetadata[] = snapshot.manifest.catalogs.filter(row => names.has(row.key.namespace));
+      return revisionBoot(revision.releaseId, revision.contractId, createBootSnapshot({ ...snapshot,
+        manifest: { ...snapshot.manifest, availableNamespaces: snapshot.loadedNamespaces, catalogs } }), available);
+    },
+  });
+}

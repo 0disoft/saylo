@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
+import { decodeBootSnapshot, decodeRevisionBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
 import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
   readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
@@ -17,7 +17,7 @@ const { values } = parseArgs({ options: {
   'release-format': { type: 'string', default: 'v1' }, browser: { type: 'string' }, 'background-refresh': { type: 'boolean' },
 } });
 const releaseFormat = values['release-format'];
-assert.ok(releaseFormat === 'v1' || releaseFormat === 'v2', 'Choose --release-format v1 or v2.');
+assert.ok(['v1', 'v2', 'v3'].includes(releaseFormat), 'Choose --release-format v1, v2 or v3.');
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
 const browserFile = await readFile(new URL('./test/http-catalogs-browser.mjs', import.meta.url));
 const catalogDir = path.join(scratch, 'cdn');
@@ -69,7 +69,7 @@ try {
   async function upload(release, against) {
     const { artifacts } = await readCatalogReleaseInventory(buildStore, release.manifestPath,
       against ? { against: against.manifestPath } : undefined);
-    assert.equal(artifacts.filter(item => item.disposition === 'reuse-candidate').length, against && releaseFormat === 'v2' ? 1 : 0);
+    assert.equal(artifacts.filter(item => item.disposition === 'reuse-candidate').length, against && releaseFormat !== 'v1' ? 1 : 0);
     for (const item of artifacts) {
       if (item.disposition === 'reuse-candidate') {
         assert.ok(availableUrls.has('/' + item.path));
@@ -82,6 +82,16 @@ try {
     }
     const manifest = JSON.parse(await readFile(path.join(catalogDir, release.manifestPath), 'utf8'));
     const catalogPaths = new Map(artifacts.filter(item => item.kind === 'catalog').map(item => [item.sha256, item.path]));
+    if (releaseFormat === 'v3') {
+      const pairs = new Map();
+      for (const { namespace, sha256 } of manifest.profiles[0].namespaces) {
+        const file = 'blobs/' + sha256 + '.json';
+        const index = JSON.parse(await readFile(path.join(catalogDir, file), 'utf8'));
+        pairs.set('index/' + namespace, '/' + file);
+        for (const asset of index.assets) pairs.set(asset.locale + '/' + namespace, '/' + catalogPaths.get(asset.sha256));
+      }
+      return pairs;
+    }
     return new Map(manifest.assets.map(({ key, sha256 }) => [`${key.locale}/${key.namespace}`, '/' + catalogPaths.get(sha256)]));
   }
   const aUrls = await upload(a);
@@ -137,7 +147,9 @@ try {
     const body = await wire.json();
     const data = body.nodes.find(node => node?.data?.[0]?.sayloBoot !== undefined).data;
     assert.equal(data[data[0].sayloManifestUrl], `${cdnOrigin}/${release.manifestPath}`);
-    const boot = decodeBootSnapshot(data[data[0].sayloBoot]);
+    const encoded = data[data[0].sayloBoot];
+    const boot = releaseFormat === 'v3' ? decodeRevisionBootSnapshot(encoded).snapshot : decodeBootSnapshot(encoded);
+    if (releaseFormat === 'v3') assert.deepEqual(boot.manifest.availableNamespaces, boot.loadedNamespaces);
     assert.equal(boot.locale, locale);
     assert.deepEqual(boot.loadedNamespaces, page === '/about' ? ['about', 'demo'] : ['demo']);
     assert.ok(boot.catalogOutcomes.every(outcome => outcome.sessionId === boot.manifest.sessionId));

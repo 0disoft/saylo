@@ -138,6 +138,10 @@ Upload the immutable release objects before planning. The job needs read access 
 
 The first write uses `If-None-Match: *`. Replacements use `If-Match` with the exact ETag read from S3. The pointer retains its `manifest` field and includes an operation ID to identify the write if its response is lost. A stale plan fails with `CATALOG_POINTER_CHANGED`. If a write cannot be confirmed, the adapter reports `CATALOG_POINTER_WRITE_UNKNOWN`. Read the current pointer before making another plan. Roll back with `planCatalogRollback(options, receipt)` and apply the returned plan through the same store. [Amazon S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 
+## Catalog revisions in 1.0
+
+Use `catalogReleaseFormat: 'v3'` for a content-addressed release root with independent namespace indexes and scoped SSR boot. Legacy release formats remain available for migration. See the [1.0 migration guide](./migration-1.0.md) for the revision API, persistent message IDs, and rollback.
+
 ## Use a release for SSR and hydration
 
 The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.

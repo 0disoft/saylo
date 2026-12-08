@@ -1,4 +1,4 @@
-export type CatalogReleaseFormat = 'v1' | 'v2';
+export type CatalogReleaseFormat = 'v1' | 'v2' | 'v3';
 
 export const releasesDirectory = 'releases';
 export const sharedBlobsDirectory = 'blobs';
@@ -16,11 +16,11 @@ export const isReleaseArtifactPath = (pathname: string) => artifactAddress.test(
 
 /** V1 catalogs may be addressed relative to a manifest or to the store root. */
 export function catalogArtifactPath(format: CatalogReleaseFormat, sha256: string, directory = '') {
-  const prefix = format === 'v2' ? `${sharedBlobsDirectory}/` : directory;
+  const prefix = format !== 'v1' ? `${sharedBlobsDirectory}/` : directory;
   return `${prefix}${sha256}.json`;
 }
 
 export function catalogArtifactUrl(format: CatalogReleaseFormat, sha256: string, manifest: URL) {
-  const base = format === 'v2' ? new URL('../../', manifest) : manifest;
+  const base = format !== 'v1' ? new URL('../../', manifest) : manifest;
   return new URL(catalogArtifactPath(format, sha256), base);
 }

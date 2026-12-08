@@ -25,7 +25,7 @@ export function connectBootClient(client: BootClient<AppSchema>, hot?: NonNullab
 `,
     'src/routes/saylo/+layout.server.ts': `import { resolveLocale, resolveAcceptLanguage } from '@0disoft/saylo-core';
 import { resolve as resolvePath } from '$app/paths';
-import { serializeBootSnapshot } from '@0disoft/saylo-core/runtime';
+import { createRevisionI18n, serializeBootSnapshot, serializeRevisionBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
 import contract from 'virtual:saylo/catalog-release-contract';
@@ -47,11 +47,17 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
   const negotiated = resolveAcceptLanguage(request.headers.get('accept-language'), manifest.availableLocales, manifest.baseLocale);
   const locale = resolveLocale([url.searchParams.get('locale') ?? '', cookies.get('SAYLO_LOCALE') ?? '', negotiated],
     manifest.availableLocales, manifest.baseLocale);
-  const instance = await createRequestI18n<AppSchema>({ locale, signal: request.signal }, source);
+  const revision = release?.catalogRevision;
+  const revisionInstance = revision ? await createRevisionI18n<AppSchema>({ revision, locale,
+    initialNamespaces: ['saylo'], signal: request.signal }) : undefined;
+  const instance = revisionInstance ?? await createRequestI18n<AppSchema>({ locale, signal: request.signal }, source);
   try {
     setHeaders({ 'cache-control': 'no-store' });
     cookies.set('SAYLO_LOCALE', locale, { path: resolvePath('/saylo'), httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:' });
-    return { sayloBoot: serializeBootSnapshot(instance.getBootSnapshot(), { compact: true }),
+    const boot = revisionInstance
+      ? serializeRevisionBootSnapshot(revisionInstance.getRevisionBootSnapshot())
+      : serializeBootSnapshot(instance.getBootSnapshot(), { compact: true });
+    return { sayloBoot: boot, sayloLocale: locale, sayloBootFormat: revision ? 'revision' as const : 'legacy' as const,
       ...(release ? { sayloManifestUrl: release.manifestUrl } : {}) };
   } finally { instance.dispose(); }
 };
@@ -60,16 +66,24 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
   import { onDestroy, onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { decodeBootSnapshot } from '@0disoft/saylo-core/runtime';
+  import { decodeBootSnapshot, decodeRevisionBootSnapshot, hydrateRevisionI18n } from '@0disoft/saylo-core/runtime';
+  import { connectHttpCatalogRevision } from '@0disoft/saylo-vite/http';
+  import type { AppSchema } from '../../saylo/generated';
   import { createBootInstance, setSayloContext } from '../../saylo/i18n';
   import { connectBootClient } from '../../saylo/client';
   import type { LayoutProps } from './$types';
 
   let { data, children }: LayoutProps = $props();
-  const boot = untrack(() => decodeBootSnapshot(data.sayloBoot));
   const manifestUrl = untrack(() => data.sayloManifestUrl);
-  const client = createBootInstance(boot);
-  const { instance } = client;
+  const layoutBoot = untrack(() => {
+    if (data.sayloBootFormat === 'revision' && data.sayloManifestUrl) {
+      const boot = decodeRevisionBootSnapshot(data.sayloBoot);
+      return { instance: hydrateRevisionI18n<AppSchema>(connectHttpCatalogRevision(data.sayloManifestUrl, boot), boot) };
+    }
+    const client = createBootInstance(decodeBootSnapshot(data.sayloBoot));
+    return { instance: client.instance, client };
+  });
+  const { instance, client } = layoutBoot;
   const i18n = setSayloContext(instance);
   let name = $state('Saylo');
   let dialog: HTMLDialogElement;
@@ -78,6 +92,7 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
   let generation = 0;
   onDestroy(() => { generation++; instance.dispose(); });
   onMount(() => {
+    if (!client) { ready = true; return; }
     let active = true;
     const connection = connectBootClient(client, import.meta.hot, manifestUrl);
     void connection.ready.then(connected => { if (active) ready = connected; })
@@ -86,7 +101,7 @@ export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders
   });
   $effect(() => {
     if (!ready) return;
-    const locale = decodeBootSnapshot(data.sayloBoot).locale;
+    const locale = data.sayloLocale;
     const request = ++generation;
     void instance.setLocale(locale).catch(cause => { if (request === generation) error = String(cause); });
   });

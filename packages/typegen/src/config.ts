@@ -23,10 +23,12 @@ export interface SayloProjectConfig {
   readonly baseline?: string;
   /** Optional per-locale/message approval ledger, separate from source checkpoints. */
   readonly reviews?: string;
+  /** Persistent message identities for a managed workspace. */
+  readonly messageRegistry?: string;
 }
 
 const fields = new Set(['format', 'localesDir', 'baseLocale', 'initialLocale', 'initialNamespaces', 'timeZone',
-  'richText', 'requireCompleteTranslations', 'requireReviewedTranslations', 'typegen', 'checkLocales', 'baseline', 'reviews']);
+  'richText', 'requireCompleteTranslations', 'requireReviewedTranslations', 'typegen', 'checkLocales', 'baseline', 'reviews', 'messageRegistry']);
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function string(value: unknown, name: string): string {
@@ -97,6 +99,7 @@ export function resolveProjectConfig(input: unknown, directory = process.cwd()):
     ...(input.checkLocales === undefined ? {} : { checkLocales: list(input.checkLocales, 'checkLocales', locale) }),
     ...(input.baseline === undefined ? {} : { baseline: path.resolve(directory, string(input.baseline, 'baseline')) }),
     ...(input.reviews === undefined ? {} : { reviews: path.resolve(directory, string(input.reviews, 'reviews')) }),
+    ...(input.messageRegistry === undefined ? {} : { messageRegistry: path.resolve(directory, string(input.messageRegistry, 'messageRegistry')) }),
   });
 }
 

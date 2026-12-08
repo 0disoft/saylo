@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import type { ParsedMessage } from '@0disoft/saylo-core';
+import { readManagedApprovals } from './managed-approvals.js';
+import type { ApprovalManagement } from './managed-approvals.js';
+import type { MessageRegistry } from './message-registry.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { reportIssues } from './catalog-audit.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
@@ -25,6 +28,7 @@ export interface ApprovalFile {
   readonly file: string;
   readonly source: string | null;
   readonly approvals: ReviewApprovals;
+  readonly managed?: ApprovalManagement;
 }
 export const approvalIdentity = (entry: Pick<ReviewApproval, 'locale' | 'namespace' | 'id'>) => JSON.stringify([entry.locale, entry.namespace, entry.id]);
 export const translationHash = (message: ParsedMessage) =>
@@ -68,15 +72,19 @@ export function validReviewAttribution(value: { readonly reviewer?: unknown; rea
   try { return new Date(value.reviewedAt).toISOString() === value.reviewedAt; } catch { return false; }
 }
 
-export async function readReviewApprovals(file: string, baseLocale: string, allowMissing = false): Promise<ApprovalFile> {
+export async function readReviewApprovals(file: string, baseLocale: string, allowMissing = false, registry?: MessageRegistry): Promise<ApprovalFile> {
   let source: string;
   try { source = await readFile(file, 'utf8'); }
   catch (cause) {
     if (allowMissing && (cause as NodeJS.ErrnoException).code === 'ENOENT')
-      return { file, source: null, approvals: { format: 'saylo-review-approvals/v1', baseLocale, entries: [] } };
+      return { file, source: null, approvals: { format: 'saylo-review-approvals/v1', baseLocale, entries: [] },
+        ...(registry ? { managed: { registry, retired: [] } } : {}) };
     throw new Error(`Unable to read review approvals: ${file}`, { cause });
   }
-  try { return { file, source, approvals: parseReviewApprovals(source, baseLocale) }; }
+  try {
+    return registry ? { file, source, ...readManagedApprovals(source, baseLocale, registry, parseReviewApprovals) }
+      : { file, source, approvals: parseReviewApprovals(source, baseLocale) };
+  }
   catch (cause) { throw new Error(`Invalid review approvals: ${file}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
 }
 

@@ -1,5 +1,5 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { BootSnapshot, CatalogOutcome, CatalogSource, CompactCatalog, ParsedCatalog } from '@0disoft/saylo-core/runtime';
+import type { BootSnapshot, RevisionBootSnapshot, CatalogRevision, CatalogOutcome, CatalogSource, CompactCatalog, ParsedCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogId, matches } from './catalog-outcome.js';
 import { assertReleaseCompatibility, readCatalogReleaseDocument, readCatalogReleasePairs } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
@@ -11,6 +11,8 @@ import { createStaticCatalogSource } from './static-catalog-source.js';
 import { createActivationMeasurement, measureCatalogStage } from './http-catalog-metrics.js';
 import type { ActivationMeasurement, HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
+import { openRevisionPayload } from './http-catalog-revision.js';
+import { isRevisionDocument } from './catalog-revision-document.js';
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import type { HttpCatalogActivationReadLimits } from './http-catalog-read-budget.js';
 
@@ -31,6 +33,8 @@ export interface HttpCatalogReleaseOptions {
 export interface HttpCatalogRelease {
   readonly manifestUrl: string;
   readonly catalogSource: CatalogSource;
+  /** Present for a revision-format release. Use it to build a scoped SSR boot snapshot. */
+  readonly catalogRevision?: CatalogRevision;
 }
 
 export interface HttpCatalogDecodeCacheOptions {
@@ -206,8 +210,37 @@ export function openHttpCatalogRelease(manifestUrl: string | URL, options: HttpC
   return openRelease(manifestUrl, options);
 }
 
-async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleaseOptions,
-  activation?: Activation): Promise<HttpCatalogRelease> {
+/** Open just the immutable root; namespace indexes and pairs are read on demand. */
+export async function openHttpCatalogRevision(manifestUrl: string | URL,
+  options: Omit<HttpCatalogReleaseOptions, 'initialSnapshot'> & { readonly contractId?: string } = {}): Promise<CatalogRevision> {
+  const { payload, openRevision } = await readRelease(manifestUrl, options);
+  if (!isRevisionDocument(payload))
+    throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'A pinned revision requires a v3 catalog release.');
+  return openRevision(options.contractId);
+}
+
+/** Create a lazy, pinned browser handle using the trusted SSR root and contract metadata. */
+export function connectHttpCatalogRevision(manifestUrl: string | URL, boot: RevisionBootSnapshot,
+  options: Omit<HttpCatalogReleaseOptions, 'initialSnapshot'> = {}): CatalogRevision {
+  const { url, digest } = address(manifestUrl);
+  if (digest !== boot.releaseId)
+    throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'Browser manifest address differs from the SSR release.');
+  let opened: Promise<CatalogRevision> | undefined;
+  return Object.freeze({
+    releaseId: boot.releaseId, contractId: boot.contractId, namespaces: boot.namespaces,
+    async openScope(names, signal) {
+      opened ??= openHttpCatalogRevision(url, { ...options, contractId: boot.contractId }).then(revision => {
+        if (JSON.stringify(revision.namespaces) !== JSON.stringify(boot.namespaces))
+          throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'Browser namespace directory differs from the SSR release.');
+        return revision;
+      }).catch(error => { opened = undefined; throw error; });
+      const revision = await opened;
+      return revision.openScope(names, signal);
+    },
+  } satisfies CatalogRevision);
+}
+
+async function readRelease(manifestUrl: string | URL, options: HttpCatalogReleaseOptions, activation?: Activation) {
   const { url, digest } = address(manifestUrl);
   const request = options.fetch ?? globalThis.fetch.bind(globalThis);
   const timeoutMs = timeoutDuration(options.timeoutMs);
@@ -215,6 +248,45 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const metrics = activation?.metrics;
   const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics, undefined, activation?.budget), metrics);
+  const openRevision = (contractId?: string) => openRevisionPayload(payload, url, digest, async (asset, hash, abort, blob) => {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = abort ? AbortSignal.any([abort, deadline]) : deadline;
+    const metrics = activation?.metrics;
+    return parseArtifact(await readArtifact(asset, hash, request, signal, metrics, blob ? activation?.blobs : undefined,
+      activation?.budget), metrics);
+  }, { ...options, timeoutMs, ...(contractId === undefined ? {} : { contractId }) });
+  return { url, digest, request, timeoutMs, metrics, payload, openRevision };
+}
+
+async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleaseOptions,
+  activation?: Activation): Promise<HttpCatalogRelease> {
+  const { url, digest, request, timeoutMs, metrics, payload, openRevision } = await readRelease(manifestUrl, options, activation);
+  if (isRevisionDocument(payload)) {
+    if (options.initialSnapshot)
+      throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'A v3 release requires a revision boot snapshot.');
+    const revision = await openRevision();
+    const catalogSource = await revision.openScope(revision.namespaces, options.signal);
+    const manifest = catalogSource.readManifest();
+    // SSR scopes reuse the same verified release cache as the deployment. Browsers still open only their scopes.
+    const catalogRevision: CatalogRevision = Object.freeze({
+      ...revision, async openScope(names: readonly string[], signal?: AbortSignal) {
+        signal?.throwIfAborted();
+        const scope = new Set(names);
+        if (!scope.size || scope.size !== names.length || names.some(name => !revision.namespaces.includes(name)))
+          throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Unknown or duplicate revision namespace.');
+        const scoped = validateCatalogManifest({ ...manifest, availableNamespaces: names,
+          catalogs: manifest.catalogs.filter(row => scope.has(row.key.namespace)) });
+        return Object.freeze({ readManifest: () => scoped, loadCatalog: (locale: string, namespace: string, signal?: AbortSignal) => {
+          if (!scope.has(namespace))
+            throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Catalog is outside the opened namespace scope.');
+          return catalogSource.loadCatalog(locale, namespace, signal);
+        } });
+      },
+    });
+    return Object.freeze({ manifestUrl: url.href, catalogSource, catalogRevision });
+  }
+  if (options.contract?.messageProject)
+    throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'A managed catalog contract requires v3 releases.');
   const { format, manifest, boot, pairs } = measureCatalogStage(metrics, 'validationMs', () => {
     const document = readCatalogReleaseDocument(payload);
     if (document.format === 'v2' && !url.pathname.endsWith('/' + releaseManifestPath(digest)))

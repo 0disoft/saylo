@@ -42,7 +42,8 @@ function unquote(text: string): string {
 export function serializeTranslationPo(work: TranslationWorkfile): string {
   parseTranslationWorkfile(JSON.stringify(work), work.baseLocale);
   const header = `Content-Type: text/plain; charset=UTF-8\nX-Saylo-Format: ${work.format}\nX-Saylo-Base-Locale: ${work.baseLocale}\n`;
-  const output = ['msgid ""', 'msgstr ' + quote(header), ''];
+  const project = work.projectId === undefined ? '' : 'X-Saylo-Project: ' + work.projectId + '\n';
+  const output = ['msgid ""', 'msgstr ' + quote(header + project), ''];
   for (const entry of work.entries) {
     const { source, translation, ...checkpoint } = entry;
     const metadata = entry.context?.metadata;
@@ -103,7 +104,7 @@ export function parseTranslationPo(source: string, baseLocale: string): Translat
   if (headers.get('x-saylo-base-locale') !== baseLocale) throw new TypeError('PO base locale mismatch.');
   if (!/^text\/plain\s*;\s*charset\s*=\s*"?utf-8"?\s*$/i.test(headers.get('content-type') ?? ''))
     throw new TypeError('Saylo PO files must declare UTF-8 encoding.');
-  const work = { format: headers.get('x-saylo-format'), baseLocale, entries: entries.map(row => {
+  const work = { format: headers.get('x-saylo-format'), baseLocale, projectId: headers.get('x-saylo-project'), entries: entries.map(row => {
     if (row.context === undefined) throw new TypeError('Missing Saylo checkpoint in PO msgctxt.');
     const context: unknown = JSON.parse(row.context);
     if (!context || typeof context !== 'object' || Array.isArray(context) || Object.keys(context).length !== 2 ||

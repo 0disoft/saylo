@@ -11,6 +11,8 @@ export { createI18n } from './i18n.js';
 export { createBootSnapshot, serializeBootSnapshot, decodeBootSnapshot } from './boot.js';
 export type { BootSnapshot, BootSnapshotInput } from './boot.js';
 export { createServerI18n } from './server.js';
+export { createRevisionI18n, hydrateRevisionI18n, decodeRevisionBootSnapshot, serializeRevisionBootSnapshot } from './revision.js';
+export type { CatalogRevision, RevisionBootSnapshot, RevisionI18n } from './revision.js';
 export type { ServerI18nOptions } from './server.js';
 export { readManifest as validateCatalogManifest } from './loading-registry.js';
 export { CatalogLoadError, I18nDisposedError, SupersededRequestError } from './loading-errors.js';

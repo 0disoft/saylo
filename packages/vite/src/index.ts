@@ -4,7 +4,8 @@ import { createBaseSchema } from '@0disoft/saylo-core';
 import { isGeneratedFile, TypeGenerator } from '@0disoft/saylo-typegen';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
 import { baseCatalogsByNamespace } from '@0disoft/saylo-typegen/catalog-validation';
-import { requireReviewedTranslations } from '@0disoft/saylo-typegen/review-check';
+import type { MessageRegistry } from '@0disoft/saylo-typegen/review-check';
+import { catalogMessageKeys, readMessageRegistry, requireReviewedTranslations } from '@0disoft/saylo-typegen/review-check';
 import type { Plugin, ViteDevServer, WebSocketClient } from 'vite';
 import { CatalogRegistry } from './catalog-registry.js';
 import { createEagerDelta } from './eager-catalog-delta.js';
@@ -19,7 +20,7 @@ import { createAstFormatter } from './ast-formatter.js';
 import { readCheckLocales } from './complete-translations.js';
 import { validateBuildCatalogs } from './build-validation.js';
 import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
-import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
+import { buildReleaseAssets, createReleaseContract, selectMessageProject } from './catalog-release-build.js';
 import { readCatalogReleaseFormat } from './catalog-release.js';
 import { releaseDirectoryPath } from './catalog-release-layout.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
@@ -45,7 +46,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
   if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
-  const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat);
+  const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat ?? (options.messageRegistry === undefined ? undefined : 'v3'));
   const autoKeys = readAutoKeys(options.includeKeys);
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
   const richText = options.richText === undefined ? undefined : structuredClone(options.richText);
@@ -54,6 +55,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
   }
   if (options.requireReviewedTranslations !== undefined && typeof options.requireReviewedTranslations !== 'boolean')
     throw new TypeError('requireReviewedTranslations must be a boolean.');
+  if (options.messageRegistry !== undefined && (typeof options.messageRegistry !== 'string' || !options.messageRegistry.trim()))
+    throw new TypeError('messageRegistry must be a nonempty string.');
   if (options.reviews !== undefined && (typeof options.reviews !== 'string' || !options.reviews.trim()))
     throw new TypeError('reviews must be a nonempty string.');
   const reviewedBuild = options.requireReviewedTranslations === true;
@@ -72,6 +75,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
   let registry: CatalogRegistry;
   let production = false;
   let reviewsFile: string | undefined;
+  let messageRegistryFile: string | undefined;
+  let projectRegistry: MessageRegistry | undefined;
   let buildCatalogs: readonly ParsedCatalog[] | undefined;
   let releaseContract: CatalogReleaseContract | undefined;
   const keySources = new Set<string>();
@@ -158,7 +163,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
     buildCatalogs = production ? selectBuildCatalogs(snapshot().catalogs, baseLocale, selectedKeys) : undefined;
     registry = new CatalogRegistry(sessionId, baseLocale, buildCatalogs ?? snapshot().catalogs);
     releaseContract = production && options.emitCatalogRelease ? createReleaseContract(registry.manifest(), initialLocale,
-      selectedKeys, options.requireCompleteTranslations === true, reviewedBuild, checkLocales) : undefined;
+      selectedKeys, options.requireCompleteTranslations === true, reviewedBuild, checkLocales,
+      selectMessageProject(buildCatalogs!, baseLocale, projectRegistry)) : undefined;
     chunks.clear();
     if (production) for (const meta of registry.manifest().catalogs) {
       if (meta.status === 'present') chunks.set(`${CHUNK}${encodeURIComponent(meta.key.locale)}/${encodeURIComponent(meta.key.namespace)}`,
@@ -166,9 +172,11 @@ export default function saylo(options: SayloViteOptions): Plugin {
     }
   }
   async function validateCatalogs() {
-    await validateBuildCatalogs([...files.values()], localeDirectories, { baseLocale, initialLocale, timeZone, checkLocales,
+    const all = [...files.values()];
+    projectRegistry = messageRegistryFile === undefined ? undefined : await readMessageRegistry(messageRegistryFile, catalogMessageKeys({ files: all }, baseLocale));
+    await validateBuildCatalogs(all, localeDirectories, { baseLocale, initialLocale, timeZone, checkLocales,
       requireComplete: production && (options.requireCompleteTranslations === true || reviewedBuild),
-      ...(production && reviewedBuild ? { reviews: reviewsFile! } : {}) });
+      ...(production && reviewedBuild ? { reviews: reviewsFile! } : {}), ...(projectRegistry ? { messageRegistry: projectRegistry } : {}) });
   }
   let buildRoot = '';
   let isAliased = (_specifier: string) => false;
@@ -195,6 +203,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
       files = new Map(scanned.files.map(f => [f.file, f]));
       localeDirectories = scanned.localeDirectories;
       production = config.command === 'build';
+      messageRegistryFile = options.messageRegistry === undefined ? undefined : path.resolve(buildRoot, options.messageRegistry);
       reviewsFile = options.reviews === undefined ? undefined : path.resolve(buildRoot, options.reviews);
       await validateCatalogs();
       // Automatic analysis needs Vite's plugin resolver, available during buildStart.
@@ -210,6 +219,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
       if (!production) return;
       this.addWatchFile?.(root);
       if (reviewedBuild) this.addWatchFile?.(reviewsFile!);
+      if (messageRegistryFile) this.addWatchFile?.(messageRegistryFile);
       for (const file of files.keys()) {
         this.addWatchFile?.(path.dirname(file));
         this.addWatchFile?.(file);
@@ -221,7 +231,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
       }
       // Re-read approvals on every build, including ledger-only watch rebuilds and failed-build recovery.
       if (builds > 1) await validateCatalogs();
-      else if (reviewedBuild) await requireReviewedTranslations([...files.values()], baseLocale, reviewsFile!);
+      else if (reviewedBuild) await requireReviewedTranslations([...files.values()], baseLocale, reviewsFile!, projectRegistry);
       if (builds > 1 || autoKeys) await prepareBuild(async (specifier, importer) => {
         // Framework/runtime imports are translator seeds, not app-owned alias modules.
         if (/^@0disoft\/saylo-(?:core|react|svelte|vue|vite)(?:\/|$)/.test(specifier) ||

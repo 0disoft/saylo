@@ -11,9 +11,11 @@ import type { TranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationMetadata } from './translation-metadata.js';
 import { isWorkIdentity, workIdentity } from './catalog-work-selection.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
+import { identityDigest } from './message-registry.js';
 import { mapFileTasks } from './file-tasks.js';
 
 export interface TranslationWorkEntry extends TranslationWorkIdentity {
+  readonly messageId?: string;
   readonly reason: 'add' | 'review';
   readonly source: string;
   readonly sourceHash: string;
@@ -23,7 +25,8 @@ export interface TranslationWorkEntry extends TranslationWorkIdentity {
   readonly context?: TranslationWorkContext;
 }
 export interface TranslationWorkfile {
-  readonly format: 'saylo-translation-work/v1' | 'saylo-translation-work/v2' | 'saylo-translation-work/v3';
+  readonly format: 'saylo-translation-work/v1' | 'saylo-translation-work/v2' | 'saylo-translation-work/v3' | 'saylo-translation-work/v4';
+  readonly projectId?: string;
   readonly baseLocale: string;
   readonly entries: readonly TranslationWorkEntry[];
 }
@@ -70,14 +73,22 @@ const exactFields = (value: Record<string, unknown>, fields: readonly string[]) 
 /** Paths never come from this document. Namespace/locale identities are validated before planning. */
 export function parseTranslationWorkfile(source: string, baseLocale: string): TranslationWorkfile {
   const value: unknown = JSON.parse(source.replace(/^\uFEFF/, ''));
-  if (!record(value) || !exactFields(value, ['format', 'baseLocale', 'entries']) ||
-      typeof value.format !== 'string' || !['saylo-translation-work/v1', 'saylo-translation-work/v2', 'saylo-translation-work/v3'].includes(value.format) || value.baseLocale !== baseLocale || !Array.isArray(value.entries))
+  const managed = record(value) && value.format === 'saylo-translation-work/v4';
+  if (!record(value) || !exactFields(value, ['format', 'baseLocale', 'entries', ...(managed ? ['projectId'] : [])]) ||
+      typeof value.format !== 'string' || (!managed && !['saylo-translation-work/v1', 'saylo-translation-work/v2', 'saylo-translation-work/v3'].includes(value.format)) ||
+      (managed && (typeof value.projectId !== 'string' || !identityDigest.test(value.projectId))) ||
+      value.baseLocale !== baseLocale || !Array.isArray(value.entries))
     throw new TypeError('Invalid translation workfile format or base locale.');
-  const withContext = value.format !== 'saylo-translation-work/v1';
-  const fields = ['locale', 'namespace', 'id', 'reason', 'source', 'sourceHash', 'originalTranslation', 'translation', ...(withContext ? ['context'] : [])];
+  const withContext = value.format === 'saylo-translation-work/v2' || value.format === 'saylo-translation-work/v3';
+  const fields = ['locale', 'namespace', 'id', 'reason', 'source', 'sourceHash', 'originalTranslation', 'translation',
+    ...(managed ? ['messageId'] : [])];
   const identities = new Set<string>();
+  const managedIdentities = new Set<string>();
   for (const entry of value.entries) {
-    if (!record(entry) || !exactFields(entry, fields) || (withContext && !isTranslationWorkContext(entry.context)) ||
+    if (!record(entry)) throw new TypeError('Invalid translation workfile entry.');
+    const context = withContext || (managed && Object.hasOwn(entry, 'context'));
+    if (!exactFields(entry, [...fields, ...(context ? ['context'] : [])]) || (context && !isTranslationWorkContext(entry.context)) ||
+        (managed && (typeof entry.messageId !== 'string' || !identityDigest.test(entry.messageId))) ||
         (value.format === 'saylo-translation-work/v3' && !Object.hasOwn(entry.context as object, 'metadata')) ||
         (value.format === 'saylo-translation-work/v2' && Object.hasOwn(entry.context as object, 'metadata')) ||
         !isWorkIdentity(entry, baseLocale) || (entry.reason !== 'add' && entry.reason !== 'review') ||
@@ -87,6 +98,11 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
     const identity = workIdentity(entry);
     if (identities.has(identity)) throw new TypeError(`Duplicate translation workfile entry: ${identity}`);
     identities.add(identity);
+    if (managed) {
+      const key = JSON.stringify([entry.locale, entry.messageId]);
+      if (managedIdentities.has(key)) throw new TypeError('Duplicate managed workfile entry.');
+      managedIdentities.add(key);
+    }
   }
   return value as unknown as TranslationWorkfile;
 }

@@ -19,6 +19,7 @@ export class TranslationImportPlanChangedError extends Error {
 export interface TranslationApplyOptions {
   readonly signal?: AbortSignal;
   readonly replace?: typeof replaceGenerated;
+  readonly assertInputs?: () => void;
 }
 
 export async function applyTranslationImport(plan: TranslationImportPlan,
@@ -32,7 +33,7 @@ export async function applyTranslationImport(plan: TranslationImportPlan,
 
 /** The shared root lock serializes catalog edits; byte checks detect edits outside Saylo. */
 export async function writeCatalogEdits(plan: Pick<TranslationImportPlan, 'root' | 'files' | 'guards'>,
-  options: TranslationApplyOptions & { readonly assertInputs?: () => void }, operation = 'Translation import'): Promise<readonly string[]> {
+  options: TranslationApplyOptions, operation = 'Translation import'): Promise<readonly string[]> {
   if (!plan.files.length) return [];
   const writtenFiles: string[] = [], temps = new Set<string>(), directories = new Set<string>();
   const guards = new Map(plan.guards.map(guard => [guard.file, guard]));

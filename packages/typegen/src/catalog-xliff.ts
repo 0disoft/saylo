@@ -8,8 +8,8 @@ const XLIFF = 'urn:oasis:names:tc:xliff:document:2.0';
 const METADATA = 'urn:oasis:names:tc:xliff:metadata:2.0';
 const CHECKPOINT = 'saylo-checkpoint';
 const invalid = (message: string) => new TypeError(`XLIFF 2.0: ${message}`);
-const unitId = (locale: unknown, namespace: unknown, id: unknown) =>
-  'u-' + createHash('sha256').update(JSON.stringify([locale, namespace, id])).digest('hex');
+const unitId = ({ locale, namespace, id, messageId }: TranslationWorkEntry) =>
+  'u-' + createHash('sha256').update(JSON.stringify(messageId === undefined ? [locale, namespace, id] : [locale, messageId])).digest('hex');
 const checkpointFormat = 'saylo-xliff-checkpoint/v1';
 interface XliffCheckpoint {
   readonly format: typeof checkpointFormat;
@@ -68,9 +68,9 @@ function serializeDocument(work: TranslationWorkfile, locale: string, externalId
     `  <file id="${externalId ?? 'saylo'}">`];
   for (const entry of work.entries) {
     const { source, translation, ...checkpoint } = entry;
-    lines.push(`    <unit id="${unitId(entry.locale, entry.namespace, entry.id)}" canResegment="no">`);
+    lines.push(`    <unit id="${unitId(entry)}" canResegment="no">`);
     if (!externalId) {
-      const meta = xml(JSON.stringify({ format: work.format, baseLocale: work.baseLocale, entry: checkpoint }));
+      const meta = xml(JSON.stringify({ format: work.format, baseLocale: work.baseLocale, projectId: work.projectId, entry: checkpoint }));
       lines.push(`      <mda:metadata><mda:metaGroup category="${CHECKPOINT}"><mda:meta type="workfile">${meta}</mda:meta></mda:metaGroup></mda:metadata>`);
     }
     lines.push(`      <notes><note category="key">${xml(`${entry.namespace}:${entry.id}`)}</note>`);
@@ -166,7 +166,7 @@ function readSegment(unit: Element, baseLocale: string, locale: string) {
 export function parseTranslationXliff(source: string, baseLocale: string): TranslationWorkfile {
   const { file, locale } = bilingualFile(source, baseLocale);
   if (attr(file, 'id') !== 'saylo') throw invalid('Expected the bilingual Saylo file or its separate checkpoint.');
-  let format: string | undefined;
+  let format: string | undefined, projectId: string | undefined;
   const entries = file.children.map(unit => {
     const group = one(one(unit, 'metadata'), 'metaGroup');
     const meta = one(group, 'meta');
@@ -174,14 +174,15 @@ export function parseTranslationXliff(source: string, baseLocale: string): Trans
     const checkpoint = JSON.parse(meta.text.join(''));
     const entry = checkpoint?.entry;
     if (checkpoint?.baseLocale !== baseLocale || typeof checkpoint?.format !== 'string' ||
-        (format !== undefined && format !== checkpoint.format) || !entry || entry.locale !== locale ||
+        (format !== undefined && (format !== checkpoint.format || projectId !== checkpoint.projectId)) || !entry || entry.locale !== locale ||
         Object.hasOwn(entry, 'source') || Object.hasOwn(entry, 'translation') ||
-        attr(unit, 'id') !== unitId(entry.locale, entry.namespace, entry.id))
+        attr(unit, 'id') !== unitId(entry))
       throw invalid('Unit identity, language or workfile checkpoint differs.');
     format = checkpoint.format;
+    projectId = checkpoint.projectId;
     return { ...entry, ...readSegment(unit, baseLocale, locale) };
   });
-  return parseTranslationWorkfile(JSON.stringify({ format, baseLocale, entries }), baseLocale);
+  return parseTranslationWorkfile(JSON.stringify({ format, baseLocale, projectId, entries }), baseLocale);
 }
 
 export function parseTranslationXliffExchange(source: string, checkpointSource: string, baseLocale: string): TranslationWorkfile {
@@ -194,7 +195,7 @@ export function parseTranslationXliffExchange(source: string, checkpointSource: 
   if (attr(file, 'id') !== checkpointId({ format: checkpointFormat, locale, work }) ||
       !work.entries.length || work.entries.some(entry => entry.locale !== locale || entry.translation !== null))
     throw invalid('The XLIFF file does not match its external checkpoint.');
-  const expected = new Map(work.entries.map(entry => [unitId(entry.locale, entry.namespace, entry.id), entry]));
+  const expected = new Map(work.entries.map(entry => [unitId(entry), entry]));
   const translations = new Map<string, string | null>();
   for (const unit of file.children) {
     const id = attr(unit, 'id') ?? '';

@@ -4,12 +4,12 @@ import { catalogHelp, CatalogUsageError, parseCatalogArguments } from './catalog
 import { loadProjectConfig, resolveProjectConfig } from './config.js';
 import { inspectProject } from './catalog-audit.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
-import { compareReviewBaseline, createReviewBaseline, readReviewBaseline } from './catalog-review.js';
+import { compareReviewBaseline, createReviewBaseline, encodeManagedBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
 import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
 import { readTranslationBatch } from './catalog-work-batch.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
-import { readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
+import { encodeManagedSelection, readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
 import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
@@ -22,6 +22,7 @@ import { CatalogOutputError, writeCatalogOutput, writeCatalogTextOutput, writeXl
 import { InitApplyError } from './init-error.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { serializeTranslationPo } from './catalog-po.js';
+import { assertManagedWorkfile, catalogMessageKeys, managedWorkfile, readMessageRegistry, sha256 } from './message-registry.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 
 let json = process.argv.includes('--json');
@@ -58,20 +59,30 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     const xliffLocale = values.format === 'xliff' ? config.checkLocales?.[0] : undefined;
     if (values.format === 'xliff' && (!xliffLocale || xliffLocale === config.baseLocale))
       throw new CatalogUsageError('XLIFF export requires a target locale different from the base locale.');
-    const baseline = !['snapshot', 'import', 'approve'].includes(command) && config.baseline ? await readReviewBaseline(config.baseline, config.baseLocale) : undefined;
     const inspected = await inspectProject(config);
+    const registry = config.messageRegistry === undefined ? undefined : await readMessageRegistry(config.messageRegistry,
+      catalogMessageKeys(inspected.inspection, config.baseLocale), cancellation?.signal);
+    if (registry && command === 'import' && values.apply && !values['expect-plan'])
+      throw new CatalogUsageError('Managed import requires --expect-plan from a dry-run preview.');
+    const baseline = !['snapshot', 'import', 'approve'].includes(command) && config.baseline
+      ? await readReviewBaseline(config.baseline, config.baseLocale, registry) : undefined;
     const index = createCatalogWorkIndex(inspected.inspection.files, config.baseLocale);
     const compared = baseline ? compareReviewBaseline(inspected.inspection, inspected.report, baseline, index) : inspected.report;
     const approvals = ['check', 'sync', 'export', 'approve', 'refresh', 'review-report'].includes(command) && config.reviews
-      ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command)) : undefined;
+      ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command), registry) : undefined;
     const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals, index) : compared;
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
     const selection = values.selection === undefined || command === 'review-report' ? undefined
-      : await readTranslationSelection(values.selection, config.baseLocale, command === 'export' ? report.locales : undefined);
+      : await readTranslationSelection(values.selection, config.baseLocale, command === 'export' ? report.locales : undefined, registry);
     const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined,
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
     const xliffCheckpoint = values['xliff-checkpoint'];
-    const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
+    const encodeWork = (work: TranslationWorkfile) => registry ? managedWorkfile(work, registry) : work;
+    const readWork = async (file: string) => {
+      const work = await readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
+      assertManagedWorkfile(work, registry);
+      return work;
+    };
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
@@ -83,11 +94,12 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         else console.log(outputText ?? JSON.stringify(value));
         return;
       }
-      const protectedFiles = [filename, values.file, values.metadata, values.selection, values['key-usage'],
+      const protectedFiles = [filename, config.messageRegistry, values.file, values.metadata, values.selection, values['key-usage'],
         command === 'export' ? undefined : xliffCheckpoint,
         command === 'snapshot' ? undefined : config.baseline, approvals?.file]
         .filter((file): file is string => file !== undefined);
-      const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal };
+      const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal,
+        ...(registry ? { beforePublish: async () => registry.assertCurrent(cancellation?.signal) } : {}) };
       let writtenFiles: readonly string[];
       if (xliffLocale && xliffCheckpoint !== undefined) {
         const { serializeTranslationXliffExchange } = await import('./catalog-xliff.js');
@@ -103,22 +115,29 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       const [work, usage, approvalSelection] = await Promise.all([
         values.file === undefined ? undefined : readWork(values.file),
         values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
-        values['require-approved'] ? readTranslationSelectionEntries(values.selection!, config.baseLocale) : undefined,
+        values['require-approved'] ? readTranslationSelectionEntries(values.selection!, config.baseLocale, undefined, registry) : undefined,
       ]);
       const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
         ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
         ...(approvalSelection ? { approvalSelection } : {}),
       }, index);
-      if (values['select-work']) await emitJson(result.blocked ? result : selectReviewWork(result), result.blocked, !result.blocked);
+      if (values['select-work']) {
+        if (result.blocked) await emitJson(result, true, false);
+        else {
+          const selected = selectReviewWork(result);
+          await emitJson(registry ? encodeManagedSelection(config.baseLocale, selected.entries, registry) : selected, false, true);
+        }
+      }
       else console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'refresh') {
       const work = await readWork(values.file!);
       const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions, index);
+      const output = result.workfile && encodeWork(result.workfile);
       if (values['workfile-only']) {
-        const ready = result.blocked ? null : result.workfile;
+        const ready = result.blocked ? null : output;
         await emitJson(ready ?? result, result.blocked, ready !== null);
-      } else await emitJson(result, result.blocked, result.workfile !== null);
+      } else await emitJson({ ...result, workfile: output }, result.blocked, output !== null);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'approve') {
       const work = await readWork(values.file!);
@@ -136,12 +155,17 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
         : [{ file: values.file!, work: await readWork(values.file!) }]);
       cancellation?.throwIfCancelled();
-      const plan = batch === undefined && work.length === 1 ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
-        : planTranslationImportBatch(inspected.inspection, report, config, work, selection, batch?.fingerprint);
+      for (const input of work) assertManagedWorkfile(input.work, registry);
+      const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, batch?.fingerprint ?? null,
+        work.map(input => [input.file, input.work])])) : batch?.fingerprint;
+      const plan = batch === undefined && work.length === 1 && !registry
+        ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
+        : planTranslationImportBatch(inspected.inspection, report, config, work, selection, fingerprint);
       let result = plan.report;
       if (values.apply && !result.blocked) {
         try {
           result = await applyTranslationImport(plan, { signal: cancellation!.signal,
+            ...(registry ? { assertInputs: () => registry.assertCurrent(cancellation?.signal) } : {}),
             ...(values['expect-plan'] === undefined ? {} : { expectPlan: values['expect-plan'], ...(selection ? { selection } : {}) }) });
         } catch (error) {
           if (!(error instanceof TranslationImportPlanChangedError)) throw error;
@@ -157,11 +181,12 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'export') {
       const plan = planCatalogSync(inspected.inspection, report, index);
-      await emitJson(plan.blocked ? report : renderTranslationWorkfile(plan, index, workOptions), plan.blocked, !plan.blocked);
+      await emitJson(plan.blocked ? report : encodeWork(renderTranslationWorkfile(plan, index, workOptions)), plan.blocked, !plan.blocked);
       process.exitCode = plan.blocked ? 1 : 0;
     } else if (command === 'snapshot') {
       const blocked = report.diagnostics.some(issue => issue.severity === 'error' && isBlockingIssue(issue.code));
-      await emitJson(blocked ? report : createReviewBaseline(inspected.inspection, config.baseLocale, index), blocked, !blocked);
+      const snapshot = createReviewBaseline(inspected.inspection, config.baseLocale, index);
+      await emitJson(blocked ? report : registry ? encodeManagedBaseline(snapshot, registry) : snapshot, blocked, !blocked);
       process.exitCode = blocked ? 1 : 0;
     } else if (command === 'sync') {
       const plan = planCatalogSync(inspected.inspection, report, index);
@@ -179,6 +204,7 @@ try {
   const args = process.argv.slice(2);
   if (args[0] === 'init') await (await import('./init-cli.js')).runInit(args.slice(1));
   else if (args[0] === 'migrate') await (await import('./migrate-cli.js')).runMigration(args.slice(1));
+  else if (args[0] === 'registry') await (await import('./message-registry-cli.js')).runMessageRegistry(args.slice(1));
   else if (args[0] === 'review') await (await import('./review-cli.js')).runReview(args.slice(1));
   else await runCatalog(args);
 } catch (error) {

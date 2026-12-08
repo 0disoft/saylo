@@ -20,17 +20,18 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   apply --plan <file.json>                          Revalidate and apply a saved plan. Prints a receipt.
   rollback --receipt <file.json>                    Verify and print a plan to restore the prior manifest.
   --reviews <file.json>                             Approval ledger for an app that requires reviews.
+  --message-registry <file.json>                    Persistent identities for a managed app contract.
   --verification-concurrency <1-32>                Concurrent catalog reads for plan, apply or rollback (default 8).
   --help, -h                                        Show this help.
 
-The local store uses current.json and immutable files under releases/ and, for v2, blobs/.
-The inventory reads only manifests. Promotion verifies object availability and integrity before apply changes the pointer.`;
+The local store uses current.json and immutable files under releases/ and, for v2 and v3, blobs/.
+The inventory reads manifests and any namespace indexes. Promotion verifies object availability and integrity before apply changes the pointer.`;
 
 const readJson = async (file: string) => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 
 async function main(args: readonly string[]) {
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
-    store: { type: 'string' }, contract: { type: 'string' }, reviews: { type: 'string' }, manifest: { type: 'string' },
+    store: { type: 'string' }, contract: { type: 'string' }, reviews: { type: 'string' }, 'message-registry': { type: 'string' }, manifest: { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'fail-on-incomplete': { type: 'boolean' },
@@ -47,7 +48,7 @@ async function main(args: readonly string[]) {
   }
   if (positionals.length === 1 && command === 'retention') {
     if (!values.store || !values.listing || age === undefined ||
-        (['contract', 'reviews', 'plan', 'receipt', 'manifest', 'against', 'verification-concurrency'] as const)
+        (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'manifest', 'against', 'verification-concurrency'] as const)
           .some(name => values[name] !== undefined))
       throw new TypeError('retention requires --store, --listing and --minimum-age-ms, with optional --retain-manifest.');
     if (!/^\d+$/.test(age)) throw new TypeError('--minimum-age-ms must be a nonnegative safe integer.');
@@ -66,7 +67,7 @@ async function main(args: readonly string[]) {
     throw new TypeError('--listing, --minimum-age-ms, --retain-manifest and --fail-on-incomplete are only supported by retention.');
   if (positionals.length === 1 && command === 'inventory') {
     if (!values.store || !values.manifest ||
-        (['contract', 'reviews', 'plan', 'receipt', 'verification-concurrency'] as const).some(name => values[name] !== undefined))
+        (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'verification-concurrency'] as const).some(name => values[name] !== undefined))
       throw new TypeError('inventory requires --store and --manifest, with optional --against.');
     const store = await createFileCatalogPromotionStore(values.store);
     console.log(JSON.stringify(await readCatalogReleaseInventory(store, values.manifest,
@@ -86,6 +87,7 @@ async function main(args: readonly string[]) {
   const verificationConcurrency = limit === undefined ? undefined : readCatalogVerificationConcurrency(Number(limit));
   const options = { store: await createFileCatalogPromotionStore(values.store), contract: await readJson(values.contract),
     ...(values.reviews === undefined ? {} : { reviews: values.reviews }),
+    ...(values['message-registry'] === undefined ? {} : { messageRegistry: values['message-registry'] }),
     ...(verificationConcurrency === undefined ? {} : { verificationConcurrency }) };
   const result = command === 'plan' ? await planCatalogPromotion(options, values.manifest!)
     : command === 'apply' ? await applyCatalogPromotion(options, await readJson(values.plan!))

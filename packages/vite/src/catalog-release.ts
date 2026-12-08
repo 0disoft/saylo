@@ -12,7 +12,7 @@ export const SHARED_RELEASE_FORMAT = 'saylo-catalog-release-v2';
 
 export function readCatalogReleaseFormat(value: CatalogReleaseFormat | undefined): CatalogReleaseFormat {
   if (value === undefined) return 'v1';
-  if (value !== 'v1' && value !== 'v2') throw new TypeError('Catalog release format must be v1 or v2.');
+  if (value !== 'v1' && value !== 'v2' && value !== 'v3') throw new TypeError('Catalog release format must be v1, v2 or v3.');
   return value;
 }
 
@@ -58,6 +58,8 @@ export interface CatalogReleaseContract {
   readonly requireCompleteTranslations: boolean;
   readonly requireReviewedTranslations: boolean;
   readonly checkLocales?: readonly string[];
+  /** Persistent identities for exactly the base keys exposed to this build. */
+  readonly messageProject?: { readonly projectId: string; readonly keys: readonly (readonly [string, string])[] };
 }
 
 export const releaseSchemas = (manifest: CatalogManifest) => manifest.catalogs.flatMap(meta =>

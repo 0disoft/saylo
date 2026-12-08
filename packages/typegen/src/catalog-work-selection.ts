@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { MessageRegistry } from './message-registry.js';
 
 export interface TranslationWorkIdentity {
   readonly locale: string;
@@ -25,10 +26,32 @@ export function createTranslationSelection(baseLocale: string, entries: readonly
   return { format, baseLocale, entries };
 }
 
-export async function readTranslationSelectionEntries(file: string, baseLocale: string, targets?: readonly string[]):
+export function encodeManagedSelection(baseLocale: string, entries: readonly TranslationWorkIdentity[], registry: MessageRegistry) {
+  return { format: 'saylo-translation-selection/v2', baseLocale, projectId: registry.document.projectId,
+    entries: entries.map(({ locale, namespace, id }) => {
+      const messageId = registry.byKey.get(namespace + ':' + id);
+      if (messageId === undefined) throw new TypeError('Selection has an unknown current message key.');
+      return { locale, messageId };
+    }) };
+}
+
+export async function readTranslationSelectionEntries(file: string, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
   Promise<readonly TranslationWorkIdentity[]> {
-  const value: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  let value: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
   const isObject = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
+  if (registry) {
+    if (!isObject(value) || Object.keys(value).length !== 4 || value.format !== 'saylo-translation-selection/v2' ||
+        value.baseLocale !== baseLocale || value.projectId !== registry.document.projectId || !Array.isArray(value.entries))
+      throw new TypeError('Expected a managed selection for this project.');
+    value = createTranslationSelection(baseLocale, value.entries.map(entry => {
+      if (!isObject(entry) || Object.keys(entry).length !== 2 || typeof entry.locale !== 'string' || typeof entry.messageId !== 'string')
+        throw new TypeError('Invalid managed selection entry.');
+      const key = registry.byId.get(entry.messageId);
+      if (!key) throw new TypeError('Selection refers to an unknown or retired message.');
+      const split = key.indexOf(':');
+      return { locale: entry.locale, namespace: key.slice(0, split), id: key.slice(split + 1) };
+    }));
+  }
   if (!isObject(value) || Object.keys(value).length !== 3 || value.format !== format ||
       value.baseLocale !== baseLocale || !Array.isArray(value.entries))
     throw new TypeError('Expected a saylo-translation-selection/v1 file with the project base locale.');
@@ -48,7 +71,7 @@ export async function readTranslationSelectionEntries(file: string, baseLocale: 
 }
 
 export async function readTranslationSelection(file: string, baseLocale: string,
-  targets?: readonly string[]): Promise<ReadonlySet<string>> {
-  const entries = await readTranslationSelectionEntries(file, baseLocale, targets);
+  targets?: readonly string[], registry?: MessageRegistry): Promise<ReadonlySet<string>> {
+  const entries = await readTranslationSelectionEntries(file, baseLocale, targets, registry);
   return new Set(entries.map(workIdentity));
 }

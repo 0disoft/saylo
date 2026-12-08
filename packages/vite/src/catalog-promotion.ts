@@ -7,6 +7,8 @@ import type { CatalogFile } from './catalog-files.js';
 import { CONTRACT_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readCheckLocales } from './complete-translations.js';
+import { readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
+import { selectMessageProject } from './catalog-release-build.js';
 import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import { openHttpCatalogRelease } from './http-catalog-source.js';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest as assertManifest,
@@ -47,6 +49,7 @@ interface PromotionOptions {
   readonly store: CatalogPromotionStore;
   readonly contract: CatalogReleaseContract;
   readonly reviews?: string;
+  readonly messageRegistry?: string;
   readonly signal?: AbortSignal;
   /** Maximum concurrent pair reads during verification, 1–32. Defaults to 8. */
   readonly verificationConcurrency?: number;
@@ -59,7 +62,7 @@ function contractId(contract: CatalogReleaseContract): string {
   if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
       typeof contract.requireReviewedTranslations !== 'boolean') throw new TypeError('Invalid app catalog contract.');
   return digest(JSON.stringify([contract.format, contract.baseLocale, contract.initialLocale, contract.locales,
-    contract.schemas, contract.selectedKeys, contract.requireCompleteTranslations, contract.requireReviewedTranslations, contract.checkLocales]));
+    contract.schemas, contract.selectedKeys, contract.requireCompleteTranslations, contract.requireReviewedTranslations, contract.checkLocales, ...(contract.messageProject ? [contract.messageProject] : [])]));
 }
 
 async function verifyCandidate(options: PromotionOptions, manifest: string) {
@@ -78,15 +81,23 @@ async function verifyCandidate(options: PromotionOptions, manifest: string) {
   const verified = await openHttpCatalogRelease(new URL(manifest, origin), {
     fetch, contract, ...(signal ? { signal } : {}),
   });
-  const files: CatalogFile[] | undefined = contract.requireCompleteTranslations || contract.requireReviewedTranslations ? [] : undefined;
+  const registry = options.messageRegistry === undefined ? undefined : await readMessageRegistry(options.messageRegistry, undefined, signal);
+  if (!!contract.messageProject !== !!registry) throw new TypeError('A managed app catalog contract requires its message registry.');
+  const files: CatalogFile[] | undefined = contract.requireCompleteTranslations || contract.requireReviewedTranslations || registry ? [] : undefined;
   await verifyCatalogPairs(verified.catalogSource, signal, files && ((catalog, index) => {
     files[index] = { file: catalog.sourceName, source: '', catalog };
   }), { concurrency });
   if (files) {
     // Keep manifest order for policy diagnostics, skipping missing pairs.
-    await validateBuildCatalogs(files.flat(), new Map(contract.locales.map(locale => [locale, locale])), {
-      baseLocale: contract.baseLocale, initialLocale: contract.initialLocale, requireComplete: true,
+    const catalogs = files.flat();
+    if (JSON.stringify(selectMessageProject(catalogs.map(file => file.catalog), contract.baseLocale, registry)) !==
+        JSON.stringify(contract.messageProject))
+      throw new TypeError('Persistent message IDs do not match the app catalog contract.');
+    await validateBuildCatalogs(catalogs, new Map(contract.locales.map(locale => [locale, locale])), {
+      baseLocale: contract.baseLocale, initialLocale: contract.initialLocale,
+      requireComplete: contract.requireCompleteTranslations || contract.requireReviewedTranslations,
       checkLocales: readCheckLocales(contract.checkLocales), ...(reviews === undefined ? {} : { reviews }),
+      ...(registry ? { messageRegistry: registry } : {}),
     });
   }
   signal?.throwIfAborted();

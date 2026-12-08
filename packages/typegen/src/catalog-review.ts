@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { MessageRegistry } from './message-registry.js';
 import type { CatalogInspection } from './catalog-files.js';
 import { reportIssues } from './catalog-audit.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
@@ -18,10 +19,33 @@ export function createReviewBaseline(input: Pick<CatalogInspection, 'files'>, ba
   return { format: 'saylo-review-baseline/v1', baseLocale, messages: index.sourceHashes() };
 }
 
-export async function readReviewBaseline(filename: string, baseLocale: string): Promise<CatalogReviewBaseline> {
+export function encodeManagedBaseline(baseline: CatalogReviewBaseline, registry: MessageRegistry) {
+  const messages = Object.fromEntries(Object.entries(baseline.messages).flatMap(([key, hash]) => {
+    const identity = registry.byKey.get(key);
+    return identity ? [[identity, hash]] : [];
+  }));
+  return { ...baseline, format: 'saylo-review-baseline/v2', projectId: registry.document.projectId, messages };
+}
+
+export async function readReviewBaseline(filename: string, baseLocale: string, registry?: MessageRegistry): Promise<CatalogReviewBaseline> {
   let value: CatalogReviewBaseline;
   try { value = JSON.parse((await readFile(filename, 'utf8')).replace(/^\uFEFF/, '')) as CatalogReviewBaseline; }
   catch (cause) { throw new Error(`Unable to read review baseline: ${filename}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
+  if (registry) {
+    const managed = value as Omit<CatalogReviewBaseline, 'format'> & { format: string; projectId: string };
+    if (!managed || managed.format !== 'saylo-review-baseline/v2' || managed.projectId !== registry.document.projectId ||
+        managed.baseLocale !== baseLocale || !managed.messages || typeof managed.messages !== 'object' ||
+        Array.isArray(managed.messages) || Object.keys(managed).length !== 4)
+      throw new TypeError('Expected a managed baseline for this project.');
+    const messages = Object.create(null) as Record<string, string>;
+    for (const [id, hash] of Object.entries(managed.messages)) {
+      if (!registry.byId.has(id) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))
+        throw new TypeError('Invalid managed baseline message hash.');
+      const key = registry.byId.get(id);
+      if (key !== null && key !== undefined) messages[key] = hash;
+    }
+    value = { format: 'saylo-review-baseline/v1', baseLocale, messages };
+  }
   if (!value || value.format !== 'saylo-review-baseline/v1' || value.baseLocale !== baseLocale ||
       !value.messages || typeof value.messages !== 'object' || Array.isArray(value.messages) ||
       Object.keys(value).some(name => !['format', 'baseLocale', 'messages'].includes(name))) throw new TypeError('Invalid review baseline format or base locale.');

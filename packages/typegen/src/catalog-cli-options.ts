@@ -1,9 +1,10 @@
 import { parseArgs } from 'node:util';
 
-export const catalogHelp = `Usage: saylo <init|migrate|check|sync|snapshot|export|import|approve|refresh|review-report> [--config saylo.config.json] [--json]
+export const catalogHelp = `Usage: saylo <init|migrate|registry|check|sync|snapshot|export|import|approve|refresh|review-report> [--config saylo.config.json] [--json]
 
 Commands:
   migrate                   Convert one i18next JSON-v4 namespace; migrate --help lists options.
+  registry                  Initialize stable IDs or convert legacy review files; see registry --help.
   init                      Preview existing Vite app integration; init --help lists its own options.
   check                     Validate catalogs, contracts and translation completeness; never writes files.
   sync --dry-run            Preview missing keys, review work and retained orphan translations; never writes files.

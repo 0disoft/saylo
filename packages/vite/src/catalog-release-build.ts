@@ -3,12 +3,15 @@ import { link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } fr
 import path from 'node:path';
 import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
 import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
+import { catalogMessageKeys, readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
+import type { MessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
 import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, RELEASE_FORMAT, releaseSchemas,
   SHARED_RELEASE_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
 import { catalogArtifactPath, releaseManifestName, releaseManifestPath, releasesDirectory,
   sharedBlobsDirectory } from './catalog-release-layout.js';
+import { catalogContractIdentity, namespaceFormat, revisionFormat } from './catalog-revision-document.js';
 import { CatalogRegistry } from './catalog-registry.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { validateBuildCatalogs } from './build-validation.js';
@@ -20,10 +23,22 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const encode = (value: unknown) => JSON.stringify(value);
 
 export function createReleaseContract(manifest: CatalogManifest, initialLocale: string, selectedKeys: readonly string[] | undefined,
-  requireCompleteTranslations: boolean, requireReviewedTranslations: boolean, checkLocales?: readonly string[]): CatalogReleaseContract {
+  requireCompleteTranslations: boolean, requireReviewedTranslations: boolean, checkLocales?: readonly string[],
+  messageProject?: CatalogReleaseContract['messageProject']): CatalogReleaseContract {
   return { format: CONTRACT_FORMAT, baseLocale: manifest.baseLocale, initialLocale, locales: manifest.availableLocales,
     schemas: releaseSchemas(manifest), selectedKeys: selectedKeys === undefined ? null : [...selectedKeys].sort(),
-    requireCompleteTranslations, requireReviewedTranslations, ...(checkLocales ? { checkLocales } : {}) };
+    requireCompleteTranslations, requireReviewedTranslations, ...(checkLocales ? { checkLocales } : {}), ...(messageProject ? { messageProject } : {}) };
+}
+
+export function selectMessageProject(catalogs: readonly ParsedCatalog[], baseLocale: string, registry: MessageRegistry | undefined) {
+  if (!registry) return;
+  const keys = catalogs.filter(catalog => catalog.locale === baseLocale)
+    .flatMap(catalog => Object.keys(catalog.messages).map(id => catalog.namespace + ':' + id)).sort();
+  return { projectId: registry.document.projectId, keys: keys.map(key => {
+    const id = registry.byKey.get(key);
+    if (!id) throw new TypeError('Missing persistent message ID for ' + key + '.');
+    return [key, id] as const;
+  }) };
 }
 
 /** Content-addressed output. The manifest pins pair bytes as well as Saylo's pair stamps. */
@@ -36,6 +51,8 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
   const registry = new CatalogRegistry(sessionId, contract.baseLocale, catalogs);
   const manifest = validateCatalogManifest(registry.manifest());
   assertReleaseCompatibility(contract, manifest);
+  if (contract.messageProject && format !== 'v3') throw new TypeError('A managed catalog contract requires v3 releases.');
+  if (format === 'v3') return buildRevisionAssets(packed, manifest, contract);
   const blobs = new Map<string, string>();
   const sharedBlobs = new Map<string, string>();
   const assets = packed.map(catalog => {
@@ -51,6 +68,32 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
   const releaseId = digest(descriptor);
   blobs.set(releaseManifestName, descriptor);
   return { releaseId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
+}
+
+function buildRevisionAssets(catalogs: readonly ReturnType<typeof encodeCatalog>[], manifest: CatalogManifest,
+  contract: CatalogReleaseContract) {
+  const blobs = new Map<string, string>();
+  const sharedBlobs = new Map<string, string>();
+  const contractId = digest(catalogContractIdentity(contract));
+  const byNamespace = new Map<string, { locale: string; sha256: string }[]>();
+  const store = (value: unknown) => {
+    const body = encode(value);
+    const sha256 = digest(body);
+    sharedBlobs.set(catalogArtifactPath('v3', sha256), body);
+    return sha256;
+  };
+  for (const catalog of catalogs) {
+    const assets = byNamespace.get(catalog.namespace) ?? [];
+    assets.push({ locale: catalog.locale, sha256: store(catalog) });
+    byNamespace.set(catalog.namespace, assets);
+  }
+  const namespaces = releaseSchemas(manifest).map(({ namespace, fingerprint }) => ({ namespace, fingerprint,
+    sha256: store({ format: namespaceFormat, namespace, assets: byNamespace.get(namespace) }) }));
+  const descriptor = encode({ format: revisionFormat,
+    profiles: [{ contractId, baseLocale: manifest.baseLocale, locales: manifest.availableLocales, namespaces }] });
+  const releaseId = digest(descriptor);
+  blobs.set(releaseManifestName, descriptor);
+  return { releaseId, contractId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
 }
 
 async function writeSharedCatalogBlobs(root: string, blobs: ReadonlyMap<string, string>): Promise<void> {
@@ -91,18 +134,19 @@ export interface WriteCatalogReleaseOptions {
   readonly localesDir: string;
   readonly outDir: string;
   readonly contract: CatalogReleaseContract;
-  /** Use v2 to share immutable pair contents across releases. Defaults to v1. */
+  /** Legacy contracts default to v1. Managed contracts require and default to the v3 revision format. */
   readonly releaseFormat?: CatalogReleaseFormat;
   readonly richText?: SayloViteOptions['richText'];
   /** Required if the app contract requires review. Relative to root. */
   readonly reviews?: string;
+  readonly messageRegistry?: string;
 }
 
 /** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
 export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   const { root = process.cwd(), localesDir, outDir, reviews } = options;
-  const format = readCatalogReleaseFormat(options.releaseFormat);
   const contract = structuredClone(options.contract);
+  const format = readCatalogReleaseFormat(options.releaseFormat ?? (contract?.messageProject === undefined ? undefined : 'v3'));
   const richText = structuredClone(options.richText);
   if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
       typeof contract.requireReviewedTranslations !== 'boolean' ||
@@ -111,14 +155,20 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
     throw new Error('A valid app catalog contract and its required review ledger must be supplied.');
   const selectedKeys = contract.selectedKeys === null ? undefined : readIncludedKeys(contract.selectedKeys);
   const scanned = await scanCatalogsStrict(path.resolve(root, localesDir), richText);
+  const messageRegistry = options.messageRegistry === undefined ? undefined : await readMessageRegistry(path.resolve(root, options.messageRegistry),
+    catalogMessageKeys(scanned, contract.baseLocale));
   await validateBuildCatalogs(scanned.files, scanned.localeDirectories, {
     baseLocale: contract.baseLocale, initialLocale: contract.initialLocale,
     requireComplete: contract.requireCompleteTranslations || contract.requireReviewedTranslations,
     checkLocales: readCheckLocales(contract.checkLocales), ...(reviews ? { reviews: path.resolve(root, reviews) } : {}),
+    ...(messageRegistry ? { messageRegistry } : {}),
   });
   const catalogs = scanned.files.map(file => file.catalog);
   assertRichTextKeys(catalogs, contract.baseLocale, richText);
-  const release = buildReleaseAssets(selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys), contract, format);
+  const selected = selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys);
+  if (JSON.stringify(selectMessageProject(selected, contract.baseLocale, messageRegistry)) !== JSON.stringify(contract.messageProject))
+    throw new TypeError('Persistent message IDs do not match the app catalog contract.');
+  const release = buildReleaseAssets(selected, contract, format);
   const output = path.resolve(root, outDir);
   if (release.sharedBlobs.size) await writeSharedCatalogBlobs(output, release.sharedBlobs);
   const parent = path.join(output, releasesDirectory);
