@@ -150,6 +150,19 @@ For v2 activation, the deployment can reuse immutable decoded catalogs from the 
 
 The index uses weak references, with a default limit of 64 entries and 4 MiB of encoded input per verified release. These limits are separate from the active source's `maxCachedCatalogs`. Use `decodedCatalogCache: { maxEntries, maxEncodedBytes }` on the deployment or pointer manager to tune the index. Set `decodedCatalogCache: false`, or set either limit to zero, to disable reuse. Standalone release opens and promotion use their own verification paths.
 
+### Conditional revalidation for v2 blobs
+
+For server-side deployment or pointer refresh, set `conditionalBlobCache: {}` to retain up to 64 verified v2 blob bodies and 4 MiB of their encoded bytes from the last successful activation. Adjust the limits with `maxEntries` or `maxEncodedBytes`. The default is `false`, and either limit set to zero disables the cache. The active and staged caches can each reach the configured limits during a switch. The limit measures retained artifact bytes and excludes decoded catalogs and request working memory.
+
+For an identical blob URL with a stored strong ETag, the next activation sends `If-None-Match`. A `304` with the same strong ETag lets Saylo hash the retained body again before validating the catalog, pair and schema. An unusable `304` triggers one unconditional GET. Saylo retains cacheable `200` bodies with strong ETags, honoring `no-store` and skipping responses with `Vary` fields other than `Accept-Encoding`. Failed or superseded activations keep the prior release and its cache. Pointer revalidation is configured separately with `conditionalRequests`. Manifest reads, v1, browser release opens and promotion keep their existing verification paths. [HTTP 304 semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-304-not-modified)
+
+The optional metrics fields `notModifiedResponses` and `cachedBlobBytes` report 304 responses (including those requiring a fallback GET) and encoded bytes retained by a successful activation. Use `--conditional-blobs` on the benchmark to compare with the default. Both runs hash the same 64 catalogs and use the same simulated request delay. Build the workspace before running the benchmark.
+
+```sh
+node benchmarks/http-catalog-activation.mjs --format v2 --samples 20 --delay-ms 8
+node benchmarks/http-catalog-activation.mjs --format v2 --samples 20 --delay-ms 8 --conditional-blobs
+```
+
 For a mutable JSON pointer, create a server-side manager from `@0disoft/saylo-vite/http-server` and keep one instance for that pointer URL and contract.
 
 ```ts
@@ -182,6 +195,7 @@ Set `activationMetrics: true` with `onRefresh` to receive an immutable `event.ac
 | --- | --- |
 | `requests` | Manifest and catalog requests started during the activation. |
 | `receivedBytes` | Successful HTTP bodies fully read before settlement, including bodies rejected by the integrity check. This counts bytes exposed by Fetch after any HTTP decoding. |
+| `notModifiedResponses`, `cachedBlobBytes` | Optional when the conditional blob cache is enabled. Counts HTTP 304 responses and reports body bytes retained on success. |
 | `decodedCatalogs`, `reusedCatalogs` | Successful catalog decodes and decoded v2 cache hits after SHA-256 verification. |
 | `downloadMs`, `integrityMs` | Accumulated Fetch and body-read time and SHA-256 verification time. |
 | `decodeMs`, `validationMs` | Accumulated text, JSON and catalog decoding time, and manifest, pair and schema checks. |

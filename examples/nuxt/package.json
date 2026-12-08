@@ -1,0 +1,8 @@
+{
+  "name": "saylo-nuxt-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "nuxt dev", "build": "nuxt build" },
+  "dependencies": { "nuxt": "4.7.1", "vue": "3", "vue-router": "5" },
+  "devDependencies": { "vite": "^8.4.0" }
+}

@@ -36,6 +36,13 @@ export interface HttpCatalogDecodeCacheOptions {
   readonly maxEncodedBytes?: number;
 }
 
+export interface HttpCatalogConditionalBlobCacheOptions {
+  /** Maximum number of blobs retained from the last verified release. Defaults to 64. */
+  readonly maxEntries?: number;
+  /** Maximum number of encoded bytes retained from the last verified release. Defaults to 4 MiB. */
+  readonly maxEncodedBytes?: number;
+}
+
 export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOptions, 'contract' | 'initialSnapshot' | 'signal'> {
   /** Optional deadline for the manifest and all pairs together. Each request still has its own deadline. */
   readonly activationTimeoutMs?: number;
@@ -45,12 +52,23 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
   readonly verificationConcurrency?: number;
   /** Reuse live, immutable v2 catalogs after verifying the bytes again. False disables reuse. */
   readonly decodedCatalogCache?: HttpCatalogDecodeCacheOptions | false;
+  /** Revalidate verified v2 blob bytes with strong ETags. Defaults to false. */
+  readonly conditionalBlobCache?: HttpCatalogConditionalBlobCacheOptions | false;
   /** Observe work completed by each actual activation attempt. The observer is not awaited. */
   readonly onActivationMetrics?: (metrics: HttpCatalogActivationMetrics) => void | Promise<void>;
 }
 
 type DecodedCatalogs = ReadonlyMap<string, WeakRef<ParsedCatalog>>;
+interface CachedBlob {
+  readonly bytes: ArrayBuffer;
+  readonly etag: string;
+}
+interface BlobRevalidation {
+  readonly previous: ReadonlyMap<string, CachedBlob> | undefined;
+  stage(url: string, blob: CachedBlob): void;
+}
 interface Activation {
+  blobs?: BlobRevalidation | undefined;
   read: ((url: string, bytes: ArrayBuffer) => ParsedCatalog) | undefined;
   metrics: ActivationMeasurement | undefined;
 }
@@ -63,34 +81,83 @@ function address(value: string | URL) {
   return { url, digest };
 }
 
-async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal,
-  metrics?: ActivationMeasurement): Promise<ArrayBuffer> {
-  let downloadAt = metrics ? performance.now() : undefined;
-  let integrityAt: number | undefined;
-  if (metrics) metrics.requests++;
+const strongEtag = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
+
+function reusableEtag(response: Response) {
+  const etag = response.headers.get('etag');
+  const vary = response.headers.get('vary');
+  if (!etag || !strongEtag.test(etag) ||
+      response.headers.get('cache-control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store') ||
+      (vary && vary.split(',').some(value => value.trim().toLowerCase() !== 'accept-encoding'))) return;
+  return etag;
+}
+
+async function matchesDigest(bytes: ArrayBuffer, digest: string, signal?: AbortSignal, metrics?: ActivationMeasurement) {
+  const started = metrics ? performance.now() : undefined;
   try {
-    const response = await request(url, { signal: signal ?? null, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
-    if (!response.ok) throw new CatalogLoadError('CATALOG_HTTP_STATUS', `Catalog release request returned HTTP ${response.status}.`);
-    const bytes = await response.arrayBuffer();
-    if (metrics && downloadAt !== undefined) {
-      metrics.receivedBytes += bytes.byteLength;
-      integrityAt = performance.now();
-      metrics.downloadMs += integrityAt - downloadAt;
-      downloadAt = undefined;
-    }
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     signal?.throwIfAborted();
-    if (Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') !== digest)
+    return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') === digest;
+  } finally {
+    if (metrics && started !== undefined) metrics.integrityMs += performance.now() - started;
+  }
+}
+
+async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal,
+  metrics?: ActivationMeasurement, revalidation?: BlobRevalidation): Promise<ArrayBuffer> {
+  const urlKey = url.href;
+  const cached = revalidation?.previous?.get(urlKey);
+
+  async function download(etag?: string) {
+    signal?.throwIfAborted();
+    const started = metrics ? performance.now() : undefined;
+    if (metrics) metrics.requests++;
+    try {
+      const response = await request(url, { signal: signal ?? null, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        ...(revalidation ? { cache: 'no-store' as const } : {}),
+        ...(etag ? { headers: { 'If-None-Match': etag } } : {}) });
+      if (response.status === 304 && revalidation) {
+        if (metrics) metrics.notModifiedResponses = (metrics.notModifiedResponses ?? 0) + 1;
+        return { response };
+      }
+      if (!response.ok) {
+        try { await response.body?.cancel(); } catch { /* Keep the HTTP status. */ }
+        throw new CatalogLoadError('CATALOG_HTTP_STATUS', `Catalog release request returned HTTP ${response.status}.`);
+      }
+      const bytes = await response.arrayBuffer();
+      if (metrics) metrics.receivedBytes += bytes.byteLength;
+      return { response, bytes };
+    } finally {
+      if (metrics && started !== undefined) metrics.downloadMs += performance.now() - started;
+    }
+  }
+
+  try {
+    let downloaded = await download(cached?.etag);
+    if (downloaded.response.status === 304) {
+      const tag = reusableEtag(downloaded.response);
+      if (cached && tag === cached.etag && downloaded.response.body === null &&
+          await matchesDigest(cached.bytes, digest, signal, metrics)) {
+        revalidation?.stage(urlKey, cached);
+        return cached.bytes;
+      }
+      try { await downloaded.response.body?.cancel(); } catch { /* Retry without the validator. */ }
+      downloaded = await download();
+    }
+    const { bytes, response } = downloaded;
+    if (!bytes) throw new CatalogLoadError('CATALOG_HTTP_STATUS', 'Catalog release request returned HTTP 304 without a verified representation.');
+    if (!await matchesDigest(bytes, digest, signal, metrics))
       throw new CatalogLoadError('CATALOG_INTEGRITY', 'Catalog release artifact does not match its SHA-256 address.');
+    if (revalidation && response.status === 200) {
+      const etag = reusableEtag(response);
+      if (etag) revalidation.stage(urlKey, { bytes, etag });
+    }
     return bytes;
   } catch (cause) {
     if (cause instanceof CatalogLoadError) throw cause;
     if (signal?.aborted) throw new CatalogLoadError(signal.reason?.name === 'TimeoutError' ? 'TIMEOUT' : 'ABORTED',
       'Catalog release request expired or was cancelled.', { cause });
     throw new CatalogLoadError('CATALOG_HTTP', 'Unable to read the catalog release artifact.', { cause });
-  } finally {
-    if (metrics && downloadAt !== undefined) metrics.downloadMs += performance.now() - downloadAt;
-    if (metrics && integrityAt !== undefined) metrics.integrityMs += performance.now() - integrityAt;
   }
 }
 
@@ -107,7 +174,7 @@ function decodeArtifact(catalog: CompactCatalog, metrics?: ActivationMeasurement
 
 function cacheLimit(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value < 0)
-    throw new RangeError(`decodedCatalogCache.${name} must be a nonnegative safe integer.`);
+    throw new RangeError(`${name} must be a nonnegative safe integer.`);
   return value;
 }
 
@@ -158,7 +225,7 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
       const metrics = activation?.metrics;
-      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics);
+      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics, shared ? activation?.blobs : undefined);
       let catalog: ParsedCatalog;
       if (shared) {
         catalog = activation?.read?.(assetUrl.href, bytes) ?? decodeArtifact(parseArtifact(bytes, metrics) as CompactCatalog, metrics);
@@ -189,19 +256,25 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
   const { activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
-    onActivationMetrics, ...release } = options;
+    conditionalBlobCache = false, onActivationMetrics, ...release } = options;
   if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
     throw new TypeError('verificationOrder must be base-first or namespace.');
   const concurrency = readCatalogVerificationConcurrency(verificationConcurrency);
   const duration = activationTimeoutMs === undefined ? undefined : timeoutDuration(activationTimeoutMs);
-  const maxDecodedEntries = decodedCatalogCache === false ? 0 : cacheLimit(decodedCatalogCache.maxEntries ?? 64, 'maxEntries');
+  const maxDecodedEntries = decodedCatalogCache === false ? 0 : cacheLimit(decodedCatalogCache.maxEntries ?? 64, 'decodedCatalogCache.maxEntries');
   const maxEncodedBytes = decodedCatalogCache === false ? 0
-    : cacheLimit(decodedCatalogCache.maxEncodedBytes ?? 4 * 1024 * 1024, 'maxEncodedBytes');
+    : cacheLimit(decodedCatalogCache.maxEncodedBytes ?? 4 * 1024 * 1024, 'decodedCatalogCache.maxEncodedBytes');
   const reuseDecoded = maxDecodedEntries > 0 && maxEncodedBytes > 0 && typeof WeakRef === 'function';
+  const blobEntries = conditionalBlobCache === false ? 0
+    : cacheLimit(conditionalBlobCache.maxEntries ?? 64, 'conditionalBlobCache.maxEntries');
+  const blobBytes = conditionalBlobCache === false ? 0
+    : cacheLimit(conditionalBlobCache.maxEncodedBytes ?? 4 * 1024 * 1024, 'conditionalBlobCache.maxEncodedBytes');
+  const reuseBlobs = blobEntries > 0 && blobBytes > 0;
   const releaseOptions = { ...release, contract: structuredClone(contract) };
   let current: HttpCatalogRelease | undefined;
   let pending: AbortController | undefined;
   let decoded: DecodedCatalogs | undefined;
+  let blobs: Map<string, CachedBlob> | undefined;
   return Object.freeze({
     readActive: () => current,
     async activate(value: string | URL, signal?: AbortSignal): Promise<HttpCatalogRelease> {
@@ -217,13 +290,25 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       const lifetime = AbortSignal.any([candidate.signal, ...(signal ? [signal] : []), ...(deadline ? [deadline] : [])]);
       const metrics = onActivationMetrics ? createActivationMeasurement() : undefined;
       const staged = reuseDecoded ? stageDecodedCatalogs(decoded, maxDecodedEntries, maxEncodedBytes, metrics) : undefined;
+      const stagedBlobs = reuseBlobs ? new Map<string, CachedBlob>() : undefined;
+      let indexedBlobBytes = 0;
       const activation: Activation = { read: staged?.read, metrics };
+      if (stagedBlobs) {
+        if (metrics) { metrics.notModifiedResponses = 0; metrics.cachedBlobBytes = 0; }
+        activation.blobs = { previous: blobs, stage(url, blob) {
+          if (stagedBlobs.size >= blobEntries || blob.bytes.byteLength > blobBytes - indexedBlobBytes || stagedBlobs.has(url)) return;
+          stagedBlobs.set(url, blob);
+          indexedBlobBytes += blob.bytes.byteLength;
+        } };
+      }
       try {
         const release = await openRelease(url, { ...releaseOptions, signal: lifetime }, activation);
         await verifyCatalogPairs(release.catalogSource, lifetime, undefined,
           { order: verificationOrder, concurrency, ...(metrics ? { metrics } : {}) });
         lifetime.throwIfAborted();
         decoded = staged?.next;
+        blobs = stagedBlobs;
+        if (metrics && stagedBlobs) metrics.cachedBlobBytes = indexedBlobBytes;
         current = release;
         return release;
       } catch (error) {
@@ -234,6 +319,7 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       } finally {
         // Pinned sources keep their own lazy loaders. Detach this activation's staging state.
         activation.read = undefined;
+        activation.blobs = undefined;
         activation.metrics = undefined;
         if (pending === candidate) pending = undefined;
         if (onActivationMetrics && metrics) {

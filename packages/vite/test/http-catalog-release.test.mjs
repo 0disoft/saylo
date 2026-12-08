@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -510,6 +511,152 @@ test('v2 activation reuses decoded blobs only after the new fetch verifies their
   }
   assert.throws(() => createHttpCatalogDeployment(f.contract, { decodedCatalogCache: { maxEntries: -1 } }), /maxEntries/);
   assert.throws(() => createHttpCatalogDeployment(f.contract, { decodedCatalogCache: { maxEncodedBytes: 0.5 } }), /maxEncodedBytes/);
+});
+
+
+test('conditional v2 activation counts 304, bounds retained bytes and preserves the last good release on fallback failure', async t => {
+  const f = await fixture(t);
+  const storage = path.join(f.root, 'publish');
+  await f.save('en', 'help', { label: 'A help' });
+  const a = await f.publish({ releaseFormat: 'v2' });
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v2' });
+  const legacy = await f.publish({ releaseFormat: 'v1' });
+  const store = await createFileCatalogPromotionStore(storage);
+  const first = JSON.parse(await store.readArtifact(a.manifestPath));
+  const second = JSON.parse(await store.readArtifact(b.manifestPath));
+  const shared = second.assets.filter(asset => first.assets.some(old => old.sha256 === asset.sha256));
+  const special = 'blobs/' + shared[0].sha256 + '.json';
+  const alternate = 'blobs/' + shared[1].sha256 + '.json';
+  const change = second.assets.find(asset => !shared.includes(asset));
+  const urlFor = (release, prefix = 'tenant') => new URL(prefix + '/' + release.manifestPath, origin);
+  const traces = [], metrics = [];
+  let unusual304, corrupt, weak, varying, notStored, unexpected, capture, capturedBytes;
+  const fetch = async (url, options) => {
+    const [, prefix, ...parts] = url.pathname.split('/');
+    const file = parts.join('/');
+    const tag = new Headers(options.headers).get('if-none-match');
+    traces.push({ prefix, file, tag, cache: options.cache });
+    const body = await store.readArtifact(file);
+    if (body === undefined) return new Response(null, { status: 404 });
+    if (file === unexpected) return new Response(null, { status: 304 });
+    const etag = '"' + hash(body) + '"';
+    if (tag === etag) {
+      const headers = file === special && unusual304 ? unusual304 : { etag };
+      return new Response(null, { status: 304, headers });
+    }
+    const headers = { etag: file === weak ? 'W/' + etag : etag };
+    if (file === varying) headers.vary = 'User-Agent';
+    if (file === notStored) headers['cache-control'] = 'private, no-store';
+    const response = new Response(file === corrupt ? '{}' : body, { headers });
+    if (capture && file === special) {
+      capturedBytes = Uint8Array.from(body);
+      response.arrayBuffer = async () => capturedBytes.buffer;
+    }
+    return response;
+  };
+  const deployment = createHttpCatalogDeployment(f.contract, { fetch, conditionalBlobCache: {},
+    onActivationMetrics: sample => metrics.push(sample) });
+  const previous = await deployment.activate(urlFor(a));
+  assert.equal(metrics.at(-1).notModifiedResponses, 0);
+  assert.ok(metrics.at(-1).cachedBlobBytes > 0);
+  assert.ok(traces.every(read => read.tag === null));
+  assert.equal(traces.find(read => read.file === a.manifestPath).cache, undefined);
+  assert.ok(traces.filter(read => read.file.startsWith('blobs/')).every(read => read.cache === 'no-store'));
+
+  const expectedBytes = (await store.readArtifact(b.manifestPath)).byteLength +
+    (await store.readArtifact('blobs/' + change.sha256 + '.json')).byteLength;
+  for (const headers of [{}, { etag: '"other"' }, { etag: 'W/"weak"' }, { etag: '"ignored"', 'cache-control': 'no-store' }]) {
+    unusual304 = headers;
+    corrupt = special;
+    traces.length = 0;
+    await assert.rejects(deployment.activate(urlFor(b)), { code: 'CATALOG_INTEGRITY' });
+    assert.equal(deployment.readActive(), previous);
+    assert.deepEqual(traces.filter(read => read.file === special).map(read => read.tag === null), [false, true]);
+    assert.equal(metrics.at(-1).cachedBlobBytes, 0);
+  }
+  unusual304 = corrupt = undefined;
+  const after = await deployment.activate(urlFor(b));
+  assert.equal(metrics.at(-1).notModifiedResponses, 3);
+  assert.equal(metrics.at(-1).requests, 5);
+  assert.equal(metrics.at(-1).receivedBytes, expectedBytes);
+  assert.equal((await after.catalogSource.loadCatalog('en', 'demo')).catalog.messages.headline.source, 'B English {name}');
+  assert.equal((await previous.catalogSource.loadCatalog('en', 'demo')).catalog.messages.headline.source, 'A English {name}');
+  await deployment.activate(urlFor(a));
+  assert.equal(metrics.at(-1).notModifiedResponses, 3);
+  await deployment.activate(urlFor(b, 'other-tenant'));
+  assert.equal(metrics.at(-1).notModifiedResponses, 0);
+  traces.length = 0;
+  await deployment.activate(urlFor(legacy));
+  assert.equal(metrics.at(-1).cachedBlobBytes, 0);
+  assert.ok(traces.every(read => read.tag === null && read.cache === undefined));
+
+  const byteLimit = (await store.readArtifact(special)).byteLength;
+  for (const [options, expected] of [[false, undefined], [{ maxEntries: 0 }, undefined], [{ maxEntries: 1 }, 1],
+    [{ maxEncodedBytes: byteLimit }, undefined]]) {
+    const limited = createHttpCatalogDeployment(f.contract, { fetch, conditionalBlobCache: options,
+      onActivationMetrics: sample => metrics.push(sample) });
+    await limited.activate(urlFor(a));
+    await limited.activate(urlFor(b));
+    assert.ok((metrics.at(-1).cachedBlobBytes ?? 0) <= (options?.maxEncodedBytes ?? Infinity));
+    if (expected !== undefined || options === false || options.maxEntries === 0)
+      assert.equal(metrics.at(-1).notModifiedResponses, expected);
+  }
+  assert.throws(() => createHttpCatalogDeployment(f.contract, { conditionalBlobCache: { maxEntries: -1 } }), /conditionalBlobCache.maxEntries/);
+
+  const rehash = createHttpCatalogDeployment(f.contract, { fetch, conditionalBlobCache: {},
+    onActivationMetrics: sample => metrics.push(sample) });
+  capture = true;
+  await rehash.activate(urlFor(a));
+  capture = false;
+  capturedBytes[0] ^= 1;
+  traces.length = 0;
+  await rehash.activate(urlFor(b));
+  assert.deepEqual(traces.filter(read => read.file === special).map(read => read.tag === null), [false, true]);
+  assert.equal(metrics.at(-1).receivedBytes, expectedBytes + (await store.readArtifact(special)).byteLength);
+
+  weak = special;
+  varying = alternate;
+  notStored = 'blobs/' + shared[2].sha256 + '.json';
+  const ineligible = createHttpCatalogDeployment(f.contract, { fetch, conditionalBlobCache: {},
+    onActivationMetrics: sample => metrics.push(sample) });
+  await ineligible.activate(urlFor(a));
+  await ineligible.activate(urlFor(b));
+  assert.equal(metrics.at(-1).notModifiedResponses, 0);
+  unexpected = special;
+  await assert.rejects(ineligible.activate(urlFor(a)), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(ineligible.readActive().manifestUrl, urlFor(b).href);
+});
+
+
+test('conditional v2 activation revalidates shared blobs over real HTTP', async t => {
+  const f = await fixture(t);
+  const a = await f.publish({ releaseFormat: 'v2' });
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v2' });
+  const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const statuses = [];
+  const server = createServer(async (request, response) => {
+    const file = request.url.slice(1);
+    const bytes = await store.readArtifact(file);
+    if (!bytes) { response.writeHead(404).end(); return; }
+    const etag = '"' + hash(bytes) + '"';
+    const status = request.headers['if-none-match'] === etag ? 304 : 200;
+    statuses.push([file.startsWith('blobs/'), status]);
+    response.writeHead(status, { etag }).end(status === 304 ? undefined : bytes);
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const serverOrigin = 'http://127.0.0.1:' + server.address().port;
+  const metrics = [];
+  const deployment = createHttpCatalogDeployment(f.contract, { conditionalBlobCache: {},
+    onActivationMetrics: result => metrics.push(result) });
+  await deployment.activate(new URL(a.manifestPath, serverOrigin));
+  assert.ok(statuses.every(([, status]) => status === 200));
+  statuses.length = 0;
+  await deployment.activate(new URL(b.manifestPath, serverOrigin));
+  assert.deepEqual(statuses.filter(([, status]) => status === 304), [[true, 304], [true, 304]]);
+  assert.equal(metrics.at(-1).notModifiedResponses, 2);
 });
 
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {

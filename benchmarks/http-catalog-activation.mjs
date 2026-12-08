@@ -9,6 +9,7 @@ import { buildReleaseAssets, createReleaseContract } from '../packages/vite/dist
 const { values } = parseArgs({ options: {
   format: { type: 'string', default: 'v2' }, samples: { type: 'string', default: '20' },
   'delay-ms': { type: 'string', default: '8' }, concurrency: { type: 'string' },
+  'conditional-blobs': { type: 'boolean' },
 } });
 function integer(input, name, min, max) {
   const value = Number(input);
@@ -34,11 +35,16 @@ const changed = original.map(entry => entry.locale === 'fr' && entry.namespace =
   ? catalog(entry.locale, entry.namespace, true) : entry);
 const contract = createReleaseContract(new CatalogRegistry('bench', 'en', original).manifest(), 'fr', undefined, true, false);
 const bodies = new Map();
+const validators = new Map();
 function stage(catalogs) {
   const release = buildReleaseAssets(catalogs, contract, format);
   const manifest = new URL(release.manifestPath, origin);
   for (const [file, body] of release.blobs) bodies.set(new URL(file, manifest).href, Buffer.from(body));
-  for (const [file, body] of release.sharedBlobs) bodies.set(new URL(file, origin).href, Buffer.from(body));
+  for (const [file, body] of release.sharedBlobs) {
+    const url = new URL(file, origin);
+    bodies.set(url.href, Buffer.from(body));
+    validators.set(url.href, '"' + file.slice('blobs/'.length, -'.json'.length) + '"');
+  }
   return { manifest: manifest.href, etag: '"' + release.releaseId + '"' };
 }
 const before = stage(original), after = stage(changed);
@@ -50,13 +56,17 @@ async function sample() {
   let selected = before, broken = false, event, flight;
   const manager = createHttpCatalogPointer(contract, pointer, {
     conditionalRequests: true, activationMetrics: true, onRefresh: result => { event = result; },
+    ...(values['conditional-blobs'] ? { conditionalBlobCache: {} } : {}),
     ...(verificationConcurrency === undefined ? {} : { verificationConcurrency }),
     async fetch(url, init) {
       if (url.href === pointer) {
         if (new Headers(init.headers).get('if-none-match') === selected.etag) return new Response(null, { status: 304 });
         return Response.json({ manifest: selected.manifest }, { headers: { etag: selected.etag } });
       }
-      const bytes = broken && url.href === oldArtifact ? Buffer.from('{}') : bodies.get(url.href);
+      const etag = validators.get(url.href);
+      const corrupt = broken && url.href === oldArtifact;
+      const notModified = !corrupt && etag && new Headers(init.headers).get('if-none-match') === etag;
+      const bytes = corrupt ? Buffer.from('{}') : notModified ? Buffer.alloc(0) : bodies.get(url.href);
       assert.ok(bytes, `Unexpected artifact ${url.href}`);
       const request = flight;
       const body = Uint8Array.from(bytes);
@@ -64,7 +74,8 @@ async function sample() {
       request.peakRequests = Math.max(request.peakRequests, ++request.requests);
       try {
         if (delayMs) await delay(delayMs, undefined, { signal: init.signal });
-        return new Response(body);
+        if (notModified) return new Response(null, { status: 304, headers: { etag } });
+        return new Response(body, etag ? { headers: { etag } } : undefined);
       } finally {
         request.bytes -= body.byteLength;
         request.requests--;
@@ -84,6 +95,7 @@ async function sample() {
   assert.equal(unchanged.work, undefined);
   selected = after;
   const updated = await refresh('activated', after);
+  if (values['conditional-blobs'] && format === 'v2') assert.equal(updated.work.notModifiedResponses, original.length - 1);
   selected = before;
   broken = true;
   const retained = await refresh('retained', after);
@@ -107,6 +119,7 @@ for (const name of Object.keys(observations[0])) {
     ...(metrics.length ? { medianWork: Object.fromEntries(Object.keys(metrics[0]).map(key =>
       [key, percentile(metrics.map(row => row[key]), .5)])) } : {}) };
 }
-console.log(JSON.stringify({ format, samples, delayMs, concurrency: verificationConcurrency ?? 'default',
+console.log(JSON.stringify({ format, samples, delayMs, conditionalBlobs: values['conditional-blobs'] ?? false,
+  concurrency: verificationConcurrency ?? 'default',
   node: process.version, platform: process.platform, catalogs: original.length, messagesPerCatalog: messages,
   processPeakRssKiB: process.resourceUsage().maxRSS, stages }, null, 2));

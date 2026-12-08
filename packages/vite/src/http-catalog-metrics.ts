@@ -2,6 +2,10 @@
 export interface HttpCatalogActivationMetrics {
   readonly requests: number;
   readonly receivedBytes: number;
+  /** HTTP 304 responses on v2 reads when the conditional blob cache is enabled. Includes fallback cases. */
+  readonly notModifiedResponses?: number;
+  /** Encoded bytes retained by a successful conditional activation. Zero on failure. */
+  readonly cachedBlobBytes?: number;
   readonly decodedCatalogs: number;
   readonly reusedCatalogs: number;
   readonly downloadMs: number;
@@ -10,7 +14,7 @@ export interface HttpCatalogActivationMetrics {
   readonly validationMs: number;
 }
 
-export type ActivationMeasurement = { -readonly [Key in keyof HttpCatalogActivationMetrics]: number };
+export type ActivationMeasurement = { -readonly [Key in keyof HttpCatalogActivationMetrics]: HttpCatalogActivationMetrics[Key] };
 
 export function createActivationMeasurement(): ActivationMeasurement {
   return { requests: 0, receivedBytes: 0, decodedCatalogs: 0, reusedCatalogs: 0,
