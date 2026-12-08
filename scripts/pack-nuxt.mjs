@@ -10,11 +10,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { repository } from './release-check.mjs';
 import { copyVerifiedTarballs } from './pack-tarballs.mjs';
 
-const { values } = parseArgs({ options: { 'tarballs-dir': { type: 'string' }, browser: { type: 'string' } } });
+const { values } = parseArgs({ options: { 'tarballs-dir': { type: 'string' }, browser: { type: 'string' },
+  'manifest-sha256': { type: 'string' } } });
 assert.ok(values['tarballs-dir'], 'Supply --tarballs-dir with the verified Saylo artifact directory.');
 const npm = process.env.npm_execpath;
 assert.ok(npm, 'Run through npm run verify:pack:nuxt.');
-const env = { ...process.env, NODE_PATH: '', NUXT_TELEMETRY_DISABLED: '1' };
+const env = { ...process.env, NODE_PATH: '', NUXT_TELEMETRY_DISABLED: '1', SAYLO_NUXT_PREFIX_ROUTES: '1' };
 const exec = promisify(execFile);
 const browsers = values.browser ? [values.browser] : process.platform === 'win32' ? [
   path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
@@ -42,7 +43,7 @@ async function runNpm(...args) {
 
 try {
   await mkdir(packsDir);
-  const packs = await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packsDir);
+  const packs = await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packsDir, values['manifest-sha256']);
   await mkdir(app);
   for (const file of ['app', 'locales', 'nuxt.config.mjs', 'package.json'])
     await cp(path.join(repository, 'examples/nuxt', file), path.join(app, file), { recursive: true });
@@ -110,6 +111,9 @@ export default defineNuxtPlugin({
   await Promise.all(Array.from({ length: 4 }, () => Promise.all([
     verifySSR('/?lang=en', /<h1>Hello from Nuxt<\/h1>/, 'common'),
     verifySSR('/about?lang=fr', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
+    verifySSR('/fr?lang=en', /<h1>Bonjour depuis Nuxt<\/h1>/, 'common'),
+    verifySSR('/en/about?lang=fr', /<h1>About Saylo<\/h1>/, 'about,common'),
+    verifySSR('/fr/about/', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
   ])));
   async function verifySSR(url, heading, scope) {
     const response = await fetch(origin + url, { signal: AbortSignal.timeout(5_000) });
@@ -118,7 +122,7 @@ export default defineNuxtPlugin({
     assert.equal(response.headers.get('x-saylo-scope'), scope);
     assert.match(await response.text(), heading);
   }
-  console.log('[pack:nuxt] Concurrent en/fr SSR, route scopes and per-request disposal passed.');
+  console.log('[pack:nuxt] Concurrent en/fr SSR, query and prefix route scopes, and per-request disposal passed.');
 
   const { chromium } = await import(pathToFileURL(path.join(modules, 'playwright-core', 'index.mjs')));
   browser = await chromium.launch({ executablePath });
@@ -139,13 +143,33 @@ export default defineNuxtPlugin({
   await page.locator('#home').click();
   await heading.filter({ hasText: 'Hello from Nuxt' }).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-scope'), 'common');
+  await page.waitForURL('**/?lang=en');
+
+  await page.goto(origin + '/fr/about?lang=en&campaign=sample');
+  await page.waitForSelector('html[data-ready="1"]');
+  assert.equal(await heading.textContent(), 'À propos de Saylo');
+  assert.equal(await page.locator('html').getAttribute('data-scope'), 'about,common');
+  await page.locator('#english').click();
+  await page.waitForURL('**/en/about?campaign=sample');
+  await heading.filter({ hasText: 'About Saylo' }).waitFor();
+  await page.locator('#home').click();
+  await page.waitForURL('**/en?campaign=sample');
+  await heading.filter({ hasText: 'Hello from Nuxt' }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-scope'), 'common');
+  await page.goBack();
+  await heading.filter({ hasText: 'About Saylo' }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-scope'), 'about,common');
+  await page.goBack();
+  await page.waitForURL('**/fr/about?lang=en&campaign=sample');
+  await heading.filter({ hasText: 'À propos de Saylo' }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-scope'), 'about,common');
   assert.equal(await page.locator('html').getAttribute('data-disposed'), null);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
   assert.equal(await page.locator('html').getAttribute('data-disposed'), null);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   await page.waitForSelector('html[data-disposed="1"]');
   assert.deepEqual(problems, []);
-  console.log('[pack:nuxt] Chromium hydration, client route scope and locale changes, persisted page and disposal passed.');
+  console.log('[pack:nuxt] Chromium hydration, query and prefix navigation, history, route scopes and disposal passed.');
 } catch (error) {
   if (serverLog) console.error(serverLog);
   throw error;

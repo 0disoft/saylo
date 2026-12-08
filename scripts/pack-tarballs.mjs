@@ -29,8 +29,11 @@ export async function readVerifiedTarballs(directory, expectedVersion) {
 }
 
 // Consume the exact validated bytes instead of creating a second pack from source.
-export async function copyVerifiedTarballs(directory, destination) {
-  const { packs, files } = await readVerifiedTarballs(directory);
+export async function copyVerifiedTarballs(directory, destination, expectedManifestSha256) {
+  const { packs, files, manifest } = await readVerifiedTarballs(directory);
+  if (expectedManifestSha256 !== undefined)
+    assert.equal(createHash('sha256').update(manifest).digest('hex'), expectedManifestSha256,
+      'Tarball manifest differs from the requested artifact set.');
   // Do not copy a partial set if a later artifact fails verification.
   for (const { filename, bytes } of files) await writeFile(path.join(destination, filename), bytes, { flag: 'wx' });
   return packs;

@@ -22,6 +22,9 @@ test('release commands default stable versions to latest and prereleases to alph
 });
 
 test('explicit distribution tags still reject incompatible release versions', () => {
+  assert.throws(() => releaseInput(['--version', '0.1.0', '--nuxt']), /Unknown argument/);
+  assert.deepEqual(releaseInput(['--version', '0.1.0', '--nuxt'], { allowNuxt: true }),
+    { version: '0.1.0', tag: 'latest', publish: false, nuxt: true });
   assert.throws(() => releaseInput(['--version', '0.1.0', '--tag', 'alpha']),
     /Stable releases cannot use alpha/);
   assert.throws(() => releaseInput(['--version', '0.1.0-alpha.9', '--tag', 'latest']),

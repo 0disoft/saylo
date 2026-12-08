@@ -19,6 +19,11 @@ on:
         required: true
         default: false
         type: boolean
+      verify_nuxt:
+        description: Require Nuxt consumer validation for the same artifacts
+        required: true
+        default: false
+        type: boolean
       verify_oidc:
         description: Verify all Trusted Publishers before validation or publication
         required: true
@@ -44,6 +49,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TAG: ${{ inputs.dist_tag }}
+      VERIFY_NUXT: ${{ inputs.verify_nuxt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,10 +74,12 @@ jobs:
           npm run audit:dependencies -- --prefix examples/sveltekit --workspaces=false
       - name: Check runtime and consumer types
         run: npm run check
-      - name: Verify one set of release tarballs with JS, TS and SvelteKit consumers
+      - name: Verify one set of release tarballs with the selected consumers
         run: |
           export CHROME_BIN="$(command -v google-chrome)"
-          npm run release:verify-artifacts -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG"
+          args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG")
+          if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          npm run release:verify-artifacts -- "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
           name: saylo-npm-${{ inputs.version }}
@@ -84,4 +92,7 @@ jobs:
         if: inputs.publish
         env:
           NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
-        run: npm run release:publish -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --publish
+        run: |
+          args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --publish)
+          if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          npm run release:publish -- "${args[@]}"

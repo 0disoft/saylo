@@ -99,6 +99,17 @@ These results are evidence for a local candidate. `source.zip` is the original c
 
 In the local run on 2026-10-12, the alpha.5 candidate reconciled all 937 inputs at `5d90701` and passed the checks above. Results for five tarballs, inputs and log hashes, and two tool regression cases are in [candidate verification record](../review/release-candidate-acceptance-2026-10-12.json). The product source baseline for this candidate is `5d90701`; candidate tooling added afterward was checked by separate regression tests. Public delivery has not been completed.
 
+### Nuxt consumer profile
+
+Add `--nuxt` when validating a candidate or release to run Nuxt 4 production SSR and Chromium against the same tarballs as the standard checks. The Nuxt consumer checks the expected manifest SHA-256 before copying any packages. A successful run produces `release-nuxt-verification.json` alongside the existing release record, and candidate verification copies both records and saves the Nuxt log.
+
+```sh
+npm run release:candidate:verify -- --candidate "$CANDIDATE_DIR" --nuxt
+npm run release:verify-artifacts -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --nuxt
+```
+
+In GitHub Actions, set `verify_nuxt` on the release workflow to use this profile for verification and publication. The publisher requires a Nuxt record with the same version, dist-tag and manifest digest when the profile is selected. A new verification clears earlier records before running checks. The standard profile keeps its existing checks and record format.
+
 ## Trusted Publisher
 
 Register one for each package. Use the same registration values for every package. The original four packages and Svelte are all registered. Svelte's save and retrieval results on 2026-10-09 are in the registration record below, and on the same day CI verified actual OIDC exchange for all five packages.

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { packageIds } from '../release-check.mjs';
 import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
-import { assertReleaseVerification, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
+import { assertReleaseVerification, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-tarballs-'));
@@ -37,6 +37,65 @@ test('copies exactly the verified artifacts without repacking or changing the in
   for (const pack of f.packs) assert.deepEqual(await readFile(path.join(f.destination, pack.filename)),
     await readFile(path.join(f.root, pack.filename)));
   assert.equal(await readFile(path.join(f.root, 'manifest.json'), 'utf8'), before);
+});
+
+test('a requested consumer manifest digest is checked before copying any artifact', async t => {
+  const f = await fixture(t);
+  const manifest = await readFile(path.join(f.root, 'manifest.json'));
+  const expectedSha256 = createHash('sha256').update(manifest).digest('hex');
+  await writeFile(path.join(f.root, 'manifest.json'), Buffer.concat([manifest, Buffer.from('\n')]));
+  await assert.rejects(copyVerifiedTarballs(f.root, f.destination, expectedSha256), /manifest differs/);
+  assert.deepEqual(await readdir(f.destination), []);
+  await writeFile(path.join(f.root, 'manifest.json'), manifest);
+  assert.deepEqual(await copyVerifiedTarballs(f.root, f.destination, expectedSha256), f.packs);
+});
+
+test('the Nuxt profile uses the same tarballs and requires its own matching verification', async t => {
+  const f = await fixture(t);
+  const standard = { version: f.packs[0].version, tag: 'alpha' };
+  const input = { ...standard, nuxt: true };
+  const previous = await verifyReleaseArtifacts({ directory: f.root, input: standard, async check() {} });
+  assert.equal(Object.hasOwn(previous, 'nuxtRecord'), false);
+  await assert.rejects(assertReleaseVerification(f.root, input, previous.manifest), /before publishing with the Nuxt profile/);
+
+  const calls = [];
+  const result = await verifyReleaseArtifacts({ directory: f.root, input, browser: 'test-chrome',
+    async check(name, args, runner) { calls.push([name, args, runner]); } });
+  const sha = createHash('sha256').update(result.manifest).digest('hex');
+  assert.deepEqual(calls.map(([name]) => name), ['pack', 'pack-sveltekit', 'pack-nuxt', 'publish-plan']);
+  assert.deepEqual(calls[2], ['pack-nuxt', ['scripts/pack-nuxt.mjs', '--tarballs-dir', f.root,
+    '--manifest-sha256', sha, '--browser', 'test-chrome'], 'node']);
+  assert.equal(calls[3][1].at(-1), '--nuxt');
+  assert.equal(result.record, previous.record);
+  await assertReleaseVerification(f.root, input, result.manifest);
+
+  const filename = path.join(f.root, nuxtVerificationFile);
+  assert.equal(await readFile(filename, 'utf8'), result.nuxtRecord);
+  const consumer = JSON.parse(result.nuxtRecord);
+  await writeFile(filename, JSON.stringify({ ...consumer, manifestSha256: '0'.repeat(64) }));
+  await assert.rejects(assertReleaseVerification(f.root, input, result.manifest), /Nuxt verification differs/);
+  await assertReleaseVerification(f.root, standard, result.manifest);
+});
+
+test('a failed Nuxt check clears stale proofs and prevents the publication dry run', async t => {
+  const f = await fixture(t), input = { version: f.packs[0].version, tag: 'alpha', nuxt: true };
+  await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
+  const calls = [];
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, async check(name) {
+    calls.push(name);
+    if (name === 'pack-nuxt') throw new Error('Nuxt rejected release');
+  } }), /Nuxt rejected release/);
+  assert.deepEqual(calls, ['pack', 'pack-sveltekit', 'pack-nuxt']);
+  await assert.rejects(readFile(path.join(f.root, releaseVerificationFile)), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(f.root, nuxtVerificationFile)), { code: 'ENOENT' });
+});
+
+test('standard revalidation removes an earlier Nuxt proof', async t => {
+  const f = await fixture(t), input = { version: f.packs[0].version, tag: 'alpha' };
+  await verifyReleaseArtifacts({ directory: f.root, input: { ...input, nuxt: true }, async check() {} });
+  const standard = await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
+  await assertReleaseVerification(f.root, input, standard.manifest);
+  await assert.rejects(readFile(path.join(f.root, nuxtVerificationFile)), { code: 'ENOENT' });
 });
 
 test('rejects corrupted artifacts before copying any packages', async t => {
