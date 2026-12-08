@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,7 @@ import { createHttpCatalogDeployment, openHttpCatalogRelease } from '@0disoft/sa
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
 import saylo, { writeCatalogRelease } from '../dist/index.js';
-import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
+import { applyCatalogPromotion, collectFileCatalogStorageListing, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
   planCatalogRetention, readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
 
@@ -235,6 +235,78 @@ test('retention defers candidates when manifest, object listing, or pointer evid
   await assert.rejects(plan(store, { minimumAgeMs: -1 }), /minimumAgeMs/);
   await assert.rejects(plan(store, { listing: { ...listing, asOf: '2026-02-30T00:00:00Z' } }), /asOf/);
   await assert.rejects(plan(store, { listing: { ...listing, objects: [...listing.objects, listing.objects[0]] } }), /Duplicate/);
+});
+
+test('local storage-list collects v1 and v2 metadata for retention without following linked release directories', async t => {
+  const f = await fixture(t);
+  const legacy = await f.publish();
+  const active = await f.publish({ releaseFormat: 'v2' });
+  const output = path.join(f.root, 'publish');
+  const store = await createFileCatalogPromotionStore(output);
+  const pointer = await store.compareAndSwap(await store.readPointer(), active.manifestPath);
+  const artifacts = await Promise.all([legacy, active].map(release => readCatalogReleaseInventory(store, release.manifestPath)));
+  const expectedPaths = artifacts.flatMap(report => report.artifacts.map(entry => entry.path)).sort();
+  await writeFile(path.join(output, 'blobs', 'unrelated.txt'), 'ignored');
+  const older = new Date('2026-01-01T00:00:00Z');
+  await Promise.all(expectedPaths.map(file => utimes(path.join(output, file), older, older)));
+  const listing = await collectFileCatalogStorageListing(output);
+  assert.equal(listing.complete, true);
+  assert.deepEqual(listing.objects, expectedPaths.map(path => ({ path, modifiedAt: older.toISOString() })));
+  assert.equal(new Date(listing.asOf).toISOString(), listing.asOf);
+  await assert.rejects(collectFileCatalogStorageListing(output, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const run = (...args) => promisify(execFile)(process.execPath, [cli, ...args]);
+  const result = await run('storage-list', '--store', output);
+  assert.deepEqual({ ...JSON.parse(result.stdout), asOf: listing.asOf }, listing);
+  await assert.rejects(run('storage-list', '--store', output, '--fail-on-incomplete'), /storage-list requires/);
+  const listingFile = path.join(f.root, 'listing.json');
+  await writeFile(listingFile, result.stdout);
+  const retain = (...args) => run('retention', '--store', output, '--listing', listingFile, '--minimum-age-ms',
+    '86400000', '--retain-manifest', legacy.manifestPath, ...args);
+  const clean = JSON.parse((await retain('--fail-on-incomplete')).stdout);
+  assert.deepEqual(clean.issues, []);
+  assert.ok(clean.objects.every(entry => entry.disposition === 'protected'));
+
+  const linkedPath = path.join(output, 'releases', 'f'.repeat(64));
+  await symlink(path.join(output, 'releases', legacy.releaseId), linkedPath, process.platform === 'win32' ? 'junction' : 'dir');
+  const partial = await collectFileCatalogStorageListing(output);
+  assert.equal(partial.complete, false);
+  assert.deepEqual(partial.objects, listing.objects);
+  await writeFile(listingFile, JSON.stringify(partial));
+  const report = JSON.parse((await retain()).stdout);
+  assert.deepEqual(report.issues, [{ code: 'incomplete-listing' }]);
+  assert.ok(report.objects.every(entry => entry.disposition !== 'unreferenced-candidate'));
+  await assert.rejects(retain('--fail-on-incomplete'), error => {
+    assert.equal(error.code, 1);
+    assert.deepEqual(JSON.parse(error.stdout), report);
+    return true;
+  });
+  assert.deepEqual(await store.readPointer(), pointer);
+});
+
+test('retention CI check flags unknown age while accepting a known minimum-age deferral', async t => {
+  const f = await fixture(t);
+  const release = await f.publish({ releaseFormat: 'v2' });
+  const output = path.join(f.root, 'publish');
+  const store = await createFileCatalogPromotionStore(output);
+  await store.compareAndSwap(await store.readPointer(), release.manifestPath);
+  const listing = await collectFileCatalogStorageListing(output);
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const listingFile = path.join(f.root, 'listing.json');
+  const run = () => promisify(execFile)(process.execPath, [cli, 'retention', '--store', output, '--listing', listingFile,
+    '--minimum-age-ms', '86400000', '--fail-on-incomplete']);
+  const loose = 'blobs/' + 'a'.repeat(64) + '.json';
+  await writeFile(listingFile, JSON.stringify({ ...listing, objects: [...listing.objects, { path: loose, modifiedAt: listing.asOf }] }));
+  assert.equal(JSON.parse((await run()).stdout).objects.find(entry => entry.path === loose).reason, 'within-minimum-age');
+  await writeFile(listingFile, JSON.stringify({ ...listing, objects: [...listing.objects, { path: loose, modifiedAt: null }] }));
+  await assert.rejects(run(), error => {
+    assert.equal(error.code, 1);
+    const report = JSON.parse(error.stdout);
+    assert.deepEqual(report.issues, []);
+    assert.equal(report.objects.find(entry => entry.path === loose).reason, 'unknown-age');
+    return true;
+  });
 });
 
 test('v2 shares byte-identical pair objects across releases and serves both boot encodings', async t => {

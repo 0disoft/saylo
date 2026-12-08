@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRetention, planCatalogRollback,
+import { applyCatalogPromotion, collectFileCatalogStorageListing, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRetention, planCatalogRollback,
   readCatalogReleaseInventory } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
-       saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [--retain-manifest <path> ...]
+       saylo-catalog-release storage-list --store <directory>
+       saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
 
   inventory --manifest <path> [--against <path>]    List immutable files and optional reuse candidates as JSON.
+  storage-list                                     Collect local object paths and modification times as JSON.
   retention --listing <file.json>                   Report protected, deferred and unreferenced catalog objects.
   --minimum-age-ms <ms>                             Minimum retention age at the listing timestamp.
   --retain-manifest <path>                          Protect an additional rollback or browser manifest. Repeatable.
+  --fail-on-incomplete                             Print the retention report and exit 1 when evidence is incomplete.
   plan --manifest <releases/<sha256>/manifest.json>  Verify a candidate and print a promotion plan.
   apply --plan <file.json>                          Revalidate and apply a saved plan. Prints a receipt.
   rollback --receipt <file.json>                    Verify and print a plan to restore the prior manifest.
@@ -30,11 +33,18 @@ async function main(args: readonly string[]) {
     store: { type: 'string' }, contract: { type: 'string' }, reviews: { type: 'string' }, manifest: { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
+    'fail-on-incomplete': { type: 'boolean' },
     plan: { type: 'string' }, receipt: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
   const age = values['minimum-age-ms'];
+  if (positionals.length === 1 && command === 'storage-list') {
+    if (!values.store || Object.keys(values).some(name => name !== 'store'))
+      throw new TypeError('storage-list requires --store.');
+    console.log(JSON.stringify(await collectFileCatalogStorageListing(values.store)));
+    return;
+  }
   if (positionals.length === 1 && command === 'retention') {
     if (!values.store || !values.listing || age === undefined ||
         (['contract', 'reviews', 'plan', 'receipt', 'manifest', 'against', 'verification-concurrency'] as const)
@@ -42,13 +52,18 @@ async function main(args: readonly string[]) {
       throw new TypeError('retention requires --store, --listing and --minimum-age-ms, with optional --retain-manifest.');
     if (!/^\d+$/.test(age)) throw new TypeError('--minimum-age-ms must be a nonnegative safe integer.');
     const store = await createFileCatalogPromotionStore(values.store);
-    console.log(JSON.stringify(await planCatalogRetention(store, {
+    const report = await planCatalogRetention(store, {
       listing: await readJson(values.listing), minimumAgeMs: Number(age), retainedManifests: values['retain-manifest'] ?? [],
-    })));
+    });
+    console.log(JSON.stringify(report));
+    if (values['fail-on-incomplete'] && (report.issues.length > 0 ||
+        report.objects.some(object => object.disposition === 'deferred' && object.reason !== 'within-minimum-age')))
+      process.exitCode = 1;
     return;
   }
-  if (values.listing !== undefined || age !== undefined || values['retain-manifest'] !== undefined)
-    throw new TypeError('--listing, --minimum-age-ms and --retain-manifest are only supported by retention.');
+  if (values.listing !== undefined || age !== undefined ||
+      values['retain-manifest'] !== undefined || values['fail-on-incomplete'] !== undefined)
+    throw new TypeError('--listing, --minimum-age-ms, --retain-manifest and --fail-on-incomplete are only supported by retention.');
   if (positionals.length === 1 && command === 'inventory') {
     if (!values.store || !values.manifest ||
         (['contract', 'reviews', 'plan', 'receipt', 'verification-concurrency'] as const).some(name => values[name] !== undefined))
@@ -59,7 +74,7 @@ async function main(args: readonly string[]) {
     return;
   }
   if (positionals.length !== 1 || (command !== 'plan' && command !== 'apply' && command !== 'rollback'))
-    throw new TypeError('Choose inventory, retention, plan, apply or rollback. Run saylo-catalog-release --help for options.');
+    throw new TypeError('Choose inventory, storage-list, retention, plan, apply or rollback. Run saylo-catalog-release --help for options.');
   if (values.against !== undefined) throw new TypeError('--against is only supported by inventory.');
   const input = command === 'plan' ? 'manifest' : command === 'apply' ? 'plan' : 'receipt';
   if (!values.store || !values.contract || !values[input] ||

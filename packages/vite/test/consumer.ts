@@ -5,7 +5,7 @@ import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
 import type { CatalogReleaseContract } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
-import { planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
+import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
 import type { CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
@@ -37,6 +37,15 @@ const readOnlyStore = {
 };
 const retention: Promise<CatalogRetentionPlan> = planCatalogRetention(readOnlyStore, { minimumAgeMs: 86400000, listing });
 void retention.then(plan => plan.objects.find(object => object.disposition === 'protected')?.manifests);
+void collectFileCatalogStorageListing('catalog-output').then(listing =>
+  planCatalogRetention(readOnlyStore, { listing, minimumAgeMs: 86400000 }));
+void collectS3CatalogStorageListing({
+  prefix: 'catalogs/',
+  async listPage(request) {
+    const continuation: string | undefined = request.ContinuationToken;
+    return { IsTruncated: false, Contents: [{ Key: request.Prefix + (continuation ?? 'current.json'), LastModified: new Date() }] };
+  },
+});
 // @ts-expect-error cache budgets are numbers
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: '32' });
 saylo({ localesDir: './locales', baseLocale: 'ko', includeKeys: ['demo:hello'] as const });

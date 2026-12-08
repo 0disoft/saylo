@@ -6,7 +6,8 @@ import { createServerI18n, parseCatalog } from '@0disoft/saylo-core';
 import { CatalogRegistry } from '../dist/catalog-registry.js';
 import { buildReleaseAssets, createReleaseContract } from '../dist/catalog-release-build.js';
 import { createHttpCatalogDeployment } from '../dist/http-catalog-source.js';
-import { applyCatalogPromotion, createS3CatalogPromotionStore, planCatalogPromotion, planCatalogRollback }
+import { applyCatalogPromotion, collectS3CatalogStorageListing, createS3CatalogPromotionStore,
+  planCatalogPromotion, planCatalogRetention, planCatalogRollback }
   from '@0disoft/saylo-vite/catalog-promotion';
 
 function defer() {
@@ -46,6 +47,95 @@ function releases() {
   return { contract, a: buildReleaseAssets(catalogs('A'), contract), b: buildReleaseAssets(catalogs('B'), contract, 'v2') };
 }
 
+const releaseObjects = release => [...release.sharedBlobs, ...[...release.blobs].map(([name, body]) =>
+  [`releases/${release.releaseId}/${name}`, body])];
+
+test('S3 storage listing follows opaque continuation tokens and protects manifests across pages', async () => {
+  const { a, b } = releases();
+  const base = new URL('https://s3.example.test/tenant/catalogs/');
+  const storage = objectStorage();
+  const prefix = 'tenant/catalogs/';
+  const assets = [...releaseObjects(a), ...releaseObjects(b)];
+  for (const [name, body] of assets) await storage(new URL(name, base), { method: 'PUT', body });
+  await storage(new URL('current.json', base), { method: 'PUT', body: JSON.stringify({ manifest: b.manifestPath }) });
+  const modified = new Date('2026-01-01T00:00:00Z');
+  const orphan = 'blobs/' + 'a'.repeat(64) + '.json';
+  const ordinal = 'opaque+/= token';
+  const calls = [];
+  const signal = new AbortController().signal;
+  const options = { prefix, signal, async listPage(request, usedSignal) {
+    calls.push(request);
+    assert.equal(usedSignal, signal);
+    const info = paths => paths.map(path => ({ Key: prefix + path, LastModified: modified }));
+    if (request.ContinuationToken === undefined) return { Prefix: prefix, IsTruncated: true,
+      NextContinuationToken: ordinal, Contents: info([orphan, 'current.json', ...assets.slice(0, 2).map(([name]) => name)]) };
+    assert.equal(request.ContinuationToken, ordinal);
+    return { Prefix: prefix, IsTruncated: false, Contents: info(assets.slice(2).map(([name]) => name)) };
+  } };
+  const listing = await collectS3CatalogStorageListing(options);
+  assert.deepEqual(calls, [{ Prefix: prefix }, { Prefix: prefix, ContinuationToken: ordinal }]);
+  assert.equal(listing.complete, true);
+  const names = [...assets.map(([name]) => name), orphan].sort();
+  assert.deepEqual(listing.objects, names.map(path => ({ path, modifiedAt: modified.toISOString() })));
+  const reads = [];
+  const store = createS3CatalogPromotionStore({ baseUrl: base, fetch(url, init) {
+    assert.equal(init.method, undefined);
+    reads.push(url.href);
+    return storage(url, init);
+  } });
+  const retentionOptions = { listing, minimumAgeMs: 86400000, retainedManifests: [a.manifestPath] };
+  const report = await planCatalogRetention(store, retentionOptions);
+  assert.deepEqual(report.issues, []);
+  assert.deepEqual(report.objects.filter(entry => entry.disposition === 'unreferenced-candidate').map(entry => entry.path), [orphan]);
+  assert.deepEqual(reads, ['current.json', ...[a.manifestPath, b.manifestPath].sort(), 'current.json']
+    .map(file => new URL(file, base).href));
+
+  const partial = await collectS3CatalogStorageListing({ ...options, async listPage(request, signal) {
+    if (request.ContinuationToken) throw new Error('Second page unavailable');
+    return options.listPage(request, signal);
+  } });
+  const deferred = await planCatalogRetention(store, { ...retentionOptions, listing: partial });
+  assert.ok(deferred.issues.some(issue => issue.code === 'incomplete-listing'));
+  assert.equal(deferred.objects.find(entry => entry.path === orphan).reason, 'incomplete-evidence');
+  assert.ok(deferred.objects.every(entry => entry.disposition !== 'unreferenced-candidate'));
+});
+
+test('S3 storage listing marks malformed, repeated or scoped pages incomplete and preserves cancellation', async () => {
+  const path = 'blobs/' + 'b'.repeat(64) + '.json';
+  const entry = { Key: 'app/' + path };
+  const page = { IsTruncated: true, Contents: [entry], NextContinuationToken: 'next' };
+  const scenarios = [
+    [{ IsTruncated: true, Contents: [entry] }],
+    [page, { ...page, Contents: [] }],
+    [page, { IsTruncated: false, Contents: [entry] }],
+    [{ IsTruncated: false, NextContinuationToken: 'unexpected', Contents: [entry] }],
+    [{ IsTruncated: false, Contents: [entry, { Key: 'other/' + path }] }],
+    [{ Prefix: 'other/', IsTruncated: false, Contents: [] }],
+    [{ IsTruncated: false, CommonPrefixes: [{ Prefix: 'app/releases/' }] }],
+    [{ Contents: [entry] }],
+  ];
+  for (const pages of scenarios) {
+    let reads = 0;
+    const listing = await collectS3CatalogStorageListing({ prefix: 'app/', async listPage() {
+      return pages[reads++];
+    } });
+    assert.equal(reads, pages.length);
+    assert.equal(listing.complete, false);
+    assert.ok(listing.objects.length <= 1);
+  }
+  assert.deepEqual((await collectS3CatalogStorageListing({ prefix: 'app/', async listPage() {
+    return { IsTruncated: false, Contents: [entry] };
+  } })).objects, [{ path, modifiedAt: null }]);
+  assert.equal((await collectS3CatalogStorageListing({ async listPage() { return { IsTruncated: false }; } })).complete, true);
+  const cancel = new AbortController();
+  await assert.rejects(collectS3CatalogStorageListing({ signal: cancel.signal, async listPage() {
+    cancel.abort(); return { IsTruncated: false };
+  } }), { name: 'AbortError' });
+  await assert.rejects(collectS3CatalogStorageListing({ prefix: 'app', async listPage() {
+    assert.fail('Invalid prefixes should be rejected before calling S3');
+  } }), /must end in/);
+});
+
 for (const backend of backends) test(`conditional S3 promotion on ${backend.name} rejects races and keeps SSR releases pinned`, { timeout: 45_000 }, async t => {
   const { contract, a, b } = releases();
   const base = new URL(randomUUID() + '/', backend.base);
@@ -74,9 +164,7 @@ for (const backend of backends) test(`conditional S3 promotion on ${backend.name
   const peer = createS3CatalogPromotionStore({ baseUrl: base, fetch: handle });
   const options = { store, contract };
   const upload = async (release, skip) => {
-    const objects = [...release.sharedBlobs, ...[...release.blobs].map(([name, body]) =>
-      [`releases/${release.releaseId}/${name}`, body])];
-    for (const [name, body] of objects) {
+    for (const [name, body] of releaseObjects(release)) {
       if (name === skip) continue;
       const response = await backend.fetch(new URL(name, base), { method: 'PUT', body });
       assert.equal(response.ok, true, `upload ${name}: HTTP ${response.status}`);

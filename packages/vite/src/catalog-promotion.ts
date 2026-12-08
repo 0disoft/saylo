@@ -18,6 +18,8 @@ export { readCatalogReleaseInventory } from './catalog-release-inventory.js';
 export type { CatalogReleaseInventory } from './catalog-release-inventory.js';
 export { planCatalogRetention } from './catalog-retention.js';
 export type { CatalogRetentionOptions, CatalogRetentionPlan, CatalogStorageListing } from './catalog-retention.js';
+export { collectFileCatalogStorageListing, collectS3CatalogStorageListing } from './catalog-storage-listing.js';
+export type { S3CatalogStorageListingOptions, S3CatalogStoragePage } from './catalog-storage-listing.js';
 
 export interface CatalogPromotionStore {
   readonly id: string;

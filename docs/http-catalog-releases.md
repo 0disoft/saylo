@@ -48,19 +48,44 @@ Inventory checks the manifest bytes and structure. It reads no catalog payloads,
 
 ### Report which artifacts to retain
 
-Use `retention` to explain which releases still reference each object and which objects need further investigation. Supply a fresh listing of the same store prefix and pass each manifest still pinned by a rollback, another deployment, or an older browser session. The minimum age protects recent release manifests and their objects, including v2 blobs uploaded before those manifests.
+Use `retention` to explain which releases still reference each object and which objects need further investigation. Use a fresh listing of the same store prefix and pass each manifest still pinned by a rollback, another deployment, or an older browser session. The minimum age protects recent release manifests and their objects, including v2 blobs uploaded before those manifests.
 
 ```sh
-saylo-catalog-release retention --store catalog-output --listing storage.json --minimum-age-ms 604800000 --retain-manifest "$PRIOR_MANIFEST" --retain-manifest "$BROWSER_MANIFEST" > retention.json
+saylo-catalog-release storage-list --store catalog-output > storage.json
+saylo-catalog-release retention --store catalog-output --listing storage.json --minimum-age-ms 604800000 --retain-manifest "$PRIOR_MANIFEST" --retain-manifest "$BROWSER_MANIFEST" --fail-on-incomplete > retention.json
 ```
 
-The listing uses `format: "saylo-catalog-storage-list/v1"`, `asOf` (the listing's capture time), `complete`, and an `objects` array of `{ "path": "...", "modifiedAt": "..." }` records. Paths are relative to the store prefix with forward slashes. Timestamps use UTC ISO format, such as `2026-12-01T12:00:00Z`. Use `null` or omit `modifiedAt` if the storage service does not provide it. Set `complete` to `true` only after all catalog object paths and all listing pages are included. The report ignores unrelated paths such as `current.json`.
+The listing uses `format: "saylo-catalog-storage-list/v1"`, `asOf` (the start of collection), `complete`, and an `objects` array of `{ "path": "...", "modifiedAt": "..." }` records. Paths are relative to the store prefix with forward slashes. Timestamps use UTC ISO format, such as `2026-12-01T12:00:00Z`. Use `null` or omit `modifiedAt` if the storage service does not provide it. You can still supply a listing produced by your own tooling. Set `complete` to `true` only after all catalog object paths and all listing pages are included.
+
+`storage-list` reads regular-file metadata only under the catalog layout. A linked release directory, unreadable catalog path, or detected directory change yields `complete: false` with the metadata from successful reads. Both collection and retention output their JSON report for incomplete evidence. With `--fail-on-incomplete`, retention exits 1 if the report has any issues or defers an unprotected object due to unknown age or incomplete evidence. A known object inside the minimum age window is a normal deferral and does not fail the check.
 
 - `protected` includes the active manifest, the explicitly retained manifests, recent manifests, and manifests of unknown age. Each protected object identifies the manifests that reference it.
 - `deferred` covers unreferenced objects with unknown age, objects younger than the minimum, and objects whose status depends on missing evidence. An incomplete listing, unreadable protected manifest, missing protected object in the listing, or unavailable or changed pointer suppresses all candidate labels.
 - `unreferenced-candidate` means an old-enough object has no reference from the protected manifests in this report. The report reflects the supplied snapshot, retention window, and explicit pins. An active deployment, rollback process, or open browser outside that scope can still need the object.
 
 Applications can call `planCatalogRetention(store, { listing, minimumAgeMs, retainedManifests })` from `@0disoft/saylo-vite/catalog-promotion` with a local or S3 store. Planning reads the pointer and checks each protected manifest's digest and structure. The listing supplies the object existence and age evidence. Catalog payloads, the pointer, and objects remain untouched by report generation.
+
+### Collect catalog metadata from S3
+
+`collectS3CatalogStorageListing` follows `ListObjectsV2` pages from your authenticated client. Pass the raw key prefix for the same store that reads the pointer. When the prefix is nonempty, include the trailing slash. For a local directory, use `collectFileCatalogStorageListing(directory, { signal })`.
+
+```js
+import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { collectS3CatalogStorageListing, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
+
+const client = new S3Client({});
+const listing = await collectS3CatalogStorageListing({
+  prefix: 'catalogs/',
+  listPage: (request, abortSignal) => client.send(new ListObjectsV2Command({
+    Bucket: 'my-bucket',
+    ...request,
+  }), { abortSignal }),
+});
+// Use the S3 promotion store configured for the same bucket and prefix.
+const report = await planCatalogRetention(store, { listing, minimumAgeMs: 604800000, retainedManifests });
+```
+
+Use normal object pages with no delimiter. The collector passes continuation tokens unchanged. A failed page, duplicate catalog key, broken pagination, or mismatched key prefix leaves the listing incomplete. A complete traversal is evidence for the supplied prefix at collection time. Coordinate listing with uploads and pin the releases still served to browsers or needed for rollback. [Amazon S3 object listing](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html)
 
 ## Plan and apply a promotion
 
