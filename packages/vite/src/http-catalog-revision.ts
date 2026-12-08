@@ -1,5 +1,5 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
+import type { CatalogKey, CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogArtifactUrl, releaseManifestPath } from './catalog-release-layout.js';
 import { catalogContractIdentity, readNamespaceAssets, readRevisionProfiles } from './catalog-revision-document.js';
 import type { RevisionProfile } from './catalog-revision-document.js';
@@ -10,7 +10,7 @@ type Read = (url: URL, digest: string, signal?: AbortSignal, blob?: boolean) => 
 
 export async function openRevisionPayload(payload: unknown, url: URL, releaseId: string, read: Read,
   options: { readonly contract?: CatalogReleaseContract; readonly contractId?: string; readonly maxCachedCatalogs?: number;
-    readonly timeoutMs: number }): Promise<CatalogRevision> {
+    readonly timeoutMs: number; readonly recordPair?: (key: CatalogKey, asset: string, base: string) => void }): Promise<CatalogRevision> {
   if (!url.pathname.endsWith('/' + releaseManifestPath(releaseId)))
     throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A revision must be under /releases/<sha256>/manifest.json.');
   const profiles = readRevisionProfiles(payload);
@@ -47,11 +47,16 @@ export async function openRevisionPayload(payload: unknown, url: URL, releaseId:
   async function openIndex(namespace: string, signal?: AbortSignal) {
     const { fingerprint, sha256 } = references.get(namespace)!;
     const body = await read(catalogArtifactUrl('v3', sha256, url), sha256, signal, true);
-    return readNamespaceAssets(body, profile, namespace).map(({ locale, sha256 }) => {
+    const assets = readNamespaceAssets(body, profile, namespace);
+    const base = options.recordPair && assets.find(asset => asset.locale === baseLocale);
+    const baseUrl = base && catalogArtifactUrl('v3', base.sha256, url).href;
+    return assets.map(({ locale, sha256 }) => {
       const key = { locale, namespace };
+      const asset = catalogArtifactUrl('v3', sha256, url);
+      if (baseUrl) options.recordPair?.(key, asset.href, baseUrl);
       const metadata = { status: 'present' as const, key, catalogVersion: 1, namespaceSchemaFingerprint: fingerprint };
       return { key, metadata, async load(signal?: AbortSignal): Promise<CatalogOutcome> {
-        const payload = await read(catalogArtifactUrl('v3', sha256, url), sha256, signal, true);
+        const payload = await read(asset, sha256, signal, true);
         const catalog = decodeCatalog(payload as CompactCatalog);
         if (catalog.locale !== locale || catalog.namespace !== namespace ||
             (locale === baseLocale && createBaseSchema(catalog).fingerprint !== fingerprint))

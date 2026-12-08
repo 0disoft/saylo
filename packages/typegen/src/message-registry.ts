@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { assertCurrent } from './catalog-io.js';
 import path from 'node:path';
 import type { CatalogInspection } from './catalog-files.js';
-import type { TranslationWorkfile } from './catalog-workfile.js';
+import type { NamedTranslationWorkfile, TranslationWorkfile } from './catalog-workfile.js';
 
 const format = 'saylo-message-registry/v1';
 export const identityDigest = /^[a-f0-9]{64}$/;
@@ -109,15 +109,48 @@ export function managedWorkfile(work: TranslationWorkfile, registry: MessageRegi
     }) };
 }
 
-export function assertManagedWorkfile(work: TranslationWorkfile, registry?: MessageRegistry): void {
+export interface WorkRelocation {
+  readonly messageId: string;
+  readonly locale: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Resolve a managed exchange to its current keys without modifying its checkpoints. */
+export function resolveManagedWorkfile(work: TranslationWorkfile, registry?: MessageRegistry): {
+  readonly work: TranslationWorkfile;
+  readonly relocations: readonly WorkRelocation[];
+} {
   if (!registry) {
     if (work.format === 'saylo-translation-work/v4') throw new TypeError('Managed work requires a project message registry.');
-    return;
+    return { work, relocations: [] };
   }
   if (work.format !== 'saylo-translation-work/v4' || work.projectId !== registry.document.projectId)
     throw new TypeError('Workfile requires persistent identities for this project. Convert legacy work explicitly or export it again.');
-  for (const entry of work.entries) {
-    if (registry.byKey.get(entry.namespace + ':' + entry.id) !== entry.messageId)
-      throw new TypeError('Workfile message ID no longer matches its current key: ' + entry.namespace + ':' + entry.id + '.');
-  }
+  const relocations: WorkRelocation[] = [];
+  const entries = work.entries.map(entry => {
+    const from = entry.namespace + ':' + entry.id;
+    const messageId = entry.messageId;
+    const to = messageId === undefined ? undefined : registry.byId.get(messageId);
+    if (messageId === undefined || to === undefined)
+      throw new TypeError('Workfile message ID is unknown in this project: ' + from + '.');
+    if (to === null) throw new TypeError('Workfile message ID was retired and cannot be imported: ' + from + '.');
+    if (to === from) return entry;
+    if (registry.byKey.has(from))
+      throw new TypeError('Workfile message ID no longer matches its current key: ' + from + '. The former key is now assigned to another message.');
+    relocations.push({ messageId, locale: entry.locale, from, to });
+    const split = to.indexOf(':');
+    return { ...entry, namespace: to.slice(0, split), id: to.slice(split + 1) };
+  });
+  return { work: relocations.length ? { ...work, entries } : work, relocations };
+}
+
+export function resolveManagedWorkfiles(inputs: readonly NamedTranslationWorkfile[], registry?: MessageRegistry) {
+  const moves = new Map<string, WorkRelocation>();
+  const workfiles = inputs.map(input => {
+    const { work, relocations } = resolveManagedWorkfile(input.work, registry);
+    for (const move of relocations) moves.set(JSON.stringify([move.locale, move.from, move.to]), move);
+    return { ...input, work };
+  });
+  return { workfiles, relocations: [...moves.values()] };
 }

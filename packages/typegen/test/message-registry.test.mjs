@@ -131,3 +131,80 @@ test('a managed review follows an explicit move and keeps a retired identity out
   await f.save('saylo.config.json', { ...f.config, messageRegistry: 'recreated.json', reviews: 'managed.json' });
   assert.deepEqual((await f.run(0, 'export')).entries.map(entry => entry.id).sort(), ['kept', 'pending']);
 });
+
+test('in-flight v4 XLIFF follows a cross-namespace move through guarded preview, apply and separate approval', async t => {
+  const f = await fixture(t);
+  await f.run(0, 'registry', '--project', 'exchange', '--out-file', 'ids.json');
+  const config = { ...f.config, messageRegistry: 'ids.json' };
+  await f.save('saylo.config.json', config);
+  const exported = await f.run(0, 'export', '--with-context');
+  const original = exported.entries.find(entry => entry.id === 'kept');
+  const translation = '이어서 번역 {name}';
+  const draft = { ...exported, entries: [{ ...original, translation }] };
+  await f.save('work.json', draft);
+  const { source, checkpoint } = serializeTranslationXliffExchange(draft, 'ko');
+  await writeFile(f.absolute('work.xlf'), source);
+  await f.save('checkpoint.json', checkpoint);
+  await f.save('batch.json', { format: 'saylo-translation-batch/v1', files: [{ file: 'work.xlf', xliffCheckpoint: 'checkpoint.json' }] });
+
+  await f.save('locales/en/common.json', { pending: 'New {name}' });
+  await f.save('locales/ko/common.json', {});
+  await f.save('locales/en/checkout.json', { saved: original.source });
+  await f.save('locales/ko/checkout.json', { saved: original.originalTranslation });
+  await f.run(0, 'registry', '--from', 'ids.json', '--move', 'common:kept=checkout:saved', '--out-file', 'moved.json');
+  await f.save('saylo.config.json', { ...config, messageRegistry: 'moved.json' });
+  const relocations = [{ messageId: original.messageId, locale: 'ko', from: 'common:kept', to: 'checkout:saved' }];
+  const refreshed = await f.run(0, 'refresh', '--file', 'work.json');
+  assert.deepEqual(refreshed.relocations, relocations);
+  assert.equal(refreshed.workfile.entries.find(entry => entry.messageId === original.messageId).translation, translation);
+  const preview = await f.run(0, 'import', '--batch-manifest', 'batch.json', '--dry-run', '--plan-id', '--diff');
+  assert.deepEqual(preview.relocations, relocations);
+  assert.match(preview.diff, /ko\/checkout\.json/);
+
+  const server = await startReviewServer({ ...config, localesDir: f.absolute('locales'),
+    reviews: f.absolute('reviews.json'), messageRegistry: f.absolute('moved.json') },
+  { workFile: f.absolute('work.json'), batchManifest: f.absolute('batch.json') });
+  t.after(() => server.close());
+  const html = await (await fetch(server.url)).text();
+  const headers = { Authorization: 'Bearer ' + /const token="([a-f0-9]+)"/.exec(html)[1], Origin: server.url, 'Content-Type': 'application/json' };
+  const state = async (query = '') => (await fetch(server.url + '/api/state' + query, { headers })).json();
+  const action = async (name, body) => (await fetch(server.url + '/api/' + name,
+    { method: 'POST', headers, body: JSON.stringify(body) })).json();
+  const row = view => view.rows.find(entry => entry.id === 'saved');
+  const before = await state('?q=common%3Akept');
+  assert.equal(row(before).movedFrom, 'common:kept');
+  assert.equal(row(before).conflict, undefined);
+  assert.equal(row(before).workDraft, translation);
+
+  await f.save('locales/en/checkout.json', { saved: 'Changed {name}' });
+  const changed = await state('?filter=conflict');
+  assert.equal(row(changed).movedFrom, 'common:kept');
+  assert.equal(row(changed).conflict.code, 'SOURCE_CONFLICT');
+  const blocked = await action('batch-preview', { revision: changed.revision });
+  assert.deepEqual(blocked.relocations, relocations);
+  assert.equal(blocked.planId, null);
+  assert.equal(blocked.diagnostics[0].code, 'SOURCE_CONFLICT');
+  await f.save('locales/en/checkout.json', { saved: original.source });
+  await f.save('locales/ko/checkout.json', { saved: '다른 초안 {name}' });
+  const changedTarget = await f.run(1, 'import', '--batch-manifest', 'batch.json', '--dry-run');
+  assert.equal(changedTarget.diagnostics[0].code, 'TRANSLATION_CONFLICT');
+  await f.save('locales/ko/checkout.json', { saved: original.originalTranslation });
+
+  const current = await state();
+  const ready = await action('batch-preview', { revision: current.revision });
+  assert.deepEqual(ready.relocations, relocations);
+  assert.ok(ready.planId);
+  assert.equal((await action('batch-apply', { revision: current.revision, planId: '0'.repeat(64) })).error.includes('plan'), true);
+  const applied = await action('batch-apply', { revision: current.revision, planId: ready.planId });
+  assert.deepEqual(applied.relocations, relocations);
+  assert.equal((await f.read('locales/ko/checkout.json')).saved, translation);
+  await assert.rejects(f.read('reviews.json'), { code: 'ENOENT' });
+  const after = await state();
+  assert.equal(after.batchApprovalCount, 1);
+  const approved = await action('batch-approve', { revision: after.revision, reviewer: 'Reviewer' });
+  assert.equal(approved.changes[0].id, 'saved');
+  assert.equal((await f.read('reviews.json')).entries[0].messageId, original.messageId);
+  assert.equal(await readFile(f.absolute('work.xlf'), 'utf8'), source);
+  assert.deepEqual(await f.read('checkpoint.json'), checkpoint);
+  assert.deepEqual(await f.read('work.json'), draft);
+});

@@ -57,7 +57,7 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
 function showSelection(){const row=selected,previous=row?.conflict?.previous;
- element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status:'Select a message';
+ element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status+(row.movedFrom?' (moved from '+row.movedFrom+')'):'Select a message';
  element('context').textContent=JSON.stringify(row?.context,null,2)??'';
  element('source').textContent=row?.sourceChange==='removed'?'Source removed':row?.source??'';
  element('original').textContent=row?displayTranslation(row.originalTranslation):'';
@@ -116,17 +116,18 @@ async function batchAction(apply){
  busy=true;clearTimeout(searchTimer);cancelRead();clearBatch(apply?'Applying batch…':'Preparing preview…');controls();
  try{
  const result=await request(apply?'batch-apply':'batch-preview',{revision,...(apply?{planId}:{})});
+ const moves=(result.relocations??[]).map(move=>move.locale+' '+move.from+' → '+move.to);
  if(apply){
  clearBatch('Applied '+result.changes.length+' translation(s) to '+result.writtenFiles.length+' file(s).');
  const applied=element('batch-applied');
  applied.textContent=[...result.changes.filter(change=>change.locale).map(change=>change.locale+' '+change.namespace+':'+change.id),
-   ...result.writtenFiles].join('\\n');applied.hidden=!applied.textContent;
+   ...moves,...result.writtenFiles].join('\\n');applied.hidden=!applied.textContent;
  await load();return;
  }
  if(state.revision!==result.revision){clearBatch('Catalogs or workfiles changed. Preview again.');return;}
- if(result.blocked){clearBatch(result.diagnostics.map(issue=>issue.code+': '+issue.message).join('\\n'));return;}
+ if(result.blocked){clearBatch([...moves,...result.diagnostics.map(issue=>issue.code+': '+issue.message)].join('\\n'));return;}
  if(result.planId&&result.changes.length)batchPreview={revision:result.revision,planId:result.planId};
- element('batch-status').textContent=result.changes.length+' translation change(s).';
+ element('batch-status').textContent=[result.changes.length+' translation change(s).',...moves].join('\\n');
  element('batch-diff').textContent=result.diff??'';element('batch-diff').hidden=!result.diff;
  }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
  finally{busy=false;controls();}

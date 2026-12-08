@@ -21,7 +21,7 @@ saylo registry --convert approvals --file reviews.json --confirm-current-keys --
 saylo registry --convert work --file external.xlf --xliff-checkpoint external.checkpoint.json --confirm-current-keys --out-file returned.v4.json
 ```
 
-`--confirm-current-keys` confirms that the legacy keys refer to the same messages as the migration snapshot. Approval conversion also requires both current hashes to match. Work conversion checks the original source and saved target. For uncertain lineage, keep the legacy file as a record and review the current message again. For in-flight managed work whose key moves after export, re-export that task in 1.0.
+`--confirm-current-keys` confirms that the legacy keys refer to the same messages as the migration snapshot. Approval conversion also requires both current hashes to match. Work conversion checks the original source and saved target. For uncertain lineage, keep the legacy file as a record and review the current message again. In 1.0, re-export in-flight managed work when a key moves. In 1.1, use the preview below to continue that work from its existing checkpoint.
 
 When retiring or moving a base key, move or delete the catalog entries in the relevant locales and prepare the new registry before switching the config path.
 
@@ -31,6 +31,19 @@ saylo registry --from messages.next.json --retire payment:confirm --out-file mes
 ```
 
 Retired entries remain in the registry with a null key. Recreating a key after retirement allocates a different ID. Keep the registry in source control and update it in the same change as the base catalog. Managed imports require a fresh dry-run plan ID; saving changes is separate from approving them.
+
+### Continue an exported task after a move in 1.1
+
+Keep the original v4 exchange file and its XLIFF checkpoint, if present. After updating the registry and moving the source and existing target entries, preview the return at the current key.
+
+```sh
+saylo import --file returned.xlf --xliff-checkpoint returned.checkpoint.json --dry-run --plan-id --diff --json
+saylo import --file returned.xlf --xliff-checkpoint returned.checkpoint.json --apply --expect-plan <plan-id>
+```
+
+Preview exposes `relocations` with the former and current keys. The same applies to JSON, PO, inline XLIFF and batch imports. `saylo refresh` and local review use the current key and surface source or saved-translation conflicts. Expired, retired, or ambiguous identities need a fresh export or explicit review. When the former key is occupied by another message, export again from the current keys.
+
+Keep the preview diff or commit just the resulting catalog edits. For rollback, review and reverse that change against the current catalog before applying the reverse edits. If the translation was separately approved, restore or reconcile the corresponding ledger change while preserving later reviews.
 
 ## Pinned HTTP releases and scoped boot
 

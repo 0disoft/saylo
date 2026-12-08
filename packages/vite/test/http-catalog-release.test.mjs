@@ -854,6 +854,71 @@ test('v3 releases pin one app contract and hydrate scoped boot before loading th
   assert.equal(rolled.current.manifest, a.manifestPath);
 });
 
+test('v3 incremental verification reuses available immutable artifacts and checks changed base dependencies', async t => {
+  const f = await fixture(t);
+  await f.save('en', 'help', { label: 'A English help' });
+  const publish = () => f.publish({ releaseFormat: 'v3' });
+  const a = await publish();
+  const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const requests = [], metrics = [];
+  let missing;
+  const fetch = async url => {
+    const key = url.pathname.slice(1);
+    requests.push(key);
+    const bytes = key === missing ? undefined : await store.readArtifact(key);
+    return new Response(bytes ?? null, { status: bytes ? 200 : 404 });
+  };
+  const full = createHttpCatalogDeployment(f.contract, { fetch });
+  const warm = createHttpCatalogDeployment(f.contract, { fetch, maxCachedCatalogs: 0, incrementalVerification: {},
+    onActivationMetrics: value => { metrics.push(value); } });
+  const url = release => new URL(release.manifestPath, origin);
+  const activate = async (deployment, release) => {
+    requests.length = 0;
+    return { release: await deployment.activate(url(release)), requests: [...requests] };
+  };
+  const cold = await activate(warm, a);
+  assert.equal(cold.requests.length, 7);
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await publish();
+  const inventory = await readCatalogReleaseInventory(store, b.manifestPath, { against: a.manifestPath });
+  const uploads = inventory.artifacts.filter(row => row.disposition === 'upload').map(row => row.path).sort();
+  assert.equal(uploads.length, 3);
+  const delta = await activate(warm, b);
+  assert.deepEqual(delta.requests.sort(), uploads);
+  assert.equal(metrics.at(-1).reusedRevisionPairs, 2, 'Only the changed target and its base require validation.');
+  assert.ok(metrics.at(-1).cachedRevisionBytes > 0);
+  const checked = await activate(full, b);
+  assert.equal(checked.requests.length, 7);
+  assert.deepEqual(delta.release.catalogSource.readManifest(), checked.release.catalogSource.readManifest());
+  requests.length = 0;
+  for (const { key } of checked.release.catalogSource.readManifest().catalogs)
+    assert.deepEqual(await delta.release.catalogSource.loadCatalog(key.locale, key.namespace),
+      await checked.release.catalogSource.loadCatalog(key.locale, key.namespace));
+  assert.deepEqual(requests, [], 'Reused artifacts are still served after decoded-cache eviction.');
+  assert.equal((await cold.release.catalogSource.loadCatalog('en', 'demo')).catalog.messages.headline.source, 'A English {name}');
+
+  await f.save('ko', 'demo', { headline: 'C Korean {name}', unused: 'not bundled' });
+  const c = await publish();
+  const changedBase = await activate(warm, c);
+  assert.equal(changedBase.requests.length, 3, 'The unchanged target bytes can be reused.');
+  assert.equal(metrics.at(-1).reusedRevisionPairs, 2, 'The target is validated again against the changed base.');
+  const restarted = createHttpCatalogDeployment(f.contract, { fetch, incrementalVerification: {} });
+  assert.equal((await activate(restarted, c)).requests.length, 7);
+  const bounded = createHttpCatalogDeployment(f.contract, { fetch, incrementalVerification: { maxEncodedBytes: 1 } });
+  await activate(bounded, b);
+  assert.equal((await activate(bounded, c)).requests.length, 7, 'Unavailable cache entries take the full verification path.');
+
+  await f.save('en', 'help', { label: 'D English help' });
+  const d = await publish();
+  const next = await readCatalogReleaseInventory(store, d.manifestPath, { against: c.manifestPath });
+  missing = next.artifacts.find(row => row.kind === 'catalog' && row.disposition === 'upload').path;
+  await assert.rejects(warm.activate(url(d)), { code: 'CATALOG_HTTP_STATUS' });
+  assert.equal(warm.readActive(), changedBase.release);
+  missing = undefined;
+  assert.equal((await activate(warm, d)).requests.length, 3, 'The last successful receipt survives a failed activation.');
+  assert.ok(metrics.at(-1).receivedBytes < metrics[0].receivedBytes);
+});
+
 test('promotion rechecks persisted plans, rejects competing changes, and supports pinned rollback', async t => {
   const f = await fixture(t);
   const a = await f.publish();

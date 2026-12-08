@@ -59,7 +59,8 @@ export function refreshTranslationWorkfile(input: CatalogInspection, report: Cat
     : planCatalogSync(input, { ...report, diagnostics }, index);
   if (plan.blocked)
     return { ...result, blocked: true, workfile: null, conflicts: [], alreadyApplied: [] };
-  const withMetadata = options.metadata !== undefined || previous.format === 'saylo-translation-work/v3';
+  const withMetadata = options.metadata !== undefined || previous.format === 'saylo-translation-work/v3' ||
+    (previous.format === 'saylo-translation-work/v4' && previous.entries.some(entry => entry.context?.metadata !== undefined));
   const withContext = withMetadata || options.withContext === true || previous.format !== 'saylo-translation-work/v1';
   const fresh = renderTranslationWorkfile(plan, index, { ...options, withContext, withMetadata });
   const entries = new Map(fresh.entries.map(entry => [workIdentity(entry), entry]));

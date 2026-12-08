@@ -22,7 +22,8 @@ import { CatalogOutputError, writeCatalogOutput, writeCatalogTextOutput, writeXl
 import { InitApplyError } from './init-error.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { serializeTranslationPo } from './catalog-po.js';
-import { assertManagedWorkfile, catalogMessageKeys, managedWorkfile, readMessageRegistry, sha256 } from './message-registry.js';
+import { catalogMessageKeys, managedWorkfile, readMessageRegistry,
+  resolveManagedWorkfile, resolveManagedWorkfiles, sha256 } from './message-registry.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 
 let json = process.argv.includes('--json');
@@ -78,11 +79,8 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
     const xliffCheckpoint = values['xliff-checkpoint'];
     const encodeWork = (work: TranslationWorkfile) => registry ? managedWorkfile(work, registry) : work;
-    const readWork = async (file: string) => {
-      const work = await readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
-      assertManagedWorkfile(work, registry);
-      return work;
-    };
+    const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
+    const readResolvedWork = async (file: string) => resolveManagedWorkfile(await readWork(file), registry);
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
@@ -112,11 +110,12 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     };
     if (command === 'review-report') {
       const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage, selectReviewWork } = await import('./catalog-review-report.js');
-      const [work, usage, approvalSelection] = await Promise.all([
-        values.file === undefined ? undefined : readWork(values.file),
+      const [resolved, usage, approvalSelection] = await Promise.all([
+        values.file === undefined ? undefined : readResolvedWork(values.file),
         values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
         values['require-approved'] ? readTranslationSelectionEntries(values.selection!, config.baseLocale, undefined, registry) : undefined,
       ]);
+      const work = resolved?.work;
       const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
         ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
         ...(approvalSelection ? { approvalSelection } : {}),
@@ -128,11 +127,16 @@ async function runCatalog(args: readonly string[]): Promise<void> {
           await emitJson(registry ? encodeManagedSelection(config.baseLocale, selected.entries, registry) : selected, false, true);
         }
       }
-      else console.log(json ? JSON.stringify(result) : printCatalogReviewReport(result));
+      else {
+        const relocations = resolved?.relocations ?? [];
+        console.log(json ? JSON.stringify({ ...result, ...(relocations.length ? { relocations } : {}) })
+          : [printCatalogReviewReport(result), ...relocations.map(move => `${move.locale} ${move.from} -> ${move.to}`)].join('\n'));
+      }
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'refresh') {
-      const work = await readWork(values.file!);
-      const result = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions, index);
+      const { work, relocations } = await readResolvedWork(values.file!);
+      const refreshed = refreshTranslationWorkfile(inspected.inspection, report, work, workOptions, index);
+      const result = relocations.length ? { ...refreshed, relocations } : refreshed;
       const output = result.workfile && encodeWork(result.workfile);
       if (values['workfile-only']) {
         const ready = result.blocked ? null : output;
@@ -140,24 +144,25 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       } else await emitJson({ ...result, workfile: output }, result.blocked, output !== null);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'approve') {
-      const work = await readWork(values.file!);
+      const { work, relocations } = await readResolvedWork(values.file!);
       cancellation?.throwIfCancelled();
       const plan = planReviewApproval(inspected.inspection, report, work, approvals!, values.reviewer === undefined ? {} : {
         reviewer: values.reviewer, reviewedAt: values['reviewed-at'] ?? new Date().toISOString() });
       const result = values.apply && !plan.report.blocked ? await writeReviewApproval(plan, { signal: cancellation!.signal }) : plan.report;
       cancellation?.throwIfCancelled(result.writtenFiles);
-      console.log(json ? JSON.stringify(result) : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
+      console.log(json ? JSON.stringify({ ...result, ...(relocations.length ? { relocations } : {}) })
+        : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'import') {
       const batch = values['batch-manifest'] === undefined ? undefined
         : await readTranslationBatch(values['batch-manifest'], config.baseLocale, cancellation?.signal);
-      const work = batch?.workfiles ?? (xliffCheckpoint === undefined
+      const inputs = batch?.workfiles ?? (xliffCheckpoint === undefined
         ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
         : [{ file: values.file!, work: await readWork(values.file!) }]);
       cancellation?.throwIfCancelled();
-      for (const input of work) assertManagedWorkfile(input.work, registry);
+      const { workfiles: work, relocations } = resolveManagedWorkfiles(inputs, registry);
       const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, batch?.fingerprint ?? null,
-        work.map(input => [input.file, input.work])])) : batch?.fingerprint;
+        inputs.map(input => [input.file, input.work])])) : batch?.fingerprint;
       const plan = batch === undefined && work.length === 1 && !registry
         ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
         : planTranslationImportBatch(inspected.inspection, report, config, work, selection, fingerprint);
@@ -174,10 +179,12 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       }
       cancellation?.throwIfCancelled(result.writtenFiles);
       const diff = values.diff ? createImportDiff(plan) : undefined;
-      if (json) console.log(JSON.stringify({ ...result, ...(values.diff ? { diff } : {}),
+      if (json) console.log(JSON.stringify({ ...result, ...(relocations.length ? { relocations } : {}), ...(values.diff ? { diff } : {}),
         ...(values['plan-id'] ? { planId: translationImportPlanId(plan, selection) } : {}) }));
       else if (typeof diff === 'string') process.stdout.write(diff);
-      else console.log(`${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:import] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'applied'}; ${result.changes.length} message(s); ${result.writtenFiles.length} file(s) written.`);
+      else console.log([...relocations.map(move => `${move.locale} ${move.from} -> ${move.to}`),
+        ...result.diagnostics.map(issue => `${issue.code}: ${issue.message}`),
+        `[saylo:import] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'applied'}; ${result.changes.length} message(s); ${result.writtenFiles.length} file(s) written.`].join('\n'));
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'export') {
       const plan = planCatalogSync(inspected.inspection, report, index);

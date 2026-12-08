@@ -14,8 +14,8 @@ import type { TranslationImportReport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
-import { assertManagedWorkfile, catalogMessageKeys, readMessageRegistry, sha256 } from './message-registry.js';
-import type { MessageRegistry } from './message-registry.js';
+import { catalogMessageKeys, readMessageRegistry, resolveManagedWorkfile, resolveManagedWorkfiles, sha256 } from './message-registry.js';
+import type { MessageRegistry, WorkRelocation } from './message-registry.js';
 import { writeReviewApproval } from './review-write.js';
 import type { ReviewWriteOptions } from './review-write.js';
 import { readTranslationMetadata } from './translation-metadata.js';
@@ -45,6 +45,7 @@ type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve' | 'batc
 interface ReviewBatch {
   workfiles: readonly NamedTranslationWorkfile[];
   selection: ReadonlySet<string> | undefined;
+  relocations: readonly WorkRelocation[];
   fingerprint?: string;
 }
 interface ReviewState {
@@ -162,10 +163,10 @@ export async function startReviewServer(config: SayloProjectConfig,
         : readTranslationBatch(batchManifest, config.baseLocale, signal),
       batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale, undefined, registry),
     ]);
-    for (const input of batch.workfiles) assertManagedWorkfile(input.work, registry);
+    const resolved = resolveManagedWorkfiles(batch.workfiles, registry);
     const sourceFingerprint = 'fingerprint' in batch && typeof batch.fingerprint === 'string' ? batch.fingerprint : undefined;
     const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, sourceFingerprint ?? null, batch.workfiles])) : sourceFingerprint;
-    return { ...batch, selection, ...(fingerprint === undefined ? {} : { fingerprint }) };
+    return { ...resolved, selection, ...(fingerprint === undefined ? {} : { fingerprint }) };
   }
   async function approveWork(current: ReviewState, work: TranslationWorkfile, reviewer: unknown, signal: AbortSignal) {
     if (typeof reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
@@ -182,7 +183,7 @@ export async function startReviewServer(config: SayloProjectConfig,
     signal.throwIfAborted();
     const registry = config.messageRegistry === undefined ? undefined : await readMessageRegistry(config.messageRegistry,
       catalogMessageKeys(inspection, config.baseLocale), signal);
-    const [ledger, metadata, baseline, drafts, usage, resolutions, batch] = await Promise.all([
+    const [ledger, metadata, baseline, draftFile, usage, resolutions, batch] = await Promise.all([
       readReviewApprovals(reviews, config.baseLocale, true, registry),
       options.metadataFile === undefined ? undefined : readTranslationMetadata(options.metadataFile),
       config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale, registry),
@@ -191,10 +192,11 @@ export async function startReviewServer(config: SayloProjectConfig,
       persistence?.read(signal),
       readBatch(signal, registry),
     ]);
-    if (drafts) assertManagedWorkfile(drafts, registry);
+    const resolved = draftFile && resolveManagedWorkfile(draftFile, registry);
+    const drafts = resolved?.work;
     signal.throwIfAborted();
     const revision = createHash('sha256').update(JSON.stringify([config, inspection.root, [...inspection.localeDirectories],
-      inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, drafts, usage,
+      inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, draftFile, usage,
       ...(registry ? [registry.guard.source] : []),
       ...(resolutions ? [resolutions.source] : []),
       ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null,
@@ -211,7 +213,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       : renderTranslationWorkfile(allPlan, index, { withContext: true, ...(metadata ? { metadata } : {}) });
     const review = baseline || drafts || usage ? createCatalogReviewReport(inspection, report, baseline,
       { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
-    const rows = createReviewRows(work, report.diagnostics, review, drafts);
+    const rows = createReviewRows(work, report.diagnostics, review, drafts, resolved?.relocations);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
     return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch };
   }
@@ -255,10 +257,10 @@ export async function startReviewServer(config: SayloProjectConfig,
     }
     if (batchAction) {
       requireRevision(body, current.revision);
-      const { workfiles, selection, fingerprint } = current.batch!;
+      const { workfiles, selection, fingerprint, relocations } = current.batch!;
       const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
       if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
-        planId: translationImportPlanId(plan, selection), diff: createImportDiff(plan) };
+        planId: translationImportPlanId(plan, selection), diff: createImportDiff(plan), ...(relocations.length ? { relocations } : {}) };
       if (typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId))
         throw new RequestError(400, 'Preview the batch before applying it.');
       if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
@@ -269,7 +271,7 @@ export async function startReviewServer(config: SayloProjectConfig,
         const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId,
           ...(current.ledger.managed ? { assertInputs: () => current.ledger.managed!.registry.assertCurrent(signal) } : {}), ...(selection ? { selection } : {}) });
         appliedBatch = reviewed;
-        return result;
+        return relocations.length ? { ...result, relocations } : result;
       } catch (error) {
         if (error instanceof TranslationImportPlanChangedError) throw new RequestError(409, error.message);
         if (error instanceof TranslationApplyError) {

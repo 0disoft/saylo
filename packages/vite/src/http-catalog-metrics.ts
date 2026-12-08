@@ -9,6 +9,12 @@ export interface HttpCatalogActivationMetrics {
   readonly notModifiedResponses?: number;
   /** Encoded bytes retained by a successful conditional activation. Zero on failure. */
   readonly cachedBlobBytes?: number;
+  /** Immutable v3 artifact reads supplied by the bounded verification cache. */
+  readonly reusedRevisionArtifacts?: number;
+  /** V3 pairs whose catalog semantics were already verified with the same base. */
+  readonly reusedRevisionPairs?: number;
+  /** Encoded v3 artifact bytes retained after a successful activation. */
+  readonly cachedRevisionBytes?: number;
   readonly decodedCatalogs: number;
   readonly reusedCatalogs: number;
   readonly downloadMs: number;

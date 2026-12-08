@@ -13,6 +13,8 @@ import type { ActivationMeasurement, HttpCatalogActivationMetrics } from './http
 
 import { openRevisionPayload } from './http-catalog-revision.js';
 import { isRevisionDocument } from './catalog-revision-document.js';
+import { stageRevisionVerification } from './catalog-revision-verification.js';
+import type { RevisionVerificationReceipt } from './catalog-revision-verification.js';
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import type { HttpCatalogActivationReadLimits } from './http-catalog-read-budget.js';
 
@@ -51,6 +53,13 @@ export interface HttpCatalogConditionalBlobCacheOptions {
   readonly maxEncodedBytes?: number;
 }
 
+export interface HttpCatalogIncrementalVerificationOptions {
+  /** Maximum v3 index and catalog artifacts retained per release. Defaults to 64. */
+  readonly maxEntries?: number;
+  /** Maximum total encoded bytes retained per release. Defaults to 4 MiB. */
+  readonly maxEncodedBytes?: number;
+}
+
 export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOptions, 'contract' | 'initialSnapshot' | 'signal'> {
   /** Optional deadline for the manifest and all pairs together. Each request still has its own deadline. */
   readonly activationTimeoutMs?: number;
@@ -62,6 +71,8 @@ export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOpt
   readonly decodedCatalogCache?: HttpCatalogDecodeCacheOptions | false;
   /** Revalidate verified v2 blob bytes with strong ETags. Defaults to false. */
   readonly conditionalBlobCache?: HttpCatalogConditionalBlobCacheOptions | false;
+  /** Reuse available verified v3 artifacts at their immutable URLs. Defaults to false. */
+  readonly incrementalVerification?: HttpCatalogIncrementalVerificationOptions | false;
   /** Optional limits on streamed artifact bodies read by one server activation. */
   readonly activationReadLimits?: HttpCatalogActivationReadLimits;
   /** Observe work completed by each actual activation attempt. The observer is not awaited. */
@@ -82,6 +93,7 @@ interface Activation {
   blobs?: BlobRevalidation | undefined;
   read: ((url: string, bytes: ArrayBuffer) => ParsedCatalog) | undefined;
   metrics: ActivationMeasurement | undefined;
+  revision?: ReturnType<typeof stageRevisionVerification> | undefined;
 }
 
 function address(value: string | URL) {
@@ -248,13 +260,25 @@ async function readRelease(manifestUrl: string | URL, options: HttpCatalogReleas
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const metrics = activation?.metrics;
   const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics, undefined, activation?.budget), metrics);
+  // Each released source can still supply the artifacts it relied on during
+  // preflight, including after the decoded catalog LRU evicts them.
+  const retained = activation?.revision?.artifacts;
   const openRevision = (contractId?: string) => openRevisionPayload(payload, url, digest, async (asset, hash, abort, blob) => {
+    abort?.throwIfAborted();
+    const staging = activation?.revision;
+    const cached = staging ? staging.read(asset.href) : retained?.get(asset.href);
+    if (cached) return cached.payload;
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = abort ? AbortSignal.any([abort, deadline]) : deadline;
     const metrics = activation?.metrics;
-    return parseArtifact(await readArtifact(asset, hash, request, signal, metrics, blob ? activation?.blobs : undefined,
-      activation?.budget), metrics);
-  }, { ...options, timeoutMs, ...(contractId === undefined ? {} : { contractId }) });
+    const bytes = await readArtifact(asset, hash, request, signal, metrics, blob ? activation?.blobs : undefined,
+      activation?.budget);
+    const parsed = parseArtifact(bytes, metrics);
+    signal.throwIfAborted();
+    staging?.keep(asset.href, { bytes, payload: parsed });
+    return parsed;
+  }, { ...options, timeoutMs, ...(contractId === undefined ? {} : { contractId }),
+    ...(activation?.revision ? { recordPair: (key, file, base) => activation.revision?.record(key, file, base) } : {}) });
   return { url, digest, request, timeoutMs, metrics, payload, openRevision };
 }
 
@@ -336,7 +360,7 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
   const { activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
-    conditionalBlobCache = false, activationReadLimits, onActivationMetrics, ...release } = options;
+    conditionalBlobCache = false, incrementalVerification = false, activationReadLimits, onActivationMetrics, ...release } = options;
   const readLimits = readActivationLimits(activationReadLimits);
   if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
     throw new TypeError('verificationOrder must be base-first or namespace.');
@@ -351,11 +375,16 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
   const blobBytes = conditionalBlobCache === false ? 0
     : cacheLimit(conditionalBlobCache.maxEncodedBytes ?? 4 * 1024 * 1024, 'conditionalBlobCache.maxEncodedBytes');
   const reuseBlobs = blobEntries > 0 && blobBytes > 0;
+  const revisionEntries = incrementalVerification === false ? 0
+    : cacheLimit(incrementalVerification.maxEntries ?? 64, 'incrementalVerification.maxEntries');
+  const revisionBytes = incrementalVerification === false ? 0
+    : cacheLimit(incrementalVerification.maxEncodedBytes ?? 4 * 1024 * 1024, 'incrementalVerification.maxEncodedBytes');
   const releaseOptions = { ...release, contract: structuredClone(contract) };
   let current: HttpCatalogRelease | undefined;
   let pending: AbortController | undefined;
   let decoded: DecodedCatalogs | undefined;
   let blobs: Map<string, CachedBlob> | undefined;
+  let revisionReceipt: RevisionVerificationReceipt | undefined;
   return Object.freeze({
     readActive: () => current,
     async activate(value: string | URL, signal?: AbortSignal): Promise<HttpCatalogRelease> {
@@ -375,6 +404,8 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       let indexedBlobBytes = 0;
       const budget = readLimits ? createActivationReadBudget(readLimits, metrics) : undefined;
       const activation: Activation = { budget, read: staged?.read, metrics };
+      if (revisionEntries && revisionBytes)
+        activation.revision = stageRevisionVerification(revisionReceipt, revisionEntries, revisionBytes, metrics);
       if (stagedBlobs) {
         if (metrics) { metrics.notModifiedResponses = 0; metrics.cachedBlobBytes = 0; }
         activation.blobs = { previous: blobs, stage(url, blob) {
@@ -386,10 +417,12 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       try {
         const release = await openRelease(url, { ...releaseOptions, signal: lifetime }, activation);
         await verifyCatalogPairs(release.catalogSource, lifetime, undefined,
-          { order: verificationOrder, concurrency, ...(metrics ? { metrics } : {}) });
+          { order: verificationOrder, concurrency, ...(metrics ? { metrics } : {}),
+            ...(release.catalogRevision && activation.revision ? { skipVerified: activation.revision.skip } : {}) });
         lifetime.throwIfAborted();
         decoded = staged?.next;
         blobs = stagedBlobs;
+        revisionReceipt = release.catalogRevision ? activation.revision?.finish() : undefined;
         if (metrics && stagedBlobs) metrics.cachedBlobBytes = indexedBlobBytes;
         current = release;
         return release;
@@ -404,6 +437,7 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
         activation.read = undefined;
         activation.blobs = undefined;
         activation.metrics = undefined;
+        activation.revision = undefined;
         if (pending === candidate) pending = undefined;
         if (onActivationMetrics && metrics) {
           const snapshot = Object.freeze({ ...metrics });

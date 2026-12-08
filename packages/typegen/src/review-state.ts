@@ -2,6 +2,7 @@ import type { CatalogCheckReport } from './catalog-audit.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { createCatalogReviewReport } from './catalog-review-report.js';
 import type { TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
+import type { WorkRelocation } from './message-registry.js';
 
 type ReviewReport = ReturnType<typeof createCatalogReviewReport>;
 type Change = ReviewReport['changes'][number];
@@ -18,6 +19,7 @@ interface ReviewRow extends TranslationWorkEntry {
   readonly usages?: Change['usages'];
   readonly conflict?: TranslationRefreshConflict;
   readonly workDraft?: string;
+  readonly movedFrom?: string;
 }
 
 interface IndexedReviewRow {
@@ -30,7 +32,7 @@ export function reviewConflictVersion(conflict: TranslationRefreshConflict, tran
 }
 
 export function createReviewRows(work: TranslationWorkfile | undefined, diagnostics: CatalogCheckReport['diagnostics'],
-  queue: ReviewReport | undefined, drafts: TranslationWorkfile | undefined) {
+  queue: ReviewReport | undefined, drafts: TranslationWorkfile | undefined, relocations: readonly WorkRelocation[] = []) {
   const statuses = new Map(diagnostics.filter(issue => issue.id !== undefined)
     .map(issue => [reviewIdentity({ ...issue, id: issue.id }), issue.code]));
   const draftEntries = new Map(drafts?.entries.filter(entry => entry.translation !== null && entry.translation !== entry.originalTranslation)
@@ -42,9 +44,11 @@ export function createReviewRows(work: TranslationWorkfile | undefined, diagnost
     for (const target of change.locales) details.set(reviewIdentity({ locale: target.locale, namespace, id }), { change, target });
   }
   const rows = new Map<string, IndexedReviewRow>();
+  const moves = new Map(relocations.map(move => [JSON.stringify([move.locale, move.to]), move.from]));
   function addRow(key: string, row: ReviewRow) {
-    const searchText = `${row.locale} ${row.namespace}:${row.id} ${row.source} ${row.originalTranslation ?? ''} ${row.workDraft ?? ''}`;
-    rows.set(key, { row, searchText: searchText.toLowerCase() });
+    const movedFrom = moves.get(JSON.stringify([row.locale, row.namespace + ':' + row.id]));
+    const searchText = `${row.locale} ${row.namespace}:${row.id} ${row.source} ${row.originalTranslation ?? ''} ${row.workDraft ?? ''} ${movedFrom ?? ''}`;
+    rows.set(key, { row: movedFrom === undefined ? row : { ...row, movedFrom }, searchText: searchText.toLowerCase() });
   }
   for (const entry of work?.entries ?? []) {
     const key = reviewIdentity(entry);

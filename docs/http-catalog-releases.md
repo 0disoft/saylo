@@ -142,6 +142,12 @@ The first write uses `If-None-Match: *`. Replacements use `If-Match` with the ex
 
 Use `catalogReleaseFormat: 'v3'` for a content-addressed release root with independent namespace indexes and scoped SSR boot. Legacy release formats remain available for migration. See the [1.0 migration guide](./migration-1.0.md) for the revision API, persistent message IDs, and rollback.
 
+For server deployments and pointer managers on 1.1, set `incrementalVerification: {}` to reuse verified v3 artifacts at the same immutable URLs. The cache retains at most 64 artifacts and 4 MiB of encoded bytes per release by default. Set `maxEntries` or `maxEncodedBytes` to adjust those bounds. The limits apply to retained encoded data. Decoded payloads and working memory are additional, and pinned older requests can keep their own release cache alive.
+
+The first activation reads and verifies the full release. Later activations verify the new root, reuse unchanged indexes when their verified body is retained, and validate changed pairs. A changed base catalog invalidates the translation checks for its namespace even when the translation bytes are identical. When required bytes have left the cache, activation reads and checks them again. A failed attempt leaves the last verified release and its cache active. The activation metrics expose `reusedRevisionArtifacts`, `reusedRevisionPairs`, and `cachedRevisionBytes` when applicable.
+
+Enable reuse for origins that retain immutable release artifacts for pinned clients. A warm server can serve a retained artifact without contacting the origin. Use the default `incrementalVerification: false` or restart with an empty cache to verify origin availability on each release activation. Promotion planning and apply continue to verify the destination independently.
+
 ## Use a release for SSR and hydration
 
 The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.

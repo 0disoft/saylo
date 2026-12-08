@@ -12,6 +12,8 @@ interface CatalogPairVerificationOptions {
   readonly order?: CatalogVerificationOrder;
   readonly concurrency?: number;
   readonly metrics?: ActivationMeasurement;
+  /** May only reuse proof backed by immutable artifacts from a successful activation. */
+  readonly skipVerified?: (key: CatalogKey) => boolean;
 }
 
 export function readCatalogVerificationConcurrency(value = DEFAULT_CONCURRENCY): number {
@@ -29,18 +31,23 @@ interface Pair {
 /** Verify the bytes exposed by this release's source, retaining pairs only when the caller needs them. */
 export async function verifyCatalogPairs(source: CatalogSource, signal?: AbortSignal,
   accept?: (catalog: ParsedCatalog, index: number) => void, options: CatalogPairVerificationOptions = {}): Promise<void> {
-  const { order = 'base-first', metrics } = options;
+  const { order = 'base-first', metrics, skipVerified } = options;
   const concurrency = readCatalogVerificationConcurrency(options.concurrency);
   const manifest = source.readManifest();
   const schemas = new Map<string, CatalogSchema>();
   const controller = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  const bases: Pair[] = [];
+  let bases: Pair[] = [];
   const targets: Pair[] = [];
   for (const [index, entry] of manifest.catalogs.entries()) {
     if (entry.status !== 'present') continue;
     const base = entry.key.locale === manifest.baseLocale;
+    if (!base && skipVerified?.(entry.key)) continue;
     (base ? bases : targets).push({ key: entry.key, index, base });
+  }
+  if (skipVerified) {
+    const needsSchema = new Set(targets.map(pair => pair.key.namespace));
+    bases = bases.filter(pair => needsSchema.has(pair.key.namespace) || !skipVerified(pair.key));
   }
 
   async function verify({ key, index, base }: Pair) {
