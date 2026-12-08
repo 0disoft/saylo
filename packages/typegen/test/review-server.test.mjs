@@ -11,6 +11,8 @@ import { applyBaseCatalogRegistration, planBaseCatalogRegistration } from '../di
 import { replaceGenerated } from '../dist/replace.js';
 import { serializeTranslationPo } from '../dist/catalog-po.js';
 
+import { serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
+
 async function connectReview(server) {
   const html = await (await fetch(server.url)).text();
   const token = /const token="([a-f0-9]+)"/.exec(html)[1];
@@ -144,6 +146,80 @@ test('local review batch previews bind the exact plan and editor revision before
   const existing = await f.open({ batchFiles: [], batchSelectionFile: undefined });
   assert.equal(Object.hasOwn(await existing.state(), 'batchAvailable'), false);
   assert.equal((await existing.post('batch-preview', {})).status, 404);
+});
+
+test('review manifest reports conflicting workfiles and requires a separate, current approval after apply', async t => {
+  const source = 'Hello {name}', translation = '안녕 {name}';
+  let manifest, checkpoint, second, work;
+  const f = await fixture(t, async (root, config) => {
+    const target = path.join(config.localesDir, 'ko/common.json');
+    await writeFile(path.join(config.localesDir, 'en/common.json'), JSON.stringify({ title: source, saved: 'Saved', pending: 'Pending' }));
+    await writeFile(target, JSON.stringify({ saved: '저장됨' }));
+    const baseline = createReviewBaseline(await inspectCatalogs(config.localesDir), 'en');
+    const entry = (id, source, originalTranslation, translation) => ({ locale: 'ko', namespace: 'common', id,
+      reason: originalTranslation === null ? 'add' : 'review', source, sourceHash: baseline.messages['common:' + id],
+      originalTranslation, translation });
+    work = { format: 'saylo-translation-work/v1', baseLocale: 'en', entries: [
+      entry('title', source, null, translation), entry('saved', 'Saved', '저장됨', '저장됨'), entry('pending', 'Pending', null, null),
+    ] };
+    const { source: xml, checkpoint: pair } = serializeTranslationXliffExchange(work, 'ko');
+    manifest = path.join(root, 'batch.json');
+    checkpoint = path.join(root, 'ko.checkpoint.json');
+    second = path.join(root, 'second.po');
+    await writeFile(path.join(root, 'ko.xlf'), xml);
+    await writeFile(checkpoint, JSON.stringify(pair));
+    await writeFile(second, serializeTranslationPo({ ...work, entries: [{ ...work.entries[0], translation: '다른 {name}' }] }));
+    await writeFile(manifest, JSON.stringify({ format: 'saylo-translation-batch/v1', files: [
+      { file: 'ko.xlf', xliffCheckpoint: 'ko.checkpoint.json' }, { file: 'second.po' },
+    ] }));
+    return { batchManifest: manifest };
+  });
+  const target = path.join(f.localesDir, 'ko/common.json');
+  const ledger = path.join(f.root, '.saylo-reviews.json');
+  const approve = revision => f.post('batch-approve', { revision, reviewer: 'Batch reviewer' });
+  const preview = async () => (await f.post('batch-preview', { revision: (await f.state()).revision })).json();
+  const initial = await f.state();
+  assert.equal(initial.batchAvailable, true);
+  assert.equal((await approve(initial.revision)).status, 409);
+  assert.equal((await f.post('batch-approve', { revision: initial.revision }, { Origin: 'https://other.test' })).status, 403);
+  assert.deepEqual((await preview()).diagnostics[0].files.map(file => path.basename(file)), ['ko.xlf', 'second.po']);
+  await writeFile(second, serializeTranslationPo({ ...work, entries: [work.entries[0]] }));
+
+  const old = await preview();
+  const bytes = await readFile(checkpoint, 'utf8');
+  await writeFile(checkpoint, bytes + '\n');
+  assert.equal((await f.post('batch-apply', { revision: old.revision, planId: old.planId })).status, 409);
+  const fresh = await preview();
+  const apply = await f.post('batch-apply', { revision: fresh.revision, planId: fresh.planId });
+  assert.equal(apply.status, 200);
+  assert.deepEqual((await apply.json()).changes.map(change => change.id), ['title']);
+  await assert.rejects(readFile(ledger), { code: 'ENOENT' });
+  assert.equal((await approve(fresh.revision)).status, 409);
+  const applied = await f.state();
+  assert.equal(applied.batchApprovalCount, 1);
+  await writeFile(checkpoint, bytes);
+  const differentInputs = await f.state();
+  assert.equal(differentInputs.batchApprovalCount, undefined);
+  assert.equal((await approve(differentInputs.revision)).status, 409);
+  await writeFile(checkpoint, bytes + '\n');
+
+  const saved = await readFile(target, 'utf8');
+  await writeFile(target, JSON.stringify({ saved: '저장됨', title: '외부 변경 {name}' }));
+  const drifted = await approve((await f.state()).revision);
+  assert.equal(drifted.status, 200);
+  assert.equal((await drifted.json()).blocked, true);
+  assert.equal(JSON.parse(await readFile(target, 'utf8')).title, '외부 변경 {name}');
+  await assert.rejects(readFile(ledger), { code: 'ENOENT' });
+
+  await writeFile(target, saved);
+  const approved = await approve((await f.state()).revision);
+  assert.equal(approved.status, 200);
+  assert.deepEqual((await approved.json()).changes.map(change => change.id), ['title']);
+  assert.deepEqual(JSON.parse(await readFile(ledger, 'utf8')).entries.map(entry => [entry.id, entry.reviewer]), [['title', 'Batch reviewer']]);
+  assert.equal(await readFile(target, 'utf8'), saved);
+  const done = await f.state();
+  assert.equal(done.batchApprovalCount, undefined);
+  assert.equal((await approve(done.revision)).status, 409);
 });
 
 test('review preserves authorization, route, body and stale revision error precedence', async t => {

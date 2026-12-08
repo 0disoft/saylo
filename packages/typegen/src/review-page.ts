@@ -6,7 +6,10 @@ body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#
 <p>Changes stay local. Saving a translation and approving it are separate actions.</p>
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
 <nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
-<pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre></section>
+<pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre>
+<pre id="batch-applied" hidden></pre>
+<div id="batch-approval" hidden><label>Batch reviewer <input id="batch-reviewer" value="Local operator" maxlength="200"></label>
+<button id="batch-approve" disabled>Approve applied translations</button></div></section>
 <header><label>Search <input id="search" type="search" placeholder="Key, source or translation"></label>
 <label><span id="queue-label">Queue</span> <select id="filter" aria-labelledby="queue-label"><option value="all">All messages</option><option value="changed">Source changes</option>
 <option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label></header>
@@ -49,6 +52,8 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch').hidden=state?.batchAvailable!==true;
  element('batch-preview').disabled=busy||state?.batchAvailable!==true;
  element('batch-apply').disabled=busy||dirty||!batchPreview||batchPreview.revision!==state?.revision;
+ element('batch-approval').hidden=!state?.batchApprovalCount;
+ element('batch-approve').disabled=busy||dirty||!state?.batchApprovalCount;
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
 function showSelection(){const row=selected,previous=row?.conflict?.previous;
@@ -111,7 +116,13 @@ async function batchAction(apply){
  busy=true;clearTimeout(searchTimer);cancelRead();clearBatch(apply?'Applying batch…':'Preparing preview…');controls();
  try{
  const result=await request(apply?'batch-apply':'batch-preview',{revision,...(apply?{planId}:{})});
- if(apply){clearBatch('Applied '+result.changes.length+' translation(s) to '+result.writtenFiles.length+' file(s).');await load();return;}
+ if(apply){
+ clearBatch('Applied '+result.changes.length+' translation(s) to '+result.writtenFiles.length+' file(s).');
+ const applied=element('batch-applied');
+ applied.textContent=[...result.changes.filter(change=>change.locale).map(change=>change.locale+' '+change.namespace+':'+change.id),
+   ...result.writtenFiles].join('\\n');applied.hidden=!applied.textContent;
+ await load();return;
+ }
  if(state.revision!==result.revision){clearBatch('Catalogs or workfiles changed. Preview again.');return;}
  if(result.blocked){clearBatch(result.diagnostics.map(issue=>issue.code+': '+issue.message).join('\\n'));return;}
  if(result.planId&&result.changes.length)batchPreview={revision:result.revision,planId:result.planId};
@@ -120,6 +131,19 @@ async function batchAction(apply){
  }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
  finally{busy=false;controls();}
 }
+async function approveBatch(){
+ if(busy||dirty||!state?.batchApprovalCount)return;
+ busy=true;clearTimeout(searchTimer);cancelRead();controls();
+ try{
+ const result=await request('batch-approve',{revision:state.revision,reviewer:element('batch-reviewer').value});
+ const message=result.blocked?result.diagnostics.map(issue=>issue.code+': '+issue.message).join('\\n')
+   :'Approved '+result.changes.length+' translation(s).';
+ clearBatch(message);
+ if(!result.blocked)await load();
+ }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
+ finally{busy=false;controls();}
+}
+element('batch-approve').onclick=()=>void approveBatch();
 element('batch-preview').onclick=()=>void batchAction(false);
 element('batch-apply').onclick=()=>void batchAction(true);
 addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});

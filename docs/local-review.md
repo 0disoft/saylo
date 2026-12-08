@@ -29,3 +29,11 @@ saylo review --batch-file team-a.json --batch-file team-b.xlf --selection assign
 Pass the workfile paths when starting the server. **Preview batch** displays the combined diff or diagnostics identifying the conflicting workfiles. **Apply preview** uses the same guarded import as the CLI and checks both the reviewed plan ID and the editor's current revision. If the disk inputs changed, refresh catalogs and preview again. Apply writes across catalogs file by file and reports any completed writes if a later write fails.
 
 The optional selection applies to every workfile. Leave it out to review all edits in the batch. The batch controls share the existing local editor and keep an unsaved single-message draft until you save or discard it. Approval remains an explicit action. The existing `--file` and `--resolutions` options still handle one workfile's conflict queue.
+
+For multiple plain XLIFF files with separate checkpoints, start the editor with a [batch manifest](./translation-xliff.md#import-several-workfiles-together). The manifest can also list inline XLIFF, JSON and PO.
+
+```sh
+saylo review --batch-manifest exchange/batch.json --selection assigned.json
+```
+
+After **Apply preview**, the panel lists the applied messages and written catalog files. Enter a reviewer and select **Approve applied translations** to record only messages changed by the latest successful apply in that session. Saylo checks the workfiles and their checkpoints again and verifies the current source and saved target before writing the approval ledger. If an apply stops partway through, refresh and preview the remaining edits. Already-written messages can be approved individually in the translation queue.

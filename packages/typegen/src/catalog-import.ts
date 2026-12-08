@@ -27,6 +27,7 @@ export interface TranslationImportPlan {
   readonly root: string;
   readonly files: readonly ImportFile[];
   readonly guards: readonly ImportGuard[];
+  readonly batchFingerprint?: string;
   readonly report: TranslationImportReport;
 }
 const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
@@ -111,7 +112,8 @@ export function planTranslationImport(input: CatalogInspection, checked: Catalog
 
 /** Merge proposals by work identity and validate them against one catalog inspection. */
 export function planTranslationImportBatch(input: CatalogInspection, checked: CatalogCheckReport,
-  config: SayloProjectConfig, workfiles: readonly NamedTranslationWorkfile[], selection?: ReadonlySet<string>): TranslationImportPlan {
+  config: SayloProjectConfig, workfiles: readonly NamedTranslationWorkfile[], selection?: ReadonlySet<string>,
+  batchFingerprint?: string): TranslationImportPlan {
   const groups = new Map<string, BatchEntry>();
   for (const { file, work } of workfiles) for (const entry of work.entries) {
     const identity = workIdentity(entry);
@@ -146,7 +148,8 @@ export function planTranslationImportBatch(input: CatalogInspection, checked: Ca
     conflicts.push({ code: checkpointConflict ? 'BATCH_CHECKPOINT_CONFLICT' : 'BATCH_TRANSLATION_CONFLICT', id, files,
       message: `${locale} ${id}: Workfiles have ${reason}: ${files.map(file => JSON.stringify(file)).join(', ')}.` });
   }
-  return planImportEntries(input, checked, config, entries, selection, conflicts, groups);
+  const plan = planImportEntries(input, checked, config, entries, selection, conflicts, groups);
+  return batchFingerprint === undefined ? plan : { ...plan, batchFingerprint };
 }
 
 function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport, config: SayloProjectConfig,
@@ -213,6 +216,7 @@ export function translationImportPlanId(plan: TranslationImportPlan, selection?:
   const hash = createHash('sha256');
   const add = (value: unknown) => { hash.update(JSON.stringify(value)).update('\n'); };
   add(['saylo-translation-import-plan/v1', plan.root, selection === undefined ? null : [...selection].sort()]);
+  if (plan.batchFingerprint !== undefined) add(['batch-inputs', plan.batchFingerprint]);
   for (const guard of plan.guards) add(['before', guard.file, guard.source]);
   for (const file of plan.files) add(['after', file.file, file.baseFile, file.nextSource]);
   return hash.digest('hex');

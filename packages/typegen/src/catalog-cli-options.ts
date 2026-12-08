@@ -28,6 +28,7 @@ Options:
   --expect-plan <sha256>    Require the preview's plan ID with import --apply.
   --apply                   Apply init/import (atomic per file) or atomically update approval JSON.
   --file <workfile>          Translation workfile input; repeat with import to plan a batch.
+  --batch-manifest <file.json> Import an explicit batch of workfiles and optional XLIFF checkpoints.
   --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
   --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
@@ -59,7 +60,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     locales: { type: 'string' }, json: { type: 'boolean' }, diff: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     baseline: { type: 'string' }, reviews: { type: 'string' }, 'dry-run': { type: 'boolean' },
-    file: { type: 'string', multiple: true }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
+    file: { type: 'string', multiple: true }, 'batch-manifest': { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'key-usage': { type: 'string' },
@@ -119,9 +120,18 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (values['out-file'] !== undefined && (values.format === 'xliff' ? !/\.(?:xlf|xliff)$/i.test(values['out-file'])
     : !values['out-file'].endsWith(values.format === 'po' ? '.po' : '.json')))
     throw new CatalogUsageError('--out-file must name a new .json, .po or .xlf/.xliff file matching the output format.');
+  const batchManifest = values['batch-manifest'];
+  if (batchManifest !== undefined) {
+    if (command !== 'import' || files.length > 0 || values['xliff-checkpoint'] !== undefined || !batchManifest.trim())
+      throw new CatalogUsageError('--batch-manifest requires a file path and import without --file or --xliff-checkpoint.');
+    if (values.apply && values['expect-plan'] === undefined)
+      throw new CatalogUsageError('Applying a batch manifest requires --expect-plan from a dry-run preview.');
+  }
   const usesWorkfile = ['import', 'approve'].includes(command);
   if (!['sync', 'import', 'approve'].includes(command) && values['dry-run']) throw new CatalogUsageError('--dry-run is only supported with sync, import or approve.');
-  if (usesWorkfile && (!values.file || !!values.apply === !!values['dry-run']))
+  if (batchManifest !== undefined && !!values.apply === !!values['dry-run'])
+    throw new CatalogUsageError('import --batch-manifest requires exactly one of --dry-run or --apply.');
+  if (usesWorkfile && batchManifest === undefined && (!values.file || !!values.apply === !!values['dry-run']))
     throw new CatalogUsageError(`${command} requires --file and exactly one of --dry-run or --apply.`);
   if (command === 'import' && files.includes('')) throw new CatalogUsageError('Each --file must name a translation workfile.');
   if (command === 'refresh' && !values.file) throw new CatalogUsageError('refresh requires --file.');

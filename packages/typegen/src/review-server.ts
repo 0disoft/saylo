@@ -6,9 +6,11 @@ import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
-import { readTranslationSelection } from './catalog-work-selection.js';
+import { readTranslationBatch, readTranslationBatchManifest } from './catalog-work-batch.js';
+import { readTranslationSelection, workIdentity } from './catalog-work-selection.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
+import type { TranslationImportReport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import { planReviewApproval } from './catalog-approve.js';
@@ -25,7 +27,7 @@ import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resol
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
 import type { CatalogInspection, CatalogScanOptions } from './catalog-files.js';
-import type { NamedTranslationWorkfile, TranslationWorkfile } from './catalog-workfile.js';
+import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
 
 const REVIEW_LIMITS = {
   bodyBytes: 256 * 1024,
@@ -37,10 +39,11 @@ const REVIEW_LIMITS = {
   keepAliveTimeoutMs: 3_000,
 } as const;
 const TOKEN_BYTES = 32, CSP_NONCE_BYTES = 16;
-type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve' | 'batch-preview' | 'batch-apply';
+type ReviewAction = 'state' | 'preview' | 'save' | 'approve' | 'resolve' | 'batch-preview' | 'batch-apply' | 'batch-approve';
 interface ReviewBatch {
   workfiles: readonly NamedTranslationWorkfile[];
   selection: ReadonlySet<string> | undefined;
+  fingerprint?: string;
 }
 interface ReviewState {
   inspection: CatalogInspection;
@@ -81,7 +84,7 @@ function authorizeReviewApi(headers: IncomingMessage['headers'], expected: Buffe
   const action = pathname.slice('/api/'.length);
   if (method !== 'POST' || !pathname.startsWith('/api/') ||
       (action !== 'preview' && action !== 'save' && action !== 'approve' && action !== 'resolve' &&
-       action !== 'batch-preview' && action !== 'batch-apply'))
+       action !== 'batch-preview' && action !== 'batch-apply' && action !== 'batch-approve'))
     throw new RequestError(404, 'Unknown review endpoint.');
   if (headers.origin !== origin) throw new RequestError(403, 'Review writes require the same origin.');
   return action;
@@ -106,36 +109,66 @@ function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, 
   return { ...work, entries: [{ ...original, translation }] };
 }
 
+function workForBatchApproval(workfiles: readonly NamedTranslationWorkfile[], report: TranslationImportReport,
+  baseLocale: string): TranslationWorkfile {
+  const changed = new Map(report.changes.map(change => [workIdentity(change), change.translation]));
+  const entries: TranslationWorkEntry[] = [];
+  for (const { work } of workfiles) for (const { context, ...entry } of work.entries) {
+    const key = workIdentity(entry);
+    if (changed.get(key) !== entry.translation) continue;
+    entries.push(entry);
+    changed.delete(key);
+  }
+  if (changed.size) throw new Error('Cannot match the applied translations to the batch workfiles.');
+  return { format: 'saylo-translation-work/v1', baseLocale, entries };
+}
+
 /** Loopback-only, authenticated local editor; all writes reuse guarded CLI import/approval plans. */
 export async function startReviewServer(config: SayloProjectConfig,
   options: { readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
-    readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string;
+    readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string; readonly batchManifest?: string;
     readonly resolutionsFile?: string; readonly replaceResolution?: NonNullable<ReviewWriteOptions['replace']> } = {}) {
   options.signal?.throwIfAborted();
   const token = randomBytes(TOKEN_BYTES).toString('hex');
   const expected = Buffer.from('Bearer ' + token);
   const controller = new AbortController();
   const reviews = config.reviews ?? path.join(path.dirname(config.localesDir), '.saylo-reviews.json');
-  const batchFiles = [...(options.batchFiles ?? [])], batchSelectionFile = options.batchSelectionFile;
-  if (batchFiles.some(file => !file.trim()) || (batchSelectionFile !== undefined && (!batchFiles.length || !batchSelectionFile.trim())))
-    throw new TypeError('Review batches require workfile paths and an optional selection file.');
+  const batchFiles = [...(options.batchFiles ?? [])], { batchManifest, batchSelectionFile } = options;
+  const hasBatch = batchManifest !== undefined || batchFiles.length > 0;
+  if (batchManifest !== undefined && (!batchManifest.trim() || batchFiles.length))
+    throw new TypeError('Review batch manifests require a file path and cannot be combined with batch workfile paths.');
+  if (batchFiles.some(file => !file.trim()) || (batchSelectionFile !== undefined && (!hasBatch || !batchSelectionFile.trim())))
+    throw new TypeError('Review batches require workfile paths or a manifest and an optional selection file.');
   if (options.resolutionsFile !== undefined && (!options.resolutionsFile.trim() || !options.workFile?.trim()))
     throw new TypeError('Review resolutions require a file path and --file <workfile>.');
+  const manifestInputs = batchManifest !== undefined && options.resolutionsFile !== undefined
+    ? (await readTranslationBatchManifest(batchManifest, options.signal)).inputs.flatMap(input => [input.file, input.xliffCheckpoint])
+    : [];
   const persistence = options.resolutionsFile === undefined ? undefined
     : await openReviewResolutions(options.resolutionsFile, config, options.workFile!,
-      [reviews, config.baseline, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile]);
+      [reviews, config.baseline, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile, batchManifest, ...manifestInputs]);
   let queue = Promise.resolve(), pending = 0, origin = '';
   const acknowledged = new Map<string, string>();
   let cached: ReviewState | undefined;
   let canQueryCachedView = false;
+  let appliedBatch: { fingerprint: string; work: TranslationWorkfile } | undefined;
   async function readBatch(signal: AbortSignal): Promise<ReviewBatch | undefined> {
-    if (!batchFiles.length) return;
-    const [workfiles, selection] = await Promise.all([
-      readTranslationWorkfiles(batchFiles, config.baseLocale, signal),
+    if (!hasBatch) return;
+    const [batch, selection] = await Promise.all([
+      batchManifest === undefined ? readTranslationWorkfiles(batchFiles, config.baseLocale, signal).then(workfiles => ({ workfiles }))
+        : readTranslationBatch(batchManifest, config.baseLocale, signal),
       batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale),
     ]);
-    return { workfiles, selection };
+    return { ...batch, selection };
+  }
+  async function approveWork(current: ReviewState, work: TranslationWorkfile, reviewer: unknown, signal: AbortSignal) {
+    if (typeof reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
+    const plan = planReviewApproval(current.inspection, current.report, work, current.ledger,
+      { reviewer, reviewedAt: new Date().toISOString() });
+    if (plan.report.blocked) return plan.report;
+    canQueryCachedView = false;
+    return writeReviewApproval(plan, { signal });
   }
   async function buildState(signal: AbortSignal, reuse: boolean): Promise<ReviewState> {
     signal.throwIfAborted();
@@ -155,7 +188,8 @@ export async function startReviewServer(config: SayloProjectConfig,
     const revision = createHash('sha256').update(JSON.stringify([config, inspection.root, [...inspection.localeDirectories],
       inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, drafts, usage,
       ...(resolutions ? [resolutions.source] : []),
-      ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null]] : [])])).digest('hex');
+      ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null,
+        ...(batch.fingerprint === undefined ? [] : [batch.fingerprint])]] : [])])).digest('hex');
     if (reuse && cached?.revision === revision) return cached;
     const analyzed = analyzeCatalogs(config, inspection);
     const index = createCatalogWorkIndex(inspection.files, config.baseLocale);
@@ -177,7 +211,8 @@ export async function startReviewServer(config: SayloProjectConfig,
     url: URL, signal: AbortSignal) => {
     signal.throwIfAborted();
     const batchAction = action === 'batch-preview' || action === 'batch-apply';
-    if (batchAction && !batchFiles.length) throw new RequestError(404, 'No review batch is configured.');
+    if (batchAction && !hasBatch) throw new RequestError(404, 'No review batch is configured.');
+    if (action === 'batch-approve' && batchManifest === undefined) throw new RequestError(404, 'No batch manifest is configured for approval.');
     const viewRevision = action === 'state' ? url.searchParams.get('snapshot') : null;
     let current: ReviewState;
     if (viewRevision === null) {
@@ -194,27 +229,43 @@ export async function startReviewServer(config: SayloProjectConfig,
       return acknowledged.get(key) === reviewConflictVersion(conflict) ||
         current.resolutions?.entries.get(key)?.version === resolutionVersion(key, conflict);
     };
+    const pendingApproval = appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
     if (action === 'state') {
       cached = current;
       canQueryCachedView = true;
       return { revision: current.revision, ...listReviewRows(current.rows, isResolved, current.report.diagnostics,
-        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength), ...(current.batch ? { batchAvailable: true } : {}) };
+        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength), ...(current.batch ? { batchAvailable: true } : {}),
+        ...(pendingApproval ? { batchApprovalCount: pendingApproval.work.entries.length } : {}) };
+    }
+    if (action === 'batch-approve') {
+      requireRevision(body, current.revision);
+      if (!pendingApproval) throw new RequestError(409, 'Apply a current batch before approving its translations.');
+      const result = await approveWork(current, pendingApproval.work, body.reviewer, signal);
+      if (!result.blocked) appliedBatch = undefined;
+      return result;
     }
     if (batchAction) {
       requireRevision(body, current.revision);
-      const { workfiles, selection } = current.batch!;
-      const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection);
+      const { workfiles, selection, fingerprint } = current.batch!;
+      const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
       if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
         planId: translationImportPlanId(plan, selection), diff: createImportDiff(plan) };
       if (typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId))
         throw new RequestError(400, 'Preview the batch before applying it.');
       if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
+      const reviewed = fingerprint !== undefined && plan.report.changes.length > 0
+        ? { fingerprint, work: workForBatchApproval(workfiles, plan.report, config.baseLocale) } : undefined;
       canQueryCachedView = false;
       try {
-        return await applyTranslationImport(plan, { signal, expectPlan: body.planId, ...(selection ? { selection } : {}) });
+        const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId, ...(selection ? { selection } : {}) });
+        appliedBatch = reviewed;
+        return result;
       } catch (error) {
         if (error instanceof TranslationImportPlanChangedError) throw new RequestError(409, error.message);
-        if (error instanceof TranslationApplyError) throw new RequestError(400, error.message, error.writtenFiles);
+        if (error instanceof TranslationApplyError) {
+          appliedBatch = undefined;
+          throw new RequestError(400, error.message, error.writtenFiles);
+        }
         throw error;
       }
     }
@@ -236,14 +287,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       if (body?.choice !== 'save') throw new RequestError(400, 'Choose whether to keep the current translation or save the draft.');
     }
     const work = prepareReviewDraft(draft, current.work);
-    if (action === 'approve') {
-      if (typeof body?.reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
-      const plan = planReviewApproval(current.inspection, current.report, work, current.ledger,
-        { reviewer: body.reviewer, reviewedAt: new Date().toISOString() });
-      if (plan.report.blocked) return plan.report;
-      canQueryCachedView = false;
-      return await writeReviewApproval(plan, { signal });
-    }
+    if (action === 'approve') return approveWork(current, work, body?.reviewer, signal);
 
     const plan = planTranslationImport(current.inspection, current.report, config, work);
     if (action === 'preview' || plan.report.blocked) return plan.report;

@@ -37,7 +37,7 @@ npx --no-install saylo approve --reviews reviews.json --file fr-edited.xlf --xli
 npx --no-install saylo approve --reviews reviews.json --file fr-edited.xlf --xliff-checkpoint fr.checkpoint.json --apply
 ```
 
-Set the `PLAN_ID` shell variable to the `planId` from the dry run. Repeat the preview if the catalogs or the proposed changes have changed. The JSON checkpoint contains the base text, source hashes, original targets and review context. Its digest binds the XLIFF file to that export. Saylo checks the file ID, languages, exact unit set and source text before planning import. Editors may reorder units and change notes. Keep every unit and mark work that is not ready for import or approval as `initial`. The checkpoint is required when using this profile with `refresh` or `review-report` as well. Supply one XLIFF/checkpoint pair per command.
+Set the `PLAN_ID` shell variable to the `planId` from the dry run. Repeat the preview if the catalogs or the proposed changes have changed. The JSON checkpoint contains the base text, source hashes, original targets and review context. Its digest binds the XLIFF file to that export. Saylo checks the file ID, languages, exact unit set and source text before planning import. Editors may reorder units and change notes. Keep every unit and mark work that is not ready for import or approval as `initial`. The checkpoint is required when using this profile with `refresh` or `review-report` as well. Use `--file` and `--xliff-checkpoint` for a single pair, or use a batch manifest to import several pairs together.
 
 Both output paths must be new files outside the catalogs. Saylo stages both and publishes the checkpoint first. If publishing the second file fails, the JSON error receipt lists the file already written under `error.writtenFiles`. Use fresh output paths for a retry.
 
@@ -46,3 +46,26 @@ Both output paths must be new files outside the catalogs. Saylo stages both and 
 A local roundtrip used the Docker image `weblate/weblate:2026.12.1.0` with Translate Toolkit 3.21.2. To repeat it, create a bilingual Weblate component that reads a local Git repository containing the exported `translations/fr.xlf`. Set the source language to English, the file mask to `translations/*.xlf`, the format to XLIFF 2.0 (`xliff2`) and placeables to Plain text (`xliff_placeables: plain`). In the fixture, the base catalog had one ICU plural, one slot with an empty French translation and one slot missing its French translation. Use the component editor or the units API to change the plural and download the original French file. Pass that file to the preview, plan-checked apply and explicit approval commands above. The [downloaded test fixture](../packages/typegen/test/fixtures/weblate-2026.12.1-fr.xlf) is used in the offline CLI regression. [Weblate XLIFF 2.0](https://docs.weblate.org/en/weblate-2026.12.1/formats/xliff2.html)
 
 The downloaded file retained the existing explicit empty target and the pending state, and only the ICU change appeared in the import diff. Weblate's API reports both empty and pending as untranslated in this profile and rejects saving a new empty target as translated. Use a Saylo-supported editor to set new intentional empty targets. Approval is a separate Saylo step. [Weblate units API](https://docs.weblate.org/en/weblate-2026.12.1/api.html#units)
+
+## Import several workfiles together
+
+Keep a local JSON manifest with each workfile and its optional checkpoint. Paths can be absolute or relative to the manifest. A separate checkpoint is only valid for an XLIFF workfile. Inline XLIFF, JSON and PO use just the workfile path.
+
+```json
+{
+  "format": "saylo-translation-batch/v1",
+  "files": [
+    { "file": "fr/edited.xlf", "xliffCheckpoint": "fr/export.checkpoint.json" },
+    { "file": "de/edited.xlf", "xliffCheckpoint": "de/export.checkpoint.json" },
+    { "file": "ja/edited.po" },
+    { "file": "ko/edited.json" }
+  ]
+}
+```
+
+```sh
+npx --no-install saylo import --batch-manifest exchange/batch.json --dry-run --diff --plan-id --json
+npx --no-install saylo import --batch-manifest exchange/batch.json --apply --expect-plan "$PLAN_ID"
+```
+
+Set `PLAN_ID` to the preview's `planId`. Preview again whenever the catalogs or input bytes change, including formatting in the manifest or checkpoints. Saylo validates each pair before planning and reports conflicting workfiles together. Pending XLIFF targets are skipped, and an explicit empty target can still be imported. Apply writes catalog files individually and reports completed writes if a later write fails. Approval is separate. Use the [local review editor](./local-review.md#review-a-batch-of-translation-workfiles) to preview, apply and then approve the applied translations.

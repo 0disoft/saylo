@@ -7,6 +7,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseTranslationXliff, parseTranslationXliffExchange, serializeTranslationXliff, serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
 
+import { inspectCatalogs } from '../dist/catalog-files.js';
+import { createReviewBaseline } from '../dist/catalog-review.js';
+import { serializeTranslationPo } from '../dist/catalog-po.js';
+
 const icu = ' \t한글 😀 "\r\n<link>{count, plural, one {one} other {#}}</link> & help ';
 const work = () => ({
   format: 'saylo-translation-work/v3', baseLocale: 'en',
@@ -175,4 +179,73 @@ test('plain XLIFF CLI pairs files before writing and requires a fresh import pla
   assert.equal(run(0, 'approve', ...readArgs, '--apply').changes.length, 2);
   await writeFile(path.join(root, 'invalid.json'), Uint8Array.of(0xC0, 0xAF));
   assert.match(run(2, 'import', '--file', 'work.xlf', '--xliff-checkpoint', 'invalid.json', '--dry-run').error.message, /UTF-8|utf-8/);
+});
+
+test('a batch manifest pairs multiple plain XLIFF documents and binds all input bytes', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-batch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = ['fr', 'de', 'ja', 'ko', 'es'];
+  const locales = path.join(root, 'locales');
+  const exchange = path.join(root, 'exchange');
+  await mkdir(exchange);
+  for (const locale of ['en', ...files]) await mkdir(path.join(locales, locale), { recursive: true });
+  const write = (name, value) => writeFile(path.join(root, name), JSON.stringify(value));
+  const catalog = locale => 'locales/' + locale + '/common.json';
+  const source = 'Hello {name}';
+  await write('saylo.config.json', { localesDir: 'locales', baseLocale: 'en' });
+  await write(catalog('en'), { title: source });
+  for (const locale of files) await write(catalog(locale), {});
+  const baseline = createReviewBaseline(await inspectCatalogs(locales), 'en');
+  const translations = ['Bonjour {name}', 'Hallo {name}', 'こんにちは {name}', '안녕 {name}', 'Hola {name}'];
+  const work = (locale, translation) => ({ format: 'saylo-translation-work/v1', baseLocale: 'en', entries: [{
+    locale, namespace: 'common', id: 'title', reason: 'add', source,
+    sourceHash: baseline.messages['common:title'], originalTranslation: null, translation,
+  }] });
+  const manifest = { format: 'saylo-translation-batch/v1', files: [] };
+  for (const [i, locale] of files.slice(0, 2).entries()) {
+    const { source: xml, checkpoint } = serializeTranslationXliffExchange(work(locale, translations[i]), locale);
+    await writeFile(path.join(exchange, locale + '.xlf'), xml);
+    await write('exchange/' + locale + '.checkpoint.json', checkpoint);
+    manifest.files.push({ file: locale + '.xlf', xliffCheckpoint: locale + '.checkpoint.json' });
+  }
+  await write('exchange/ja.json', work('ja', translations[2]));
+  await writeFile(path.join(exchange, 'ko.po'), serializeTranslationPo(work('ko', translations[3])));
+  await writeFile(path.join(exchange, 'es.xliff'), serializeTranslationXliff(work('es', translations[4]), 'es'));
+  manifest.files.push({ file: 'ja.json' }, { file: 'ko.po' }, { file: 'es.xliff' });
+  const filename = 'exchange/batch.json';
+  await write(filename, manifest);
+  const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
+  const run = (expected, ...args) => {
+    const result = spawnSync(process.execPath, [cli, 'import', '--batch-manifest', filename, ...args, '--json'],
+      { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.match(run(2, '--apply').error.message, /--expect-plan/);
+  assert.match(run(2, '--file', 'exchange/ja.json', '--dry-run').error.message, /without --file/);
+  await write(filename, { ...manifest, files: [...manifest.files, { file: './ja.json' }] });
+  assert.match(run(2, '--dry-run').error.message, /Duplicate batch workfile/);
+  await write(filename, { ...manifest, files: [{ ...manifest.files[0], xliffCheckpoint: 'de.checkpoint.json' }, ...manifest.files.slice(1)] });
+  assert.match(run(2, '--dry-run').error.message, /checkpoint/i);
+  await write(filename, manifest);
+  const preview = () => run(0, '--dry-run', '--diff', '--plan-id');
+  const first = preview();
+  assert.deepEqual(first.changes.map(change => change.locale).sort(), [...files].sort());
+  assert.ok(first.diff.includes(translations[0]));
+  assert.deepEqual(first.writtenFiles, []);
+  for (const locale of files) assert.equal(await readFile(path.join(root, catalog(locale)), 'utf8'), '{}');
+
+  const checkpointPath = path.join(exchange, 'fr.checkpoint.json');
+  await writeFile(checkpointPath, (await readFile(checkpointPath, 'utf8')) + '\n');
+  assert.equal(run(1, '--apply', '--expect-plan', first.planId).diagnostics[0].code, 'IMPORT_PLAN_CHANGED');
+  const revised = preview();
+  await writeFile(path.join(root, filename), JSON.stringify(manifest, null, 2));
+  assert.equal(run(1, '--apply', '--expect-plan', revised.planId).diagnostics[0].code, 'IMPORT_PLAN_CHANGED');
+
+  const applied = run(0, '--apply', '--expect-plan', preview().planId);
+  assert.equal(applied.writtenFiles.length, files.length);
+  for (const [i, locale] of files.entries()) {
+    assert.deepEqual(JSON.parse(await readFile(path.join(root, catalog(locale)), 'utf8')), { title: translations[i] });
+  }
+  await assert.rejects(readFile(path.join(root, '.saylo-reviews.json')), { code: 'ENOENT' });
 });

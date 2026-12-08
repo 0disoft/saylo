@@ -5,6 +5,7 @@ import type { CatalogWorkIndex } from './catalog-work-index.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createTranslationWorkContext, isTranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationWorkContext } from './catalog-work-context.js';
 import type { TranslationMetadata } from './translation-metadata.js';
@@ -90,21 +91,36 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
   return value as unknown as TranslationWorkfile;
 }
 
-export async function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string): Promise<TranslationWorkfile> {
+async function loadTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint: string | undefined,
+  read: (file: string) => Promise<Buffer>): Promise<TranslationWorkfile> {
   try {
     if (/\.(?:xlf|xliff)$/i.test(filename)) {
       const decoder = new TextDecoder('utf-8', { fatal: true });
-      const source = decoder.decode(await readFile(filename));
+      const source = decoder.decode(await read(filename));
       const xliff = await import('./catalog-xliff.js');
       return xliffCheckpoint === undefined ? xliff.parseTranslationXliff(source, baseLocale)
-        : xliff.parseTranslationXliffExchange(source, decoder.decode(await readFile(xliffCheckpoint)), baseLocale);
+        : xliff.parseTranslationXliffExchange(source, decoder.decode(await read(xliffCheckpoint)), baseLocale);
     }
     if (xliffCheckpoint !== undefined) throw new Error('A separate XLIFF checkpoint requires an .xlf or .xliff input.');
-    const source = await readFile(filename, 'utf8');
+    const source = (await read(filename)).toString('utf8');
     return filename.endsWith('.po') ? (await import('./catalog-po.js')).parseTranslationPo(source, baseLocale)
       : parseTranslationWorkfile(source, baseLocale);
   }
   catch (cause) { throw new Error(`Unable to read translation workfile: ${filename}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
+}
+
+export function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string): Promise<TranslationWorkfile> {
+  return loadTranslationWorkfile(filename, baseLocale, xliffCheckpoint, file => readFile(file));
+}
+
+export async function readTranslationWorkfileWithFingerprint(file: string, baseLocale: string, xliffCheckpoint?: string, signal?: AbortSignal) {
+  const hash = createHash('sha256');
+  const work = await loadTranslationWorkfile(file, baseLocale, xliffCheckpoint, async filename => {
+    const bytes = await readFile(filename, { signal });
+    hash.update(JSON.stringify([filename, createHash('sha256').update(bytes).digest('hex')])).update('\n');
+    return bytes;
+  });
+  return { file, work, fingerprint: hash.digest('hex') };
 }
 
 export function readTranslationWorkfiles(files: readonly string[], baseLocale: string, signal?: AbortSignal):

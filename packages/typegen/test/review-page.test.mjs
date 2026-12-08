@@ -85,6 +85,46 @@ test('the batch panel renders a text diff and applies only that preview without 
   assert.equal(f.element('batch-diff').hidden, true);
 });
 
+test('the manifest panel shows applied changes and requires an explicit attributed approval', async t => {
+  const calls = [];
+  let revision = 'before';
+  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+    if (options.method === 'GET') return response({ ...state(revision), batchAvailable: true,
+      ...(revision === 'applied' ? { batchApprovalCount: 1 } : {}) });
+    calls.push({ url, body: JSON.parse(options.body) });
+    if (url === '/api/batch-preview') return response({ revision, planId: 'hash', diff: '+translation', changes: [row()] });
+    if (url === '/api/batch-apply') {
+      revision = 'applied';
+      return response({ changes: [row()], writtenFiles: ['ko/demo.json'] });
+    }
+    assert.equal(url, '/api/batch-approve');
+    revision = 'approved';
+    return response({ changes: [row()] });
+  });
+  await wait(() => !f.element('batch-preview').disabled);
+  assert.equal(f.element('batch-approval').hidden, true);
+  f.element('batch-preview').click();
+  await wait(() => !f.element('batch-apply').disabled);
+  f.element('batch-apply').click();
+  await wait(() => !f.element('batch-approve').disabled);
+  assert.equal(f.element('batch-approval').hidden, false);
+  assert.equal(f.element('batch-applied').textContent, 'ko demo:title\nko/demo.json');
+  assert.equal(calls.length, 2);
+  f.element('list').firstChild.click();
+  f.input('draft', 'Unsaved');
+  assert.equal(f.element('batch-approve').disabled, true);
+  f.element('batch-approve').click();
+  assert.equal(calls.length, 2);
+  f.window.confirm = () => true;
+  f.element('reload').click();
+  await wait(() => !f.element('batch-approve').disabled);
+  f.input('batch-reviewer', 'Translator');
+  f.element('batch-approve').click();
+  await wait(() => f.element('batch-approval').hidden);
+  assert.equal(f.element('batch-status').textContent, 'Approved 1 translation(s).');
+  assert.deepEqual(calls[2], { url: '/api/batch-approve', body: { revision: 'applied', reviewer: 'Translator' } });
+});
+
 test('review page pages the queue, displays checkpoints, and submits an explicit resolution', async t => {
   const requests = [], mutations = [];
   const imported = { ...row(), workDraft: 'Work-file draft', source: 'Current source', originalTranslation: 'Current translation',

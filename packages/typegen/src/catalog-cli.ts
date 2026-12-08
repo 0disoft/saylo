@@ -7,6 +7,7 @@ import type { CatalogCheckReport } from './catalog-audit.js';
 import { compareReviewBaseline, createReviewBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
 import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationBatch } from './catalog-work-batch.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
 import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
@@ -129,11 +130,14 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       console.log(json ? JSON.stringify(result) : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'import') {
-      const work = xliffCheckpoint === undefined ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
-        : [{ file: values.file!, work: await readWork(values.file!) }];
+      const batch = values['batch-manifest'] === undefined ? undefined
+        : await readTranslationBatch(values['batch-manifest'], config.baseLocale, cancellation?.signal);
+      const work = batch?.workfiles ?? (xliffCheckpoint === undefined
+        ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
+        : [{ file: values.file!, work: await readWork(values.file!) }]);
       cancellation?.throwIfCancelled();
-      const plan = work.length === 1 ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
-        : planTranslationImportBatch(inspected.inspection, report, config, work, selection);
+      const plan = batch === undefined && work.length === 1 ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
+        : planTranslationImportBatch(inspected.inspection, report, config, work, selection, batch?.fingerprint);
       let result = plan.report;
       if (values.apply && !result.blocked) {
         try {
