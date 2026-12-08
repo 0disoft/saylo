@@ -37,7 +37,12 @@ export function encodeManagedSelection(baseLocale: string, entries: readonly Tra
 
 export async function readTranslationSelectionEntries(file: string, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
   Promise<readonly TranslationWorkIdentity[]> {
-  let value: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  return parseTranslationSelectionEntries(await readFile(file, 'utf8'), baseLocale, targets, registry);
+}
+
+export function parseTranslationSelectionEntries(source: string, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
+  readonly TranslationWorkIdentity[] {
+  let value: unknown = JSON.parse(source.replace(/^\uFEFF/, ''));
   const isObject = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
   if (registry) {
     if (!isObject(value) || Object.keys(value).length !== 4 || value.format !== 'saylo-translation-selection/v2' ||

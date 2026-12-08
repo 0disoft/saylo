@@ -73,7 +73,11 @@ export async function writeCatalogEdits(plan: Pick<TranslationImportPlan, 'root'
     assertCurrent(plan.root, plan.guards, options.signal);
     for (const { temp, index } of staged) {
       const file = plan.files[index]!;
-      const current = () => { assertCurrent(plan.root, [guards.get(file.baseFile)!, file], options.signal); return true; };
+      const current = () => {
+        options.assertInputs?.();
+        assertCurrent(plan.root, [guards.get(file.baseFile)!, file], options.signal);
+        return true;
+      };
       if (await (options.replace ?? replaceGenerated)(temp, file.file, current, undefined, options.signal) !== 'written')
         throw new Error(`${operation} cancelled before committing ${file.sourceName}`);
       temps.delete(temp);

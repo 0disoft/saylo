@@ -131,12 +131,15 @@ export function readTranslationWorkfile(filename: string, baseLocale: string, xl
 
 export async function readTranslationWorkfileWithFingerprint(file: string, baseLocale: string, xliffCheckpoint?: string, signal?: AbortSignal) {
   const hash = createHash('sha256');
+  const inputDigests: { file: string; sha256: string }[] = [];
   const work = await loadTranslationWorkfile(file, baseLocale, xliffCheckpoint, async filename => {
     const bytes = await readFile(filename, { signal });
-    hash.update(JSON.stringify([filename, createHash('sha256').update(bytes).digest('hex')])).update('\n');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    inputDigests.push({ file: filename, sha256 });
+    hash.update(JSON.stringify([filename, sha256])).update('\n');
     return bytes;
   });
-  return { file, work, fingerprint: hash.digest('hex') };
+  return { file, work, fingerprint: hash.digest('hex'), inputDigests };
 }
 
 export function readTranslationWorkfiles(files: readonly string[], baseLocale: string, signal?: AbortSignal):

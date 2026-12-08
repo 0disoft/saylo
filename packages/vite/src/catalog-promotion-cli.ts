@@ -2,14 +2,16 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { applyCatalogPromotion, applyCatalogRollout, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
+import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
-  readCatalogReleaseInventory } from './catalog-promotion.js';
-import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions } from './catalog-promotion.js';
+  planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory } from './catalog-promotion.js';
+import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
+  CatalogTransitionOptions } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
+       saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
        saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
@@ -20,6 +22,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --minimum-age-ms <ms>                             Minimum retention age at the listing timestamp.
   --retain-manifest <path>                          Protect an additional rollback or browser manifest. Repeatable.
   --retain-rollout-receipt <file.json>               Protect both roots from a rollout in this store. Repeatable.
+  --retain-transition-receipt <file.json>            Protect both transition roots through retainUntil. Repeatable.
   --fail-on-incomplete                             Print the retention report and exit 1 when evidence is incomplete.
   plan --manifest <releases/<sha256>/manifest.json>  Verify a candidate and print a promotion plan.
   apply --plan <file.json>                          Revalidate and apply a saved plan. Prints a receipt.
@@ -27,6 +30,8 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --reviews <file.json>                             Approval ledger for an app that requires reviews.
   --message-registry <file.json>                    Persistent identities for a managed app contract.
   --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
+  --current-profiles <file.json>                    Optional policy inputs for the active root during a transition.
+  --transition <file.json>                          Transition intent or fresh traffic confirmations.
   --verification-concurrency <1-32>                Concurrent catalog reads for plan, apply or rollback (default 8).
   --verification-max-artifact-bytes <bytes>        Cap an individual artifact read.
   --verification-max-total-bytes <bytes>           Cap physical artifact reads in one verification.
@@ -50,10 +55,10 @@ function readInteger(value: string | undefined, name: string, minimum: number) {
   return number;
 }
 
-async function readProfiles(file: string): Promise<CatalogPromotionProfile[]> {
+async function readProfiles(file: string, minimum = 2): Promise<CatalogPromotionProfile[]> {
   const data = await readJson(file) as { format?: unknown; profiles?: unknown } | null;
-  if (data?.format !== 'saylo-catalog-rollout-profiles/v1' || !Array.isArray(data.profiles) || data.profiles.length < 2)
-    throw new TypeError('Expected saylo-catalog-rollout-profiles/v1 containing at least two app contracts.');
+  if (data?.format !== 'saylo-catalog-rollout-profiles/v1' || !Array.isArray(data.profiles) || data.profiles.length < minimum)
+    throw new TypeError('Expected saylo-catalog-rollout-profiles/v1 containing at least ' + minimum + ' app contracts.');
   const directory = path.dirname(path.resolve(file));
   return Promise.all(data.profiles.map(async (item: unknown) => {
     const entry = item as Record<string, unknown> | null;
@@ -77,13 +82,18 @@ async function main(args: readonly string[]) {
     'verification-timeout-ms': { type: 'string' }, 'verification-report': { type: 'boolean' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'retain-rollout-receipt': { type: 'string', multiple: true },
+    'retain-transition-receipt': { type: 'string', multiple: true },
+    transition: { type: 'string' }, 'current-profiles': { type: 'string' },
     'fail-on-incomplete': { type: 'boolean' },
     plan: { type: 'string' }, receipt: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
-  if (command !== 'plan' && command !== 'apply' && command !== 'rollback' && verificationFlags.some(flag => values[flag] !== undefined))
+  const transition = command === 'transition-plan' || command === 'transition-apply' || command === 'transition-rollback';
+  if (command !== 'plan' && command !== 'apply' && command !== 'rollback' && !transition && verificationFlags.some(flag => values[flag] !== undefined))
     throw new TypeError('Verification options are only supported by plan, apply and rollback.');
+  if (!transition && (values.transition !== undefined || values['current-profiles'] !== undefined))
+    throw new TypeError('--transition and --current-profiles require a transition command.');
   const age = values['minimum-age-ms'];
   if (positionals.length === 1 && command === 'storage-list') {
     if (!values.store || Object.keys(values).some(name => name !== 'store'))
@@ -101,6 +111,7 @@ async function main(args: readonly string[]) {
     const report = await planCatalogRetention(store, {
       listing: await readJson(values.listing), minimumAgeMs: Number(age), retainedManifests: values['retain-manifest'] ?? [],
       retainedRolloutReceipts: await Promise.all((values['retain-rollout-receipt'] ?? []).map(readJson)),
+      retainedTransitionReceipts: await Promise.all((values['retain-transition-receipt'] ?? []).map(readJson)),
     });
     console.log(JSON.stringify(report));
     if (values['fail-on-incomplete'] && (report.issues.length > 0 ||
@@ -109,7 +120,8 @@ async function main(args: readonly string[]) {
     return;
   }
   if (values.listing !== undefined || age !== undefined ||
-      values['retain-manifest'] !== undefined || values['retain-rollout-receipt'] !== undefined || values['fail-on-incomplete'] !== undefined)
+      values['retain-manifest'] !== undefined || values['retain-rollout-receipt'] !== undefined ||
+      values['retain-transition-receipt'] !== undefined || values['fail-on-incomplete'] !== undefined)
     throw new TypeError('Listing, retention age, pin, and incomplete-evidence options are only supported by retention.');
   if (positionals.length === 1 && command === 'inventory') {
     if (!values.store || !values.manifest ||
@@ -120,13 +132,16 @@ async function main(args: readonly string[]) {
       values.against === undefined ? {} : { against: values.against })));
     return;
   }
-  if (positionals.length !== 1 || (command !== 'plan' && command !== 'apply' && command !== 'rollback'))
-    throw new TypeError('Choose inventory, storage-list, retention, plan, apply or rollback. Run saylo-catalog-release --help for options.');
+  if (positionals.length !== 1 || (command !== 'plan' && command !== 'apply' && command !== 'rollback' && !transition))
+    throw new TypeError('Unknown catalog release command. Run saylo-catalog-release --help for options.');
   if (values.against !== undefined) throw new TypeError('--against is only supported by inventory.');
-  const input = command === 'plan' ? 'manifest' : command === 'apply' ? 'plan' : 'receipt';
-  if (!values.store || !values[input] || (!values.contract && !values.profiles) ||
+  const input = command === 'plan' ? 'manifest' : command === 'apply' || command === 'transition-apply' ? 'plan'
+    : command === 'transition-plan' ? undefined : 'receipt';
+  if (!values.store || (input !== undefined && !values[input]) || (!values.contract && !values.profiles) ||
       (['manifest', 'plan', 'receipt'] as const).some(name => name !== input && values[name] !== undefined))
-    throw new TypeError(`${command} requires --store, --contract or --profiles, and --${input}.`);
+    throw new TypeError(transition
+      ? `${command} requires --store, --profiles and --transition${input ? ', and --' + input : ''}.`
+      : `${command} requires --store, --contract or --profiles, and --${input}.`);
   if (values.profiles && [values.contract, values.reviews, values['message-registry']].some(value => value !== undefined))
     throw new TypeError('--profiles supplies all app contracts and policy files for a coordinated rollout.');
   const limit = values['verification-concurrency'];
@@ -146,6 +161,21 @@ async function main(args: readonly string[]) {
   const common = { store: await createFileCatalogPromotionStore(values.store),
     ...verification,
     ...(verificationConcurrency === undefined ? {} : { verificationConcurrency }) };
+  if (transition) {
+    if (!values.profiles || !values.transition || values.contract || values.reviews || values['message-registry'])
+      throw new TypeError('Transitions require --profiles and --transition, with optional --current-profiles.');
+    const request = await readJson(values.transition) as (CatalogTransitionIntent &
+      Pick<CatalogTransitionOptions, 'liveContractIds' | 'confirmedDrainedContractIds'> & { format: string }) | null;
+    if (request?.format !== 'saylo-catalog-transition-input/v1') throw new TypeError('Expected a catalog transition input.');
+    const options = { ...common, profiles: await readProfiles(values.profiles, 1), liveContractIds: request.liveContractIds,
+      ...(request.confirmedDrainedContractIds === undefined ? {} : { confirmedDrainedContractIds: request.confirmedDrainedContractIds }),
+      ...(values['current-profiles'] === undefined ? {} : { currentProfiles: await readProfiles(values['current-profiles'], 1) }) };
+    const result = command === 'transition-plan' ? await planCatalogTransition(options, request)
+      : command === 'transition-apply' ? await applyCatalogTransition(options, await readJson(values.plan!))
+      : await planCatalogTransitionRollback(options, await readJson(values.receipt!), request.retainUntil);
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (values.profiles) {
     const options = { ...common, profiles: await readProfiles(values.profiles) };
     const result = command === 'plan' ? await planCatalogRollout(options, values.manifest!)

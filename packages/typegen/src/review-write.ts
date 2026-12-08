@@ -13,6 +13,7 @@ export class ReviewApprovalWriteError extends Error {
 export interface ReviewWriteOptions {
   readonly signal?: AbortSignal;
   readonly replace?: typeof replaceGenerated;
+  readonly assertInputs?: () => void;
 }
 
 class ReviewRecordWriteError extends Error {
@@ -34,6 +35,7 @@ export async function writeReviewApproval(plan: ApprovalPlan, options: ReviewWri
   try {
     const managed = plan.ledger.managed;
     await writeReviewRecord(target, plan.ledger.source, managed ? encodeManagedApprovals(plan.approvals, managed) : plan.approvals, () => {
+      options.assertInputs?.();
       managed?.registry.assertCurrent(options.signal);
       assertCurrent(plan.root, plan.guards, options.signal);
     }, options, 'Review approval');

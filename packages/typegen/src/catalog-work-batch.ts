@@ -51,5 +51,6 @@ export async function readTranslationBatch(filename: string, baseLocale: string,
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([format, manifest.file, manifest.sha256, loaded.map(input => input.fingerprint)]))
     .digest('hex');
-  return { workfiles: loaded.map(({ file, work }) => ({ file, work })), fingerprint };
+  return { workfiles: loaded.map(({ file, work }) => ({ file, work })), fingerprint,
+    inputDigests: [{ file: manifest.file, sha256: manifest.sha256 }, ...loaded.flatMap(input => input.inputDigests)] };
 }

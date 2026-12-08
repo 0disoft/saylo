@@ -14,7 +14,8 @@ import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalo
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
 import saylo, { writeCatalogRelease, writeCatalogRevision } from '../dist/index.js';
-import { applyCatalogPromotion, applyCatalogRollout, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
+import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing,
+  createFileCatalogPromotionStore, getCatalogRevisionContractId, planCatalogTransition, planCatalogTransitionRollback,
   planCatalogPromotion, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogRetention, readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
@@ -949,6 +950,86 @@ async function listenOnLoopback(t, handle) {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return 'http://127.0.0.1:' + server.address().port + '/';
 }
+
+test('v3 contract transitions expand, drain and roll back with current traffic and retained browser roots', async t => {
+  const f = await rolloutFixture(t);
+  const directory = path.join(f.root, 'publish');
+  const single = profile => writeCatalogRelease({ root: f.root, outDir: 'publish', ...profile, releaseFormat: 'v3' });
+  const original = await single(f.profiles[0]);
+  const bridge = await f.publish();
+  await f.saveNext('en', 'demo', { heading: 'Later {person}' });
+  const replacement = await single(f.profiles[1]);
+  const store = await createFileCatalogPromotionStore(directory);
+  const initialOptions = { store, contract: f.contract };
+  const initial = await applyCatalogPromotion(initialOptions, await planCatalogPromotion(initialOptions, original.manifestPath));
+  const [oldId, newId] = f.profiles.map(profile => getCatalogRevisionContractId(profile.contract));
+  const retainUntil = new Date(Date.now() + 86_400_000).toISOString();
+  const expandOptions = { store, profiles: f.profiles, liveContractIds: [oldId] };
+  const expandIntent = { phase: 'expand', manifest: bridge.manifestPath, retainUntil,
+    currentContractIds: [oldId], targetContractIds: [newId, oldId] };
+  await assert.rejects(planCatalogTransition(expandOptions,
+    { ...expandIntent, manifest: replacement.manifestPath, targetContractIds: [newId] }), /expand or narrow/);
+  const expand = await planCatalogTransition(expandOptions, expandIntent);
+  await assert.rejects(applyCatalogTransition({ ...expandOptions, liveContractIds: [newId] }, expand), /confirmations changed/);
+  assert.deepEqual(await store.readPointer(), initial.current);
+
+  const origin = await listenOnLoopback(t, async (request, response) => {
+    const asset = await store.readArtifact(request.url.slice(1));
+    response.writeHead(asset ? 200 : 404).end(asset);
+  });
+  const originalRelease = await openHttpCatalogRevision(new URL(original.manifestPath, origin), { contract: f.contract });
+  const ssr = await createRevisionI18n({ revision: originalRelease, locale: 'en', initialNamespaces: ['demo'] });
+  const boot = ssr.getRevisionBootSnapshot();
+  const pinned = hydrateRevisionI18n(connectHttpCatalogRevision(new URL(original.manifestPath, origin), boot), boot);
+  t.after(() => { pinned.dispose(); ssr.dispose(); });
+  const expanded = await applyCatalogTransition(expandOptions, expand);
+  const liveNext = { ...expandOptions, liveContractIds: [newId] };
+  await assert.rejects(planCatalogTransitionRollback(liveNext, expanded, retainUntil), /live app contract/);
+  await assert.rejects(planCatalogTransitionRollback(expandOptions, expanded, retainUntil), /confirm every removed/);
+  const drainIntent = { phase: 'drain', manifest: replacement.manifestPath, retainUntil,
+    currentContractIds: [oldId, newId], targetContractIds: [newId] };
+  await assert.rejects(planCatalogTransition(liveNext, drainIntent), /confirm every removed/);
+  const draining = { ...liveNext, confirmedDrainedContractIds: [oldId] };
+  const drain = await planCatalogTransition(draining, drainIntent);
+  const inventory = await readCatalogReleaseInventory(store, replacement.manifestPath, { against: bridge.manifestPath });
+  const missing = inventory.artifacts.find(item => item.kind === 'catalog' && item.disposition === 'upload').path;
+  const saved = await store.readArtifact(missing);
+  await rm(path.join(directory, missing));
+  await assert.rejects(applyCatalogTransition(draining, drain), { code: 'CATALOG_HTTP_STATUS' });
+  assert.deepEqual(await store.readPointer(), expanded.current);
+  await writeFile(path.join(directory, missing), saved);
+  const drained = await applyCatalogTransition(draining, drain);
+  assert.equal(drained.current.manifest, replacement.manifestPath);
+  await pinned.setNamespaces(['help']);
+  assert.equal(pinned.t('help:label'), 'A fallback');
+
+  const listing = await collectFileCatalogStorageListing(directory);
+  const retained = { listing, minimumAgeMs: 0, retainedTransitionReceipts: [expanded, drained] };
+  const retention = await planCatalogRetention(store, retained);
+  assert.deepEqual(retention.issues, []);
+  assert.deepEqual(retention.protectedManifests.map(root => root.manifest),
+    [original.manifestPath, bridge.manifestPath, replacement.manifestPath].sort());
+  const expired = await planCatalogRetention(store, { ...retained,
+    retainedTransitionReceipts: [expanded, drained].map(receipt => ({ ...receipt,
+      plan: { ...receipt.plan, retainUntil: new Date(Date.parse(listing.asOf) - 1).toISOString() } })) });
+  assert.deepEqual(expired.protectedManifests.map(root => root.manifest), [replacement.manifestPath]);
+
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const write = (name, value) => writeFile(path.join(f.root, name), JSON.stringify(value));
+  await Promise.all(f.profiles.map(({ contract }, i) => write('contract-' + i + '.json', contract)));
+  await write('profiles.json', { format: 'saylo-catalog-rollout-profiles/v1',
+    profiles: f.profiles.map((_, i) => ({ contract: 'contract-' + i + '.json' })) });
+  await write('drained.json', drained);
+  await write('traffic.json', { format: 'saylo-catalog-transition-input/v1', liveContractIds: [newId], retainUntil });
+  const run = async (command, ...args) => JSON.parse((await promisify(execFile)(process.execPath,
+    [cli, command, '--store', directory, '--profiles', 'profiles.json', '--transition', 'traffic.json', ...args], { cwd: f.root })).stdout);
+  const rollback = await run('transition-rollback', '--receipt', 'drained.json');
+  assert.deepEqual(rollback, await planCatalogTransitionRollback(liveNext, drained, retainUntil));
+  await write('rollback.json', rollback);
+  const rolledBack = await run('transition-apply', '--plan', 'rollback.json');
+  assert.equal(rolledBack.current.manifest, bridge.manifestPath);
+  await assert.rejects(applyCatalogTransition(liveNext, rollback), { code: 'CATALOG_POINTER_CHANGED' });
+});
 
 test('one rollout serves two independent SSR apps, rejects partial uploads and rolls back while browsers stay pinned', async t => {
   const f = await rolloutFixture(t);

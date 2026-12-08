@@ -222,6 +222,105 @@ test('review manifest reports conflicting workfiles and requires a separate, cur
   assert.equal((await approve(done.revision)).status, 409);
 });
 
+async function batchCheckpointFixture(t) {
+  const identity = { locale: 'ko', namespace: 'common', id: 'title' };
+  const f = await fixture(t, async (root, config) => {
+    await writeFile(path.join(config.localesDir, 'en/help.json'), '{"label":"Help"}');
+    await writeFile(path.join(config.localesDir, 'ko/help.json'), '{}');
+    const baseline = createReviewBaseline(await inspectCatalogs(config.localesDir), 'en');
+    const work = { format: 'saylo-translation-work/v1', baseLocale: 'en', entries: [
+      { ...identity, reason: 'add', source: 'Hello {name}', sourceHash: baseline.messages['common:title'],
+        originalTranslation: null, translation: '번역 {name}' },
+      { ...identity, namespace: 'help', id: 'label', reason: 'add', source: 'Help', sourceHash: baseline.messages['help:label'],
+        originalTranslation: null, translation: '도움말' },
+    ] };
+    await writeFile(path.join(root, 'work.json'), JSON.stringify(work));
+    await writeFile(path.join(root, 'selection.json'), JSON.stringify({ format: 'saylo-translation-selection/v1', baseLocale: 'en',
+      entries: [identity, { ...identity, namespace: 'help', id: 'label' }] }));
+    await writeFile(path.join(root, 'batch.json'), JSON.stringify({ format: 'saylo-translation-batch/v1', files: [{ file: 'work.json' }] }));
+    return { batchManifest: path.join(root, 'batch.json'), batchSelectionFile: path.join(root, 'selection.json'),
+      batchCheckpointFile: path.join(root, 'approval-checkpoint.json') };
+  });
+  const preview = async session => {
+    const response = await session.post('batch-preview', { revision: (await session.state()).revision });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const apply = async session => {
+    const { revision, planId } = await preview(session);
+    return session.post('batch-apply', { revision, planId });
+  };
+  const approve = async session => session.post('batch-approve', { revision: (await session.state()).revision, reviewer: 'Second operator' });
+  return { ...f, preview, apply, approve, checkpoint: path.join(f.root, 'approval-checkpoint.json'),
+    ledger: path.join(f.root, '.saylo-reviews.json') };
+}
+
+test('batch checkpoints recover exact applied work after restart and keep approval separate and idempotent', async t => {
+  const f = await batchCheckpointFixture(t);
+  const pending = await f.preview(f);
+  assert.equal((await f.post('batch-apply', { revision: pending.revision, planId: '0'.repeat(64) })).status, 409);
+  await assert.rejects(readFile(f.checkpoint), { code: 'ENOENT' });
+  const applied = await f.post('batch-apply', { revision: pending.revision, planId: pending.planId });
+  assert.equal(applied.status, 200);
+  assert.deepEqual((await applied.json()).writtenFiles, ['ko/common.json', 'ko/help.json']);
+  const record = await readFile(f.checkpoint, 'utf8');
+  assert.match(record, /saylo-review-batch-checkpoint\/v1/);
+  assert.doesNotMatch(record, /번역|도움말|Hello|common\.json|work\.json/);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+
+  await f.server.close();
+  const resumed = await f.open();
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'ready');
+  assert.equal((await resumed.state()).batchApprovalCount, 2);
+  const selection = path.join(f.root, 'selection.json');
+  const selected = await readFile(selection, 'utf8');
+  await writeFile(selection, selected + '\n');
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'inputs-changed');
+  assert.equal((await f.approve(resumed)).status, 409);
+  await writeFile(selection, selected);
+  const sourceFile = path.join(f.localesDir, 'en/help.json');
+  const source = await readFile(sourceFile, 'utf8');
+  await writeFile(sourceFile, '{"label":"Different source"}');
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'catalogs-changed');
+  assert.equal((await f.approve(resumed)).status, 409);
+  await writeFile(sourceFile, source);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+
+  const approved = await f.approve(resumed);
+  assert.equal(approved.status, 200);
+  assert.deepEqual((await approved.json()).changes.map(entry => entry.id), ['title', 'label']);
+  await resumed.server.close();
+  const done = await f.open();
+  assert.equal((await done.state()).batchCheckpointStatus, 'approved');
+  assert.equal((await done.state()).batchApprovalCount, undefined);
+  assert.equal((await f.approve(done)).status, 409);
+  const { entries } = JSON.parse(await readFile(f.ledger, 'utf8'));
+  assert.deepEqual(entries.map(({ id, reviewer }) => [id, reviewer]), [['title', 'Second operator'], ['label', 'Second operator']]);
+});
+
+test('an interrupted batch exposes partial changes but leaves approval unavailable until another reviewed apply', async t => {
+  const f = await batchCheckpointFixture(t);
+  await f.server.close();
+  let replacements = 0;
+  const interrupted = await f.open({ replaceBatchImport(...args) {
+    if (++replacements === 2) throw new Error('Test interruption during the second write');
+    return replaceGenerated(...args);
+  } });
+  const failure = await f.apply(interrupted);
+  assert.equal(failure.status, 400);
+  assert.deepEqual((await failure.json()).writtenFiles, ['ko/common.json']);
+  await interrupted.server.close();
+  const resumed = await f.open();
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'partially-applied');
+  assert.equal((await f.approve(resumed)).status, 409);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+  assert.equal((await f.apply(resumed)).status, 200);
+  assert.equal((await resumed.state()).batchApprovalCount, 1);
+  const approved = await f.approve(resumed);
+  assert.equal(approved.status, 200);
+  assert.deepEqual((await approved.json()).changes.map(entry => entry.id), ['label']);
+});
+
 test('review preserves authorization, route, body and stale revision error precedence', async t => {
   let reads = 0;
   const f = await fixture(t, { readCatalog(file) { reads++; return readFile(file, 'utf8'); } });

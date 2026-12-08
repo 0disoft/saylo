@@ -7,6 +7,7 @@ body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
 <nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
 <pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre>
+<p id="batch-checkpoint-status" role="status" hidden></p>
 <pre id="batch-applied" hidden></pre>
 <div id="batch-approval" hidden><label>Batch reviewer <input id="batch-reviewer" value="Local operator" maxlength="200"></label>
 <button id="batch-approve" disabled>Approve applied translations</button></div></section>
@@ -52,6 +53,16 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch').hidden=state?.batchAvailable!==true;
  element('batch-preview').disabled=busy||state?.batchAvailable!==true;
  element('batch-apply').disabled=busy||dirty||!batchPreview||batchPreview.revision!==state?.revision;
+ const checkpointStatus={
+  'ready':'The applied batch is ready for approval.',
+  'approved':'These translations are already approved.',
+  'inputs-changed':'Batch inputs changed. Preview the current batch before applying.',
+  'not-applied':'The checkpoint exists, but its catalog changes have not been applied.',
+  'partially-applied':'Only part of the batch was applied. Preview the remaining changes.',
+  'catalogs-changed':'Catalogs differ from the checkpoint. Refresh the work before approval.'
+ }[state?.batchCheckpointStatus];
+ element('batch-checkpoint-status').textContent=checkpointStatus??'';
+ element('batch-checkpoint-status').hidden=!checkpointStatus;
  element('batch-approval').hidden=!state?.batchApprovalCount;
  element('batch-approve').disabled=busy||dirty||!state?.batchApprovalCount;
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}

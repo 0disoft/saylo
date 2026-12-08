@@ -1,18 +1,21 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
 import { readTranslationBatch, readTranslationBatchManifest } from './catalog-work-batch.js';
-import { readTranslationSelection, workIdentity } from './catalog-work-selection.js';
+import { parseTranslationSelectionEntries, readTranslationSelection, workIdentity } from './catalog-work-selection.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
 import type { TranslationImportReport } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
+import type { TranslationApplyOptions } from './catalog-apply.js';
+import { assertCurrent } from './catalog-io.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { catalogMessageKeys, readMessageRegistry, resolveManagedWorkfile, resolveManagedWorkfiles, sha256 } from './message-registry.js';
 import type { MessageRegistry, WorkRelocation } from './message-registry.js';
@@ -26,6 +29,8 @@ import { createCatalogReviewReport, readReviewUsage } from './catalog-review-rep
 import { createReviewRows, listReviewRows, reviewConflictVersion, reviewIdentity } from './review-state.js';
 import { openReviewResolutions, reviewResolutionVersion } from './review-resolutions.js';
 import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resolutions.js';
+import { openReviewBatchCheckpoint, prepareBatchCheckpoint, recoverBatchCheckpoint } from './review-batch-checkpoint.js';
+import type { BatchInputDigest, BatchRecovery, ReviewBatchCheckpointSnapshot } from './review-batch-checkpoint.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
 import type { CatalogInspection, CatalogScanOptions } from './catalog-files.js';
@@ -47,6 +52,8 @@ interface ReviewBatch {
   selection: ReadonlySet<string> | undefined;
   relocations: readonly WorkRelocation[];
   fingerprint?: string;
+  checkpointFingerprint?: string;
+  inputDigests?: readonly BatchInputDigest[];
 }
 interface ReviewState {
   inspection: CatalogInspection;
@@ -58,6 +65,8 @@ interface ReviewState {
   catalogs: NonNullable<CatalogScanOptions['previousCatalogs']>;
   revision: string;
   batch: ReviewBatch | undefined;
+  batchCheckpoint: ReviewBatchCheckpointSnapshot | undefined;
+  batchRecovery: BatchRecovery | { readonly status: 'approved' } | undefined;
 }
 
 class RequestError extends Error {
@@ -131,6 +140,7 @@ export async function startReviewServer(config: SayloProjectConfig,
   options: { readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
     readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string; readonly batchManifest?: string;
+    readonly batchCheckpointFile?: string; readonly replaceBatchImport?: NonNullable<TranslationApplyOptions['replace']>;
     readonly resolutionsFile?: string; readonly replaceResolution?: NonNullable<ReviewWriteOptions['replace']> } = {}) {
   options.signal?.throwIfAborted();
   const token = randomBytes(TOKEN_BYTES).toString('hex');
@@ -145,12 +155,19 @@ export async function startReviewServer(config: SayloProjectConfig,
     throw new TypeError('Review batches require workfile paths or a manifest and an optional selection file.');
   if (options.resolutionsFile !== undefined && (!options.resolutionsFile.trim() || !options.workFile?.trim()))
     throw new TypeError('Review resolutions require a file path and --file <workfile>.');
-  const manifestInputs = batchManifest !== undefined && options.resolutionsFile !== undefined
+  if (options.batchCheckpointFile !== undefined && (!options.batchCheckpointFile.trim() || batchManifest === undefined))
+    throw new TypeError('Review batch approval checkpoints require a file path and --batch-manifest.');
+  const manifestInputs = batchManifest !== undefined && (options.resolutionsFile !== undefined || options.batchCheckpointFile !== undefined)
     ? (await readTranslationBatchManifest(batchManifest, options.signal)).inputs.flatMap(input => [input.file, input.xliffCheckpoint])
     : [];
+  const protectedFiles = [reviews, config.baseline, config.messageRegistry, options.metadataFile, options.keyUsageFile,
+    ...batchFiles, batchSelectionFile, batchManifest, ...manifestInputs];
   const persistence = options.resolutionsFile === undefined ? undefined
     : await openReviewResolutions(options.resolutionsFile, config, options.workFile!,
-      [reviews, config.baseline, config.messageRegistry, options.metadataFile, options.keyUsageFile, ...batchFiles, batchSelectionFile, batchManifest, ...manifestInputs]);
+      [...protectedFiles, options.batchCheckpointFile]);
+  const batchPersistence = options.batchCheckpointFile === undefined ? undefined
+    : await openReviewBatchCheckpoint(options.batchCheckpointFile, config, batchManifest!,
+      [...protectedFiles, options.workFile, options.resolutionsFile]);
   let queue = Promise.resolve(), pending = 0, origin = '';
   const acknowledged = new Map<string, string>();
   let cached: ReviewState | undefined;
@@ -158,23 +175,37 @@ export async function startReviewServer(config: SayloProjectConfig,
   let appliedBatch: { fingerprint: string; work: TranslationWorkfile } | undefined;
   async function readBatch(signal: AbortSignal, registry?: MessageRegistry): Promise<ReviewBatch | undefined> {
     if (!hasBatch) return;
-    const [batch, selection] = await Promise.all([
+    const readSelection = async () => {
+      if (batchSelectionFile === undefined) return {};
+      if (!batchPersistence) return { selection: await readTranslationSelection(batchSelectionFile, config.baseLocale, undefined, registry) };
+      const bytes = await readFile(batchSelectionFile, { signal });
+      const entries = parseTranslationSelectionEntries(bytes.toString('utf8'), config.baseLocale, undefined, registry);
+      return { selection: new Set(entries.map(workIdentity)),
+        digest: { file: path.resolve(batchSelectionFile), sha256: createHash('sha256').update(bytes).digest('hex') } };
+    };
+    const [batch, { selection, digest }] = await Promise.all([
       batchManifest === undefined ? readTranslationWorkfiles(batchFiles, config.baseLocale, signal).then(workfiles => ({ workfiles }))
         : readTranslationBatch(batchManifest, config.baseLocale, signal),
-      batchSelectionFile === undefined ? undefined : readTranslationSelection(batchSelectionFile, config.baseLocale, undefined, registry),
+      readSelection(),
     ]);
     const resolved = resolveManagedWorkfiles(batch.workfiles, registry);
     const sourceFingerprint = 'fingerprint' in batch && typeof batch.fingerprint === 'string' ? batch.fingerprint : undefined;
     const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, sourceFingerprint ?? null, batch.workfiles])) : sourceFingerprint;
-    return { ...resolved, selection, ...(fingerprint === undefined ? {} : { fingerprint }) };
+    const inputDigests = batchPersistence && 'inputDigests' in batch
+      ? [...batch.inputDigests as readonly BatchInputDigest[], ...(digest ? [digest] : [])] : undefined;
+    const checkpointFingerprint = inputDigests && sha256(JSON.stringify([fingerprint, digest ?? null,
+      selection === undefined ? null : [...selection].sort()]));
+    return { ...resolved, selection, ...(fingerprint === undefined ? {} : { fingerprint }),
+      ...(inputDigests === undefined ? {} : { inputDigests }), ...(checkpointFingerprint === undefined ? {} : { checkpointFingerprint }) };
   }
-  async function approveWork(current: ReviewState, work: TranslationWorkfile, reviewer: unknown, signal: AbortSignal) {
+  async function approveWork(current: ReviewState, work: TranslationWorkfile, reviewer: unknown, signal: AbortSignal,
+    assertInputs?: () => void) {
     if (typeof reviewer !== 'string') throw new RequestError(400, 'A reviewer name is required.');
     const plan = planReviewApproval(current.inspection, current.report, work, current.ledger,
       { reviewer, reviewedAt: new Date().toISOString() });
     if (plan.report.blocked) return plan.report;
     canQueryCachedView = false;
-    return writeReviewApproval(plan, { signal });
+    return writeReviewApproval(plan, { signal, ...(assertInputs ? { assertInputs } : {}) });
   }
   async function buildState(signal: AbortSignal, reuse: boolean): Promise<ReviewState> {
     signal.throwIfAborted();
@@ -183,7 +214,7 @@ export async function startReviewServer(config: SayloProjectConfig,
     signal.throwIfAborted();
     const registry = config.messageRegistry === undefined ? undefined : await readMessageRegistry(config.messageRegistry,
       catalogMessageKeys(inspection, config.baseLocale), signal);
-    const [ledger, metadata, baseline, draftFile, usage, resolutions, batch] = await Promise.all([
+    const [ledger, metadata, baseline, draftFile, usage, resolutions, batch, batchCheckpoint] = await Promise.all([
       readReviewApprovals(reviews, config.baseLocale, true, registry),
       options.metadataFile === undefined ? undefined : readTranslationMetadata(options.metadataFile),
       config.baseline === undefined ? undefined : readReviewBaseline(config.baseline, config.baseLocale, registry),
@@ -191,6 +222,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       options.keyUsageFile === undefined ? undefined : readReviewUsage(options.keyUsageFile, config.baseLocale),
       persistence?.read(signal),
       readBatch(signal, registry),
+      batchPersistence?.read(signal),
     ]);
     const resolved = draftFile && resolveManagedWorkfile(draftFile, registry);
     const drafts = resolved?.work;
@@ -199,6 +231,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       inspection.files.map(file => [file.file, file.source]), inspection.diagnostics, ledger.source, metadata, baseline, draftFile, usage,
       ...(registry ? [registry.guard.source] : []),
       ...(resolutions ? [resolutions.source] : []),
+      ...(batchCheckpoint ? [batchCheckpoint.source, batch?.checkpointFingerprint] : []),
       ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null,
         ...(batch.fingerprint === undefined ? [] : [batch.fingerprint])]] : [])])).digest('hex');
     if (reuse && cached?.revision === revision) return cached;
@@ -215,7 +248,16 @@ export async function startReviewServer(config: SayloProjectConfig,
       { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
     const rows = createReviewRows(work, report.diagnostics, review, drafts, resolved?.relocations);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
-    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch };
+    let batchRecovery: ReviewState['batchRecovery'];
+    if (batchCheckpoint?.checkpoint && batch) {
+      batchRecovery = recoverBatchCheckpoint(batchCheckpoint.checkpoint, batch.checkpointFingerprint, inspection, batch.workfiles, config.baseLocale);
+      if (batchRecovery.status === 'ready') {
+        const preview = planReviewApproval(inspection, report, batchRecovery.work, ledger).report;
+        if (preview.blocked) batchRecovery = { status: 'catalogs-changed' };
+        else if (!preview.changes.length) batchRecovery = { status: 'approved' };
+      }
+    }
+    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
   }
 
   const runReviewAction = async (action: ReviewAction, body: Record<string, unknown> | undefined,
@@ -240,18 +282,26 @@ export async function startReviewServer(config: SayloProjectConfig,
       return acknowledged.get(key) === reviewConflictVersion(conflict) ||
         current.resolutions?.entries.get(key)?.version === resolutionVersion(key, conflict);
     };
-    const pendingApproval = appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
+    const recovered = current.batchRecovery?.status === 'ready' ? current.batchRecovery : undefined;
+    const pendingApproval = batchPersistence ? recovered
+      : appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
     if (action === 'state') {
       cached = current;
       canQueryCachedView = true;
       return { revision: current.revision, ...listReviewRows(current.rows, isResolved, current.report.diagnostics,
         url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength), ...(current.batch ? { batchAvailable: true } : {}),
-        ...(pendingApproval ? { batchApprovalCount: pendingApproval.work.entries.length } : {}) };
+        ...(pendingApproval ? { batchApprovalCount: pendingApproval.work.entries.length } : {}),
+        ...(current.batchRecovery ? { batchCheckpointStatus: current.batchRecovery.status } : {}) };
     }
     if (action === 'batch-approve') {
       requireRevision(body, current.revision);
       if (!pendingApproval) throw new RequestError(409, 'Apply a current batch before approving its translations.');
-      const result = await approveWork(current, pendingApproval.work, body.reviewer, signal);
+      const assertInputs = batchPersistence && recovered ? () => {
+        batchPersistence.assertInputs(current.batch!.inputDigests!, signal);
+        batchPersistence.assertCurrent(current.batchCheckpoint!.source, signal);
+        assertCurrent(current.inspection.root, recovered.guards, signal);
+      } : undefined;
+      const result = await approveWork(current, pendingApproval.work, body.reviewer, signal, assertInputs);
       if (!result.blocked) appliedBatch = undefined;
       return result;
     }
@@ -259,18 +309,30 @@ export async function startReviewServer(config: SayloProjectConfig,
       requireRevision(body, current.revision);
       const { workfiles, selection, fingerprint, relocations } = current.batch!;
       const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
+      const planId = translationImportPlanId(plan, selection);
       if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
-        planId: translationImportPlanId(plan, selection), diff: createImportDiff(plan), ...(relocations.length ? { relocations } : {}) };
+        planId, diff: createImportDiff(plan), ...(relocations.length ? { relocations } : {}) };
       if (typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId))
         throw new RequestError(400, 'Preview the batch before applying it.');
       if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
+      if (body.planId !== planId) throw new RequestError(409, 'Translation import plan changed. Generate a new preview before applying.');
       const reviewed = fingerprint !== undefined && plan.report.changes.length > 0
         ? { fingerprint, work: workForBatchApproval(workfiles, plan.report, config.baseLocale) } : undefined;
       canQueryCachedView = false;
       try {
+        const savedCheckpoint = batchPersistence && reviewed && current.batch?.checkpointFingerprint ? await batchPersistence.write(
+          current.batchCheckpoint!, prepareBatchCheckpoint(plan, body.planId, current.batch.checkpointFingerprint, reviewed.work),
+          current.batch.inputDigests!, { signal }) : undefined;
+        const registry = current.ledger.managed?.registry;
+        const assertInputs = savedCheckpoint && batchPersistence ? () => {
+          batchPersistence.assertCurrent(savedCheckpoint.source, signal);
+          batchPersistence.assertInputs(current.batch!.inputDigests!, signal);
+          registry?.assertCurrent(signal);
+        } : registry && (() => registry.assertCurrent(signal));
         const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId,
-          ...(current.ledger.managed ? { assertInputs: () => current.ledger.managed!.registry.assertCurrent(signal) } : {}), ...(selection ? { selection } : {}) });
-        appliedBatch = reviewed;
+          ...(assertInputs ? { assertInputs } : {}), ...(selection ? { selection } : {}),
+          ...(options.replaceBatchImport ? { replace: options.replaceBatchImport } : {}) });
+        if (!batchPersistence) appliedBatch = reviewed;
         return relocations.length ? { ...result, relocations } : result;
       } catch (error) {
         if (error instanceof TranslationImportPlanChangedError) throw new RequestError(409, error.message);

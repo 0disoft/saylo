@@ -37,3 +37,13 @@ saylo review --batch-manifest exchange/batch.json --selection assigned.json
 ```
 
 After **Apply preview**, the panel lists the applied messages and written catalog files. Enter a reviewer and select **Approve applied translations** to record only messages changed by the latest successful apply in that session. Saylo checks the workfiles and their checkpoints again and verifies the current source and saved target before writing the approval ledger. If an apply stops partway through, refresh and preview the remaining edits. Already-written messages can be approved individually in the translation queue.
+
+To hand an applied batch to another local reviewer or resume after restarting, reuse the same manifest, optional selection and checkpoint path.
+
+```sh
+saylo review --batch-manifest exchange/batch.json --selection assigned.json --batch-checkpoint review-batch.json
+```
+
+Use a separate JSON file outside the locales directory and keep it with the review project. On apply, Saylo records fingerprints of the previewed plan, work inputs, affected entries and guarded catalog files before writing catalogs. After restart, approval is available only when those same inputs and the complete expected catalog writes still match. Approval still requires a reviewer and an explicit action. After an approval already reached the ledger, the editor shows that it was recorded.
+
+Changed inputs or catalogs disable recovered batch approval. If a write stops partway through, the editor reports the incomplete apply. Preview and apply the remaining work again, and review previously saved messages individually. A session started without `--batch-checkpoint` keeps batch approval in memory.

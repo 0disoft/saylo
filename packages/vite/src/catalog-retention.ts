@@ -3,6 +3,8 @@ import type { CatalogPointer } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionStore, CatalogRolloutReceipt } from './catalog-promotion.js';
 import { isReleaseArtifactPath, releaseManifestDigest } from './catalog-release-layout.js';
 import { readCatalogReleaseReferences } from './catalog-release-inventory.js';
+import { readCatalogTimestamp, validateCatalogTransitionReceipt } from './catalog-transition-plan.js';
+import type { CatalogTransitionReceipt } from './catalog-transition-plan.js';
 
 export interface CatalogStorageListing {
   readonly format: 'saylo-catalog-storage-list/v1';
@@ -18,6 +20,8 @@ export interface CatalogRetentionOptions {
   readonly retainedManifests?: readonly string[];
   /** Same-store rollout receipts whose applied and prior roots are still needed. */
   readonly retainedRolloutReceipts?: readonly CatalogRolloutReceipt[];
+  /** Same-store transition receipts pin both roots up to their retained-until time. */
+  readonly retainedTransitionReceipts?: readonly CatalogTransitionReceipt[];
   readonly signal?: AbortSignal;
 }
 
@@ -43,14 +47,6 @@ export interface CatalogRetentionPlan {
   ))[];
 }
 
-// Accept UTC timestamps without relying on Date.parse's normalization of invalid calendar dates.
-function timestamp(value: unknown): number | undefined {
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) return;
-  const padded = value.length === 20 ? value.slice(0, -1) + '.000Z' : value;
-  const time = Date.parse(padded);
-  if (Number.isFinite(time) && new Date(time).toISOString() === padded) return time;
-}
-
 function rolloutPins(receipt: CatalogRolloutReceipt, storeId: string | undefined): string[] {
   if (receipt?.format !== 'saylo-catalog-rollout-receipt/v1' || receipt.plan?.format !== 'saylo-catalog-rollout/v1')
     throw new TypeError('Expected a catalog rollout receipt.');
@@ -71,13 +67,13 @@ function rolloutPins(receipt: CatalogRolloutReceipt, storeId: string | undefined
 export async function planCatalogRetention(store: Pick<CatalogPromotionStore, 'readPointer' | 'readArtifact'> &
   Partial<Pick<CatalogPromotionStore, 'id'>>,
   options: CatalogRetentionOptions): Promise<CatalogRetentionPlan> {
-  const { listing, minimumAgeMs, retainedManifests = [], retainedRolloutReceipts = [], signal } = options;
+  const { listing, minimumAgeMs, retainedManifests = [], retainedRolloutReceipts = [], retainedTransitionReceipts = [], signal } = options;
   if (!Number.isSafeInteger(minimumAgeMs) || minimumAgeMs < 0)
     throw new TypeError('minimumAgeMs must be a nonnegative safe integer.');
   if (listing?.format !== 'saylo-catalog-storage-list/v1' || typeof listing.complete !== 'boolean' || !Array.isArray(listing.objects))
     throw new TypeError('Expected a saylo-catalog-storage-list/v1 listing.');
   const { asOf } = listing;
-  const capturedAt = timestamp(asOf);
+  const capturedAt = readCatalogTimestamp(asOf);
   if (capturedAt === undefined || capturedAt > Date.now()) throw new TypeError('Listing asOf must be a valid UTC timestamp in the past or present.');
   const cutoff = capturedAt - minimumAgeMs;
   const objects = new Map<string, { modifiedAt: string | null; age: 'old-enough' | 'within-minimum-age' | 'unknown-age' }>();
@@ -85,7 +81,7 @@ export async function planCatalogRetention(store: Pick<CatalogPromotionStore, 'r
     if (typeof entry?.path !== 'string' || !entry.path) throw new TypeError('Expected a storage object path.');
     if (!isReleaseArtifactPath(entry.path)) continue;
     if (objects.has(entry.path)) throw new TypeError(`Duplicate catalog object: ${entry.path}`);
-    const time = timestamp(entry.modifiedAt);
+    const time = readCatalogTimestamp(entry.modifiedAt);
     const known = time !== undefined && time <= capturedAt;
     objects.set(entry.path, { modifiedAt: known ? entry.modifiedAt! : null,
       age: !known ? 'unknown-age' : time > cutoff ? 'within-minimum-age' : 'old-enough' });
@@ -105,6 +101,14 @@ export async function planCatalogRetention(store: Pick<CatalogPromotionStore, 'r
   if (!Array.isArray(retainedRolloutReceipts)) throw new TypeError('retainedRolloutReceipts must be an array of rollout receipts.');
   for (const receipt of retainedRolloutReceipts) {
     for (const manifest of rolloutPins(receipt, store.id)) protect(manifest, 'explicit');
+  }
+  if (!Array.isArray(retainedTransitionReceipts)) throw new TypeError('retainedTransitionReceipts must be an array of transition receipts.');
+  for (const receipt of retainedTransitionReceipts) {
+    const { plan } = validateCatalogTransitionReceipt(receipt, store.id);
+    if (capturedAt <= readCatalogTimestamp(plan.retainUntil)!) {
+      protect(plan.manifest, 'explicit');
+      protect(plan.expected.manifest!, 'explicit');
+    }
   }
   for (const [objectPath, { age }] of objects) {
     if (age !== 'old-enough' && releaseManifestDigest(objectPath)) protect(objectPath, age);

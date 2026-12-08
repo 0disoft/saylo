@@ -201,6 +201,38 @@ Activate a verified root containing both profiles before sending traffic to the 
 
 On staging, test both app builds against the same origin and pointer. Repeat with one new-profile artifact omitted and confirm that apply rejects the change and both apps retain the active root. After a successful apply and rollback, check both SSR responses and navigate in a browser opened before the switch to confirm that its original root remains available.
 
+### Add and retire an app contract without interrupting live traffic
+
+Use `planCatalogTransition`, `applyCatalogTransition` and `planCatalogTransitionRollback` from `@0disoft/saylo-vite/catalog-promotion` when the contract set changes. They use the same file or S3 store interfaces as coordinated rollouts. Use `getCatalogRevisionContractId(appContract)` to obtain the ID from a generated contract. Start from an active v3 root and publish each target and all of its immutable objects before running a transition.
+
+1. **Expand** from the old root to a bridge containing both app contracts. Declare the old app live. Only route traffic to the new app after the bridge is active and your servers have refreshed the pointer.
+2. **Drain** the old app in your deployment system. Plan the move from the bridge to the new app's root with the new app live and the old app explicitly confirmed drained.
+3. **Roll back** with the receipt from the active transition. Rolling back the drain restores the bridge while the new app is live. Rolling back the expansion removes the new app from the catalog root and requires confirmation that the new app itself has drained.
+
+The planner and apply each verify the exact contract sets and policy inputs of both roots. Every declared live contract must exist at both roots. Supply all profile inputs together, or pass `currentProfiles` (`--current-profiles` for the CLI) if the active root requires a different policy snapshot. Traffic declarations come from your deployment process. Apply requires the same declarations as the plan and atomically compares the pointer before changing it.
+
+For the file store, save the following fields as `expand.json` with the actual v3 contract IDs, target manifest path, and future UTC timestamp for your browser retention window.
+
+```json
+{
+  "format": "saylo-catalog-transition-input/v1",
+  "phase": "expand",
+  "manifest": "releases/<bridge-digest>/manifest.json",
+  "currentContractIds": ["<old-contract-id>"],
+  "targetContractIds": ["<old-contract-id>", "<new-contract-id>"],
+  "liveContractIds": ["<old-contract-id>"],
+  "confirmedDrainedContractIds": [],
+  "retainUntil": "<future-utc-timestamp>"
+}
+```
+
+```sh
+saylo-catalog-release transition-plan --store catalog-origin --profiles profiles.json --transition expand.json > expand-plan.json
+saylo-catalog-release transition-apply --store catalog-origin --profiles profiles.json --transition expand.json --plan expand-plan.json > expand-receipt.json
+```
+
+For drain, use `phase: "drain"`, the bridge's contract IDs as the current set, only the new ID in the target and live sets, and the old ID in `confirmedDrainedContractIds`. For rollback, pass `transition-rollback --receipt drain-receipt.json` with a fresh transition input containing the format, traffic declarations and a new `retainUntil`. Use `transition-apply` to commit the resulting plan. Keep the receipts and pass each to retention with a repeatable `--retain-transition-receipt` flag. Each receipt protects both referenced roots and their objects through its `retainUntil`, preserving access for browsers pinned to those roots. For longer rollback windows, retain the roots explicitly.
+
 ## Use a release for SSR and hydration
 
 The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.

@@ -18,6 +18,9 @@ import { releaseManifestDigest } from './catalog-release-layout.js';
 import { timeoutDuration } from './scheduling.js';
 import { createPromotionVerification } from './catalog-promotion-verification.js';
 import type { CatalogPromotionVerificationOptions } from './catalog-promotion-verification.js';
+import { readTransitionContractIds, requireFutureRetention, validateCatalogTransitionPlan,
+  validateCatalogTransitionReceipt } from './catalog-transition-plan.js';
+import type { CatalogTransitionIntent, CatalogTransitionPlan, CatalogTransitionReceipt } from './catalog-transition-plan.js';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest as assertManifest,
   samePointer, stalePointer as stale } from './catalog-promotion-pointer.js';
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
@@ -28,6 +31,7 @@ export type { CatalogReleaseInventory } from './catalog-release-inventory.js';
 export { planCatalogRetention } from './catalog-retention.js';
 export type { CatalogRetentionOptions, CatalogRetentionPlan, CatalogStorageListing } from './catalog-retention.js';
 export type { CatalogPromotionReadLimits, CatalogPromotionVerificationOptions, CatalogPromotionVerificationReport } from './catalog-promotion-verification.js';
+export type { CatalogTransitionIntent, CatalogTransitionPlan, CatalogTransitionReceipt } from './catalog-transition-plan.js';
 export { collectFileCatalogStorageListing, collectS3CatalogStorageListing } from './catalog-storage-listing.js';
 export type { S3CatalogStorageListingOptions, S3CatalogStoragePage } from './catalog-storage-listing.js';
 
@@ -89,6 +93,17 @@ export interface CatalogRolloutReceipt {
   readonly current: CatalogPointer;
 }
 
+export interface CatalogTransitionOptions extends PromotionStoreOptions {
+  /** Contract and policy inputs for the candidate root. */
+  readonly profiles: readonly CatalogPromotionProfile[];
+  /** Optional separate policy snapshots for the active root. Defaults to profiles. */
+  readonly currentProfiles?: readonly CatalogPromotionProfile[];
+  /** Confirm the contracts of all app builds currently receiving traffic. */
+  readonly liveContractIds: readonly string[];
+  /** Explicitly attest that every contract removed by this operation has drained. */
+  readonly confirmedDrainedContractIds?: readonly string[];
+}
+
 const origin = 'https://saylo-catalog.invalid/';
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -99,14 +114,17 @@ function contractId(contract: CatalogReleaseContract): string {
     contract.schemas, contract.selectedKeys, contract.requireCompleteTranslations, contract.requireReviewedTranslations, contract.checkLocales, ...(contract.messageProject ? [contract.messageProject] : [])]));
 }
 
+/** Return the ID of this app contract as encoded in a v3 release root. */
+export function getCatalogRevisionContractId(contract: CatalogReleaseContract): string {
+  contractId(contract);
+  return digest(catalogContractIdentity(contract));
+}
+
 function prepareRollout(inputs: readonly CatalogPromotionProfile[]) {
   if (!Array.isArray(inputs) || inputs.length < 2)
     throw new TypeError('A catalog rollout needs at least two app contracts.');
   const profiles = inputs.map(snapshotProfile);
-  const contractIds = profiles.map(({ contract }) => {
-    contractId(contract);
-    return digest(catalogContractIdentity(contract));
-  }).sort();
+  const contractIds = profiles.map(({ contract }) => getCatalogRevisionContractId(contract)).sort();
   if (new Set(contractIds).size !== contractIds.length) throw new TypeError('A catalog rollout has duplicate app contracts.');
   return { profiles, contractIds };
 }
@@ -301,6 +319,69 @@ export async function planCatalogRolloutRollback(options: CatalogRolloutOptions,
   assertRolloutPlan(receipt.plan, options.store.id, rollout.contractIds);
   const previous = await rollbackTarget(options.store, receipt.plan, receipt.current, 'rollout');
   return makeRolloutPlan(options, rollout, receipt.current, previous);
+}
+
+function selectTransitionProfiles(inputs: readonly CatalogPromotionProfile[], required: readonly string[]) {
+  if (!Array.isArray(inputs)) throw new TypeError('Catalog transition profiles must be an array of app contracts.');
+  const profiles = new Map<string, CatalogPromotionProfile>();
+  for (const input of inputs) {
+    const profile = snapshotProfile(input);
+    const id = getCatalogRevisionContractId(profile.contract);
+    if (profiles.has(id)) throw new TypeError('Catalog transition has duplicate app contracts.');
+    profiles.set(id, profile);
+  }
+  return required.map(id => {
+    const profile = profiles.get(id);
+    if (!profile) throw new TypeError('Catalog transition is missing app contract ' + id + '.');
+    return profile;
+  });
+}
+
+async function verifyTransition(options: CatalogTransitionOptions, plan: CatalogTransitionPlan) {
+  requireFutureRetention(plan.retainUntil);
+  const current = selectTransitionProfiles(options.currentProfiles ?? options.profiles, plan.currentContractIds);
+  const target = selectTransitionProfiles(options.profiles, plan.targetContractIds);
+  if (!samePointer(await options.store.readPointer(), plan.expected)) throw stale();
+  await verifyCandidate(options, plan.expected.manifest!, current, plan.currentContractIds);
+  await verifyCandidate(options, plan.manifest, target, plan.targetContractIds);
+}
+
+async function makeTransitionPlan(options: CatalogTransitionOptions,
+  intent: Omit<CatalogTransitionIntent, 'phase'> & { phase: CatalogTransitionPlan['phase'] }, expected: CatalogPointer) {
+  const plan = validateCatalogTransitionPlan({ ...intent, format: 'saylo-catalog-transition/v1', store: options.store.id,
+    expected, liveContractIds: options.liveContractIds,
+    confirmedDrainedContractIds: options.confirmedDrainedContractIds ?? [] }, options.store.id);
+  await verifyTransition(options, plan);
+  return plan;
+}
+
+/** Verify overlapping v3 cohorts and plan one expansion or contraction of the active contract set. */
+export async function planCatalogTransition(options: CatalogTransitionOptions, input: CatalogTransitionIntent): Promise<CatalogTransitionPlan> {
+  const intent = structuredClone(input);
+  if (intent?.phase !== 'expand' && intent?.phase !== 'drain')
+    throw new TypeError('Expected an expand or drain transition intent.');
+  return makeTransitionPlan(options, intent, await options.store.readPointer());
+}
+
+/** Recheck both roots and current traffic confirmations before the pointer's atomic update. */
+export async function applyCatalogTransition(options: CatalogTransitionOptions, input: CatalogTransitionPlan): Promise<CatalogTransitionReceipt> {
+  const plan = validateCatalogTransitionPlan(structuredClone(input), options.store.id);
+  const live = readTransitionContractIds(options.liveContractIds, 'liveContractIds');
+  const drained = readTransitionContractIds(options.confirmedDrainedContractIds ?? [], 'confirmedDrainedContractIds', true);
+  if (JSON.stringify(live) !== JSON.stringify(plan.liveContractIds) || JSON.stringify(drained) !== JSON.stringify(plan.confirmedDrainedContractIds))
+    throw new TypeError('App traffic confirmations changed. Plan the catalog transition again.');
+  await verifyTransition(options, plan);
+  requireFutureRetention(plan.retainUntil);
+  const current = await options.store.compareAndSwap(plan.expected, plan.manifest, options.signal);
+  return { format: 'saylo-catalog-transition-receipt/v1', plan, current };
+}
+
+/** Restore the receipt's prior root only if the declared live contracts can still use it. */
+export async function planCatalogTransitionRollback(options: CatalogTransitionOptions, input: CatalogTransitionReceipt,
+  retainUntil: string): Promise<CatalogTransitionPlan> {
+  const receipt = validateCatalogTransitionReceipt(structuredClone(input), options.store.id);
+  return makeTransitionPlan(options, { phase: 'rollback', manifest: receipt.plan.expected.manifest!, retainUntil,
+    currentContractIds: receipt.plan.targetContractIds, targetContractIds: receipt.plan.currentContractIds }, receipt.current);
 }
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
