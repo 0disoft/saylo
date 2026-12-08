@@ -1,6 +1,6 @@
 # Saylo
 
-**English** | [한국어](README.ko.md)
+**English** | [한국어](README.ko.md) | [Español](README.es.md) | [中文](README.zh.md) | [Français](README.fr.md) | [हिन्दी](README.hi.md)
 
 Live i18n copy updates in Vite without losing DOM or form state.
 

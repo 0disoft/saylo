@@ -1,6 +1,6 @@
 # Saylo
 
-[English](README.md) | **한국어**
+[English](README.md) | **한국어** | [Español](README.es.md) | [中文](README.zh.md) | [Français](README.fr.md) | [हिन्दी](README.hi.md)
 
 DOM과 폼 상태를 유지하면서 Vite 개발 서버의 번역 문구 수정을 화면에 즉시 반영하는 i18n 라이브러리입니다.
 
