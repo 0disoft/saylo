@@ -87,15 +87,16 @@ test('the batch panel renders a text diff and applies only that preview without 
 
 test('the manifest panel shows applied changes and requires an explicit attributed approval', async t => {
   const calls = [];
+  const relocations = [{ locale: 'ko', from: 'common:previous', to: 'demo:title' }];
   let revision = 'before';
   const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
-    if (options.method === 'GET') return response({ ...state(revision), batchAvailable: true,
+    if (options.method === 'GET') return response({ ...state(revision, [{ ...row(), movedFrom: relocations[0].from }]), batchAvailable: true,
       ...(revision === 'applied' ? { batchApprovalCount: 1 } : {}) });
     calls.push({ url, body: JSON.parse(options.body) });
-    if (url === '/api/batch-preview') return response({ revision, planId: 'hash', diff: '+translation', changes: [row()] });
+    if (url === '/api/batch-preview') return response({ revision, planId: 'hash', diff: '+translation', changes: [row()], relocations });
     if (url === '/api/batch-apply') {
       revision = 'applied';
-      return response({ changes: [row()], writtenFiles: ['ko/demo.json'] });
+      return response({ changes: [row()], writtenFiles: ['ko/demo.json'], relocations });
     }
     assert.equal(url, '/api/batch-approve');
     revision = 'approved';
@@ -105,12 +106,14 @@ test('the manifest panel shows applied changes and requires an explicit attribut
   assert.equal(f.element('batch-approval').hidden, true);
   f.element('batch-preview').click();
   await wait(() => !f.element('batch-apply').disabled);
+  assert.match(f.element('batch-status').textContent, /ko common:previous → demo:title/);
   f.element('batch-apply').click();
   await wait(() => !f.element('batch-approve').disabled);
   assert.equal(f.element('batch-approval').hidden, false);
-  assert.equal(f.element('batch-applied').textContent, 'ko demo:title\nko/demo.json');
+  assert.equal(f.element('batch-applied').textContent, 'ko demo:title\nko common:previous → demo:title\nko/demo.json');
   assert.equal(calls.length, 2);
   f.element('list').firstChild.click();
+  assert.match(f.element('identity').textContent, /moved from common:previous/);
   f.input('draft', 'Unsaved');
   assert.equal(f.element('batch-approve').disabled, true);
   f.element('batch-approve').click();

@@ -57,7 +57,8 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
 function showSelection(){const row=selected,previous=row?.conflict?.previous;
- element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status+(row.movedFrom?' (moved from '+row.movedFrom+')'):'Select a message';
+ const moved=row?.movedFrom?' (moved from '+row.movedFrom+')':'';
+ element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status+moved:'Select a message';
  element('context').textContent=JSON.stringify(row?.context,null,2)??'';
  element('source').textContent=row?.sourceChange==='removed'?'Source removed':row?.source??'';
  element('original').textContent=row?displayTranslation(row.originalTranslation):'';
