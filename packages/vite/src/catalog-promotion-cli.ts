@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { applyCatalogPromotion, collectFileCatalogStorageListing, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRetention, planCatalogRollback,
+import { applyCatalogPromotion, applyCatalogRollout, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
+  planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   readCatalogReleaseInventory } from './catalog-promotion.js';
+import type { CatalogPromotionProfile } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
+       saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
        saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
@@ -21,6 +25,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   rollback --receipt <file.json>                    Verify and print a plan to restore the prior manifest.
   --reviews <file.json>                             Approval ledger for an app that requires reviews.
   --message-registry <file.json>                    Persistent identities for a managed app contract.
+  --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
   --verification-concurrency <1-32>                Concurrent catalog reads for plan, apply or rollback (default 8).
   --help, -h                                        Show this help.
 
@@ -29,9 +34,28 @@ The inventory reads manifests and any namespace indexes. Promotion verifies obje
 
 const readJson = async (file: string) => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 
+async function readProfiles(file: string): Promise<CatalogPromotionProfile[]> {
+  const data = await readJson(file) as { format?: unknown; profiles?: unknown } | null;
+  if (data?.format !== 'saylo-catalog-rollout-profiles/v1' || !Array.isArray(data.profiles) || data.profiles.length < 2)
+    throw new TypeError('Expected saylo-catalog-rollout-profiles/v1 containing at least two app contracts.');
+  const directory = path.dirname(path.resolve(file));
+  return Promise.all(data.profiles.map(async (item: unknown) => {
+    const entry = item as Record<string, unknown> | null;
+    if (!entry || !Object.hasOwn(entry, 'contract') ||
+        Object.keys(entry).some(key => !['contract', 'reviews', 'messageRegistry'].includes(key)) ||
+        Object.values(entry).some(value => typeof value !== 'string' || !value.trim()))
+      throw new TypeError('Each rollout profile needs a contract path and optional reviews and messageRegistry paths.');
+    const resolve = (value: unknown) => path.resolve(directory, value as string);
+    return { contract: await readJson(resolve(entry.contract)),
+      ...(entry.reviews === undefined ? {} : { reviews: resolve(entry.reviews) }),
+      ...(entry.messageRegistry === undefined ? {} : { messageRegistry: resolve(entry.messageRegistry) }) };
+  }));
+}
+
 async function main(args: readonly string[]) {
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
-    store: { type: 'string' }, contract: { type: 'string' }, reviews: { type: 'string' }, 'message-registry': { type: 'string' }, manifest: { type: 'string' },
+    store: { type: 'string' }, contract: { type: 'string' }, profiles: { type: 'string' }, reviews: { type: 'string' },
+    'message-registry': { type: 'string' }, manifest: { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'fail-on-incomplete': { type: 'boolean' },
@@ -78,17 +102,28 @@ async function main(args: readonly string[]) {
     throw new TypeError('Choose inventory, storage-list, retention, plan, apply or rollback. Run saylo-catalog-release --help for options.');
   if (values.against !== undefined) throw new TypeError('--against is only supported by inventory.');
   const input = command === 'plan' ? 'manifest' : command === 'apply' ? 'plan' : 'receipt';
-  if (!values.store || !values.contract || !values[input] ||
+  if (!values.store || !values[input] || (!values.contract && !values.profiles) ||
       (['manifest', 'plan', 'receipt'] as const).some(name => name !== input && values[name] !== undefined))
-    throw new TypeError(`${command} requires --store, --contract and --${input}.`);
+    throw new TypeError(`${command} requires --store, --contract or --profiles, and --${input}.`);
+  if (values.profiles && [values.contract, values.reviews, values['message-registry']].some(value => value !== undefined))
+    throw new TypeError('--profiles supplies all app contracts and policy files for a coordinated rollout.');
   const limit = values['verification-concurrency'];
   if (limit !== undefined && !/^\d+$/.test(limit))
     throw new TypeError('--verification-concurrency must be an integer between 1 and 32.');
   const verificationConcurrency = limit === undefined ? undefined : readCatalogVerificationConcurrency(Number(limit));
-  const options = { store: await createFileCatalogPromotionStore(values.store), contract: await readJson(values.contract),
-    ...(values.reviews === undefined ? {} : { reviews: values.reviews }),
-    ...(values['message-registry'] === undefined ? {} : { messageRegistry: values['message-registry'] }),
+  const common = { store: await createFileCatalogPromotionStore(values.store),
     ...(verificationConcurrency === undefined ? {} : { verificationConcurrency }) };
+  if (values.profiles) {
+    const options = { ...common, profiles: await readProfiles(values.profiles) };
+    const result = command === 'plan' ? await planCatalogRollout(options, values.manifest!)
+      : command === 'apply' ? await applyCatalogRollout(options, await readJson(values.plan!))
+      : await planCatalogRolloutRollback(options, await readJson(values.receipt!));
+    console.log(JSON.stringify(result));
+    return;
+  }
+  const options = { ...common, contract: await readJson(values.contract!),
+    ...(values.reviews === undefined ? {} : { reviews: values.reviews }),
+    ...(values['message-registry'] === undefined ? {} : { messageRegistry: values['message-registry'] }) };
   const result = command === 'plan' ? await planCatalogPromotion(options, values.manifest!)
     : command === 'apply' ? await applyCatalogPromotion(options, await readJson(values.plan!))
     : await planCatalogRollback(options, await readJson(values.receipt!));

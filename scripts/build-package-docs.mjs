@@ -141,7 +141,7 @@ export async function buildPackageDocs() {
   try { previous = JSON.parse(await readFile(path.join(destination, 'manifest.json'), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (previous) for (const { target } of previous.documents) {
-    assert.match(target, /^(?:api\/)?[a-z\d-]+\.md$/);
+    assert.match(target, /^(?:api\/)?[a-z\d-]+(?:\.[a-z\d-]+)*\.md$/);
     if (!expected.has(target)) await rm(path.join(destination, target), { force: true });
   }
   for (const [file, text] of expected) {

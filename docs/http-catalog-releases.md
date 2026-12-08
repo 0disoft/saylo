@@ -148,6 +148,52 @@ The first activation reads and verifies the full release. Later activations veri
 
 Enable reuse for origins that retain immutable release artifacts for pinned clients. A warm server can serve a retained artifact without contacting the origin. Use the default `incrementalVerification: false` or restart with an empty cache to verify origin availability on each release activation. Promotion planning and apply continue to verify the destination independently.
 
+## Roll out multiple app contracts from one pointer
+
+In 1.2, `writeCatalogRevision` publishes one v3 root with a profile for each app build. Use each build's generated contract and a catalog source that fits that contract. If a key or ICU argument changes, keep the older build's compatible source alongside the newer one. A profile can supply its own rich-text rules, review ledger and message registry. Paths are relative to `root`. Identical content-addressed catalogs and namespace indexes are written once.
+
+```js
+import { writeCatalogRevision } from '@0disoft/saylo-vite';
+import current from './contracts/current.json' with { type: 'json' };
+import next from './contracts/next.json' with { type: 'json' };
+
+const release = await writeCatalogRevision({
+  outDir: 'catalog-origin',
+  profiles: [
+    { contract: current, localesDir: 'locales-current' },
+    { contract: next, localesDir: 'locales-next', messageRegistry: 'next-ids.json', reviews: 'next-reviews.json' },
+  ],
+});
+console.log(release.manifestPath);
+```
+
+Upload the immutable files in `blobs/` and `releases/` before planning. Use `planCatalogRollout`, `applyCatalogRollout` and `planCatalogRolloutRollback` from `@0disoft/saylo-vite/catalog-promotion` with a file or S3 store and a `profiles` array. Each profile must provide the same app contract used during generation and any required review ledger or registry. Planning and apply independently check the exact set of contracts and verify every profile against destination artifacts and its policies. Apply compares the pointer revision before committing a single change.
+
+For the file store, create a rollout profiles JSON document with paths relative to that document:
+
+```json
+{
+  "format": "saylo-catalog-rollout-profiles/v1",
+  "profiles": [
+    { "contract": "./contracts/current.json" },
+    { "contract": "./contracts/next.json", "messageRegistry": "./next-ids.json", "reviews": "./next-reviews.json" }
+  ]
+}
+```
+
+```sh
+saylo-catalog-release plan --store catalog-origin --profiles profiles.json --manifest "$manifest" > plan.json
+saylo-catalog-release apply --store catalog-origin --profiles profiles.json --plan plan.json > receipt.json
+saylo-catalog-release rollback --store catalog-origin --profiles profiles.json --receipt receipt.json > rollback.json
+saylo-catalog-release apply --store catalog-origin --profiles profiles.json --plan rollback.json
+```
+
+Each server uses its own `createHttpCatalogPointer(appContract, pointerUrl)` against the shared pointer. SSR and browser hydration use the selected profile and immutable root. Keep the shared pointer's cache lifetime compatible with the intended rollout speed. Pointer commits are atomic in the store, while servers discover them on their own refresh schedules. Use the 1.2 promotion tooling for coordinated pointers. Existing 1.0 and 1.1 readers can select a profile from the shared v3 root.
+
+Activate a verified root containing both profiles before sending traffic to the next build. Use it as the rollback baseline. Coordinated rollback verifies the same contract set at the prior root. If you need to undo the bootstrap while only the original app is serving traffic, you can explicitly promote its previous single-profile release through the single-contract API. Leave both profiles' artifacts and browser-pinned roots available throughout rollout. Retention protects references across all profiles, including those in each `--retain-manifest` supplied for rollback.
+
+On staging, test both app builds against the same origin and pointer. Repeat with one new-profile artifact omitted and confirm that apply rejects the change and both apps retain the active root. After a successful apply and rollback, check both SSR responses and navigate in a browser opened before the switch to confirm that its original root remains available.
+
 ## Use a release for SSR and hydration
 
 The server can import its `CatalogReleaseContract` from `virtual:saylo/catalog-release-contract`. `createHttpCatalogDeployment(contract)` provides `activate(manifestUrl)` and `readActive()`. Activation and promotion verify the same release and pair data, loading base catalogs before translations with bounded concurrency. Activation publishes the new source after every present pair passes verification. A failed, timed-out or superseded activation leaves the prior source available. Set `activationTimeoutMs` for an optional whole-activation deadline in addition to the existing per-request `timeoutMs`.

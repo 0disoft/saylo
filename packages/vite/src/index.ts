@@ -381,6 +381,7 @@ export type { AutoIncludeKeys } from './auto-keys.js';
 export { inspectKeyUsage } from './key-usage.js';
 export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';
 export { loadProjectConfig } from '@0disoft/saylo-typegen/config';
-export { writeCatalogRelease } from './catalog-release-build.js';
+export { writeCatalogRelease, writeCatalogRevision } from './catalog-release-build.js';
+export type { CatalogRevisionProfileInput, WriteCatalogRevisionOptions } from './catalog-release-build.js';
 export type { WriteCatalogReleaseOptions } from './catalog-release-build.js';
 export type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';

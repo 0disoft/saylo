@@ -11,7 +11,8 @@ import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, 
 import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
 import { catalogArtifactPath, releaseManifestName, releaseManifestPath, releasesDirectory,
   sharedBlobsDirectory } from './catalog-release-layout.js';
-import { catalogContractIdentity, namespaceFormat, revisionFormat } from './catalog-revision-document.js';
+import { catalogContractIdentity, namespaceFormat, readRevisionProfiles, revisionFormat } from './catalog-revision-document.js';
+import type { RevisionProfile } from './catalog-revision-document.js';
 import { CatalogRegistry } from './catalog-registry.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { validateBuildCatalogs } from './build-validation.js';
@@ -41,8 +42,7 @@ export function selectMessageProject(catalogs: readonly ParsedCatalog[], baseLoc
   }) };
 }
 
-/** Content-addressed output. The manifest pins pair bytes as well as Saylo's pair stamps. */
-export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract, format: CatalogReleaseFormat = 'v1') {
+function prepareRelease(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract) {
   const packed = [...catalogs].sort((a, b) => a.locale.localeCompare(b.locale) || a.namespace.localeCompare(b.namespace))
     .map(catalog => encodeCatalog(catalog));
   const session = createHash('sha256');
@@ -51,6 +51,12 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
   const registry = new CatalogRegistry(sessionId, contract.baseLocale, catalogs);
   const manifest = validateCatalogManifest(registry.manifest());
   assertReleaseCompatibility(contract, manifest);
+  return { packed, registry, manifest };
+}
+
+/** Content-addressed output. The manifest pins pair bytes as well as Saylo's pair stamps. */
+export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract, format: CatalogReleaseFormat = 'v1') {
+  const { packed, registry, manifest } = prepareRelease(catalogs, contract);
   if (contract.messageProject && format !== 'v3') throw new TypeError('A managed catalog contract requires v3 releases.');
   if (format === 'v3') return buildRevisionAssets(packed, manifest, contract);
   const blobs = new Map<string, string>();
@@ -72,8 +78,13 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
 
 function buildRevisionAssets(catalogs: readonly ReturnType<typeof encodeCatalog>[], manifest: CatalogManifest,
   contract: CatalogReleaseContract) {
-  const blobs = new Map<string, string>();
   const sharedBlobs = new Map<string, string>();
+  const profile = buildRevisionProfile(catalogs, manifest, contract, sharedBlobs);
+  return { ...buildRevisionRoot([profile], sharedBlobs), contractId: profile.contractId };
+}
+
+function buildRevisionProfile(catalogs: readonly ReturnType<typeof encodeCatalog>[], manifest: CatalogManifest,
+  contract: CatalogReleaseContract, sharedBlobs: Map<string, string>): RevisionProfile {
   const contractId = digest(catalogContractIdentity(contract));
   const byNamespace = new Map<string, { locale: string; sha256: string }[]>();
   const store = (value: unknown) => {
@@ -89,11 +100,14 @@ function buildRevisionAssets(catalogs: readonly ReturnType<typeof encodeCatalog>
   }
   const namespaces = releaseSchemas(manifest).map(({ namespace, fingerprint }) => ({ namespace, fingerprint,
     sha256: store({ format: namespaceFormat, namespace, assets: byNamespace.get(namespace) }) }));
-  const descriptor = encode({ format: revisionFormat,
-    profiles: [{ contractId, baseLocale: manifest.baseLocale, locales: manifest.availableLocales, namespaces }] });
+  return { contractId, baseLocale: manifest.baseLocale, locales: manifest.availableLocales, namespaces };
+}
+
+function buildRevisionRoot(profiles: readonly RevisionProfile[], sharedBlobs: Map<string, string>) {
+  const descriptor = encode({ format: revisionFormat, profiles });
   const releaseId = digest(descriptor);
-  blobs.set(releaseManifestName, descriptor);
-  return { releaseId, contractId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
+  const blobs = new Map([[releaseManifestName, descriptor]]);
+  return { releaseId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
 }
 
 async function writeSharedCatalogBlobs(root: string, blobs: ReadonlyMap<string, string>): Promise<void> {
@@ -129,25 +143,31 @@ async function writeSharedCatalogBlobs(root: string, blobs: ReadonlyMap<string, 
   }
 }
 
-export interface WriteCatalogReleaseOptions {
-  readonly root?: string;
+export interface CatalogRevisionProfileInput {
   readonly localesDir: string;
-  readonly outDir: string;
   readonly contract: CatalogReleaseContract;
-  /** Legacy contracts default to v1. Managed contracts require and default to the v3 revision format. */
-  readonly releaseFormat?: CatalogReleaseFormat;
   readonly richText?: SayloViteOptions['richText'];
   /** Required if the app contract requires review. Relative to root. */
   readonly reviews?: string;
   readonly messageRegistry?: string;
 }
 
-/** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
-export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
-  const { root = process.cwd(), localesDir, outDir, reviews } = options;
-  const contract = structuredClone(options.contract);
-  const format = readCatalogReleaseFormat(options.releaseFormat ?? (contract?.messageProject === undefined ? undefined : 'v3'));
-  const richText = structuredClone(options.richText);
+export interface WriteCatalogReleaseOptions extends CatalogRevisionProfileInput {
+  readonly root?: string;
+  readonly outDir: string;
+  /** Legacy contracts default to v1. Managed contracts require and default to the v3 revision format. */
+  readonly releaseFormat?: CatalogReleaseFormat;
+}
+
+export interface WriteCatalogRevisionOptions {
+  readonly root?: string;
+  readonly outDir: string;
+  /** At least two distinct app contracts and their catalog source snapshots. */
+  readonly profiles: readonly CatalogRevisionProfileInput[];
+}
+
+async function prepareProfile(root: string, { localesDir, contract, richText, reviews, messageRegistry: registryFile }:
+  CatalogRevisionProfileInput) {
   if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
       typeof contract.requireReviewedTranslations !== 'boolean' ||
       (contract.requireReviewedTranslations && !reviews?.trim()) ||
@@ -155,7 +175,7 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
     throw new Error('A valid app catalog contract and its required review ledger must be supplied.');
   const selectedKeys = contract.selectedKeys === null ? undefined : readIncludedKeys(contract.selectedKeys);
   const scanned = await scanCatalogsStrict(path.resolve(root, localesDir), richText);
-  const messageRegistry = options.messageRegistry === undefined ? undefined : await readMessageRegistry(path.resolve(root, options.messageRegistry),
+  const messageRegistry = registryFile === undefined ? undefined : await readMessageRegistry(path.resolve(root, registryFile),
     catalogMessageKeys(scanned, contract.baseLocale));
   await validateBuildCatalogs(scanned.files, scanned.localeDirectories, {
     baseLocale: contract.baseLocale, initialLocale: contract.initialLocale,
@@ -168,8 +188,40 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   const selected = selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys);
   if (JSON.stringify(selectMessageProject(selected, contract.baseLocale, messageRegistry)) !== JSON.stringify(contract.messageProject))
     throw new TypeError('Persistent message IDs do not match the app catalog contract.');
-  const release = buildReleaseAssets(selected, contract, format);
-  const output = path.resolve(root, outDir);
+  return selected;
+}
+
+/** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
+export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
+  const { root = process.cwd(), localesDir, outDir, releaseFormat, contract, richText, reviews, messageRegistry } = options;
+  const input = { localesDir, contract: structuredClone(contract),
+    ...(richText === undefined ? {} : { richText: structuredClone(richText) }),
+    ...(reviews === undefined ? {} : { reviews }), ...(messageRegistry === undefined ? {} : { messageRegistry }) };
+  const format = readCatalogReleaseFormat(releaseFormat ?? (input.contract?.messageProject === undefined ? undefined : 'v3'));
+  const catalogs = await prepareProfile(root, input);
+  return publishRelease(path.resolve(root, outDir), buildReleaseAssets(catalogs, input.contract, format));
+}
+
+/** Publish one immutable v3 root for multiple app builds, deduplicating identical blobs. */
+export async function writeCatalogRevision(options: WriteCatalogRevisionOptions) {
+  const { root = process.cwd(), outDir } = options;
+  if (!Array.isArray(options.profiles) || options.profiles.length < 2)
+    throw new TypeError('A coordinated catalog revision needs at least two app contracts.');
+  const profiles = structuredClone(options.profiles);
+  const sharedBlobs = new Map<string, string>();
+  const revisions: RevisionProfile[] = [];
+  for (const profile of profiles) {
+    const catalogs = await prepareProfile(root, profile);
+    const { packed, manifest } = prepareRelease(catalogs, profile.contract);
+    revisions.push(buildRevisionProfile(packed, manifest, profile.contract, sharedBlobs));
+  }
+  revisions.sort((a, b) => a.contractId.localeCompare(b.contractId));
+  readRevisionProfiles({ format: revisionFormat, profiles: revisions });
+  const release = await publishRelease(path.resolve(root, outDir), buildRevisionRoot(revisions, sharedBlobs));
+  return { ...release, contractIds: revisions.map(profile => profile.contractId) };
+}
+
+async function publishRelease(output: string, release: ReturnType<typeof buildReleaseAssets>) {
   if (release.sharedBlobs.size) await writeSharedCatalogBlobs(output, release.sharedBlobs);
   const parent = path.join(output, releasesDirectory);
   const destination = path.join(parent, release.releaseId);
