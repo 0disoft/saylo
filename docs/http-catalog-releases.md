@@ -50,6 +50,13 @@ Inventory checks the manifest bytes and structure. It reads no catalog payloads,
 
 Use `retention` to explain which releases still reference each object and which objects need further investigation. Use a fresh listing of the same store prefix and pass each manifest still pinned by a rollback, another deployment, or an older browser session. The minimum age protects recent release manifests and their objects, including v2 blobs uploaded before those manifests.
 
+For a coordinated v3 rollout, pass its saved apply receipt with `--retain-rollout-receipt`, or include it in `retainedRolloutReceipts` when calling `planCatalogRetention`. Each receipt pins the applied root and its prior root when one exists, including indexes and catalogs for all profiles. You can repeat the option and combine it with `--retain-manifest` for sessions pinned to other roots. Receipts must belong to the same store ID used during apply. A mismatched or malformed receipt fails the command. Missing objects or incomplete listing evidence defer unreferenced candidates using the existing report.
+
+```sh
+saylo-catalog-release storage-list --store catalog-origin > listing.json
+saylo-catalog-release retention --store catalog-origin --listing listing.json --minimum-age-ms 604800000 --retain-rollout-receipt receipt.json --fail-on-incomplete
+```
+
 ```sh
 saylo-catalog-release storage-list --store catalog-output > storage.json
 saylo-catalog-release retention --store catalog-output --listing storage.json --minimum-age-ms 604800000 --retain-manifest "$PRIOR_MANIFEST" --retain-manifest "$BROWSER_MANIFEST" --fail-on-incomplete > retention.json
@@ -295,6 +302,20 @@ node benchmarks/http-catalog-staging.mjs --format v2 --samples 12 --origin https
 ```
 
 The trailing slash identifies the fixture directory. The report records cache status headers if the CDN provides them. Keep the sample count, concurrency, fixture format and client location fixed when comparing runs. A local cache simulation measures client behavior. CDN hit rates and cross-region latency depend on the staging setup.
+
+### Verify a coordinated v3 rollout over HTTP
+
+Run the v3 scenario from the repository with the directory containing the integrity-verified candidate tarballs and their `manifest.json`. The runner installs those bytes into a temporary consumer and starts two SSR servers with distinct app contracts. Chromium checks hydration and lazy navigation in tabs opened before rollout and rollback. Use `--browser <executable>` to select a local Chromium browser instead of the default Chrome channel.
+
+```sh
+npm run --silent bench:http-catalog:staging -- --format v3 --tarballs-dir <verified-candidate-dir>
+npm run --silent bench:http-catalog:staging -- --format v3 --tarballs-dir <verified-candidate-dir> --prepare .release/staging-v3
+npm run --silent bench:http-catalog:staging -- --format v3 --tarballs-dir <verified-candidate-dir> --origin https://staging.example/saylo-v3/
+```
+
+The first command uses loopback. For an external run, upload only the prepared directory's contents to a fresh prefix on the test CDN. Preserve relative paths, enable CORS for the catalog files, and return HTTP 404 for the omitted artifact. Use the same tarballs to prepare and verify. The second command prints the omitted path for the intentionally incomplete candidate. Keep that path absent on the test origin.
+
+The JSON report records the candidate version and tarball manifest digest, both contract IDs, cold and warm selections, rejection of the incomplete candidate, rollout, rollback, and navigation from the pinned browser tabs. It includes request status and cache headers, activation bytes and time, and promotion read evidence. The runner performs compare-and-swap against its local fixture pointer and reads pointer snapshots and catalog objects through the configured HTTP origin. Propagation of a mutable CDN pointer and the remote storage provider's compare-and-swap require separate deployment checks.
 
 ### Compare verification concurrency locally
 

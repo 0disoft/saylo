@@ -19,6 +19,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   retention --listing <file.json>                   Report protected, deferred and unreferenced catalog objects.
   --minimum-age-ms <ms>                             Minimum retention age at the listing timestamp.
   --retain-manifest <path>                          Protect an additional rollback or browser manifest. Repeatable.
+  --retain-rollout-receipt <file.json>               Protect both roots from a rollout in this store. Repeatable.
   --fail-on-incomplete                             Print the retention report and exit 1 when evidence is incomplete.
   plan --manifest <releases/<sha256>/manifest.json>  Verify a candidate and print a promotion plan.
   apply --plan <file.json>                          Revalidate and apply a saved plan. Prints a receipt.
@@ -58,6 +59,7 @@ async function main(args: readonly string[]) {
     'message-registry': { type: 'string' }, manifest: { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
+    'retain-rollout-receipt': { type: 'string', multiple: true },
     'fail-on-incomplete': { type: 'boolean' },
     plan: { type: 'string' }, receipt: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
@@ -74,11 +76,12 @@ async function main(args: readonly string[]) {
     if (!values.store || !values.listing || age === undefined ||
         (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'manifest', 'against', 'verification-concurrency'] as const)
           .some(name => values[name] !== undefined))
-      throw new TypeError('retention requires --store, --listing and --minimum-age-ms, with optional --retain-manifest.');
+      throw new TypeError('retention requires --store, --listing and --minimum-age-ms; see --help for pin options.');
     if (!/^\d+$/.test(age)) throw new TypeError('--minimum-age-ms must be a nonnegative safe integer.');
     const store = await createFileCatalogPromotionStore(values.store);
     const report = await planCatalogRetention(store, {
       listing: await readJson(values.listing), minimumAgeMs: Number(age), retainedManifests: values['retain-manifest'] ?? [],
+      retainedRolloutReceipts: await Promise.all((values['retain-rollout-receipt'] ?? []).map(readJson)),
     });
     console.log(JSON.stringify(report));
     if (values['fail-on-incomplete'] && (report.issues.length > 0 ||
@@ -87,8 +90,8 @@ async function main(args: readonly string[]) {
     return;
   }
   if (values.listing !== undefined || age !== undefined ||
-      values['retain-manifest'] !== undefined || values['fail-on-incomplete'] !== undefined)
-    throw new TypeError('--listing, --minimum-age-ms, --retain-manifest and --fail-on-incomplete are only supported by retention.');
+      values['retain-manifest'] !== undefined || values['retain-rollout-receipt'] !== undefined || values['fail-on-incomplete'] !== undefined)
+    throw new TypeError('Listing, retention age, pin, and incomplete-evidence options are only supported by retention.');
   if (positionals.length === 1 && command === 'inventory') {
     if (!values.store || !values.manifest ||
         (['contract', 'reviews', 'message-registry', 'plan', 'receipt', 'verification-concurrency'] as const).some(name => values[name] !== undefined))

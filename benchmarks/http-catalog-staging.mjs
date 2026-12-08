@@ -6,26 +6,27 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
-import { createActivationFixture } from './http-catalog-activation-fixture.mjs';
 
 const { values } = parseArgs({ options: {
-  format: { type: 'string', default: 'v2' }, samples: { type: 'string', default: '12' },
+  format: { type: 'string', default: 'v2' }, samples: { type: 'string' },
   concurrency: { type: 'string', default: '8' }, origin: { type: 'string' },
-  prepare: { type: 'string' }, validators: { type: 'string', default: 'strong' },
-  worker: { type: 'string' },
+  prepare: { type: 'string' }, validators: { type: 'string' }, worker: { type: 'string' },
+  'tarballs-dir': { type: 'string' }, browser: { type: 'string' },
 } });
-const { format, validators } = values;
-assert.ok(format === 'v1' || format === 'v2', 'Use --format v1 or v2.');
+const { format, validators = 'strong' } = values;
+assert.ok(['v1', 'v2', 'v3'].includes(format), 'Use --format v1, v2 or v3.');
 assert.ok(['strong', 'absent', 'changed'].includes(validators), 'Use --validators strong, absent or changed.');
 assert.ok(!values.prepare || !values.origin, 'Use --prepare or --origin separately.');
 assert.ok(!values.origin || validators === 'strong', '--validators only configures the local origin.');
-const samples = integer(values.samples, 'samples', 100);
 const concurrency = integer(values.concurrency, 'concurrency', 32);
+const coordinated = format === 'v3';
+const { createHttpCatalogPointer } = coordinated ? {} : await import('@0disoft/saylo-vite/http-server');
+const { createActivationFixture } = coordinated ? {} : await import('./http-catalog-activation-fixture.mjs');
+const samples = integer(values.samples ?? '12', 'samples', 100);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const fixture = createActivationFixture(format);
+const fixture = createActivationFixture?.(format);
 const activationReadLimits = { maxArtifactBytes: 2 * 1024 ** 2, maxTotalBytes: 10 * 1024 ** 2 };
-const releases = {
+const releases = fixture && {
   before: fixture.release(),
   updated: fixture.release('Updated'),
   partial: fixture.release('Missing'),
@@ -175,7 +176,14 @@ async function compare() {
   } finally { await local?.close(); }
 }
 
-if (values.prepare) {
+if (coordinated) {
+  assert.ok(!values.worker && !values.samples && !values.validators, 'The v3 scenario has fixed cold and warm steps.');
+  assert.ok(values['tarballs-dir'], 'v3 requires --tarballs-dir with the verified candidate artifacts.');
+  const { runCoordinatedStaging } = await import('./http-catalog-staging-v3.mjs');
+  console.log(JSON.stringify(await runCoordinatedStaging({ ...values, concurrency }), null, 2));
+} else if (values['tarballs-dir'] || values.browser) {
+  assert.fail('--tarballs-dir and --browser require --format v3.');
+} else if (values.prepare) {
   const directory = path.resolve(values.prepare);
   await mkdir(directory);
   for (const [file, body] of fixtures()) {

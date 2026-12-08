@@ -9,6 +9,7 @@
     "demo:lazy": "npm run build --workspace=@0disoft/saylo-core && node examples/lazy/main.mjs",
     "demo:ssr": "npm run build && node examples/ssr/demo.mjs",
     "bench:live": "npm run build && node benchmarks/live-update/run.mjs",
+    "bench:http-catalog:staging": "node benchmarks/http-catalog-staging.mjs",
     "verify:pack": "npm run build && node scripts/pack-smoke.mjs",
     "verify:pack:nuxt": "node scripts/pack-nuxt.mjs",
     "verify:pack:vue": "npm run build --workspace=@0disoft/saylo-core && npm run build --workspace=@0disoft/saylo-vue && node scripts/verify-vue-pack.mjs",

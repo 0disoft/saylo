@@ -1050,6 +1050,23 @@ test('one rollout serves two independent SSR apps, rejects partial uploads and r
   const candidates = [inventory, await readCatalogReleaseInventory(files, b.manifestPath)];
   for (const candidate of candidates) for (const { path: address } of candidate.artifacts)
     assert.equal(retention.objects.find(object => object.path === address).disposition, 'protected');
+  const receiptRetention = { listing, minimumAgeMs: 0, retainedRolloutReceipts: [bReceipt, aReceipt] };
+  const byReceipt = await planCatalogRetention(files, receiptRetention);
+  assert.deepEqual(byReceipt.objects, retention.objects);
+  assert.deepEqual(byReceipt.issues, []);
+  assert.deepEqual(byReceipt.protectedManifests.find(entry => entry.manifest === a.manifestPath).reasons, ['explicit']);
+  await assert.rejects(planCatalogRetention({ ...files, id: 'other-prefix' }, receiptRetention), /different catalog store/);
+  await assert.rejects(planCatalogRetention(files, { ...receiptRetention,
+    retainedRolloutReceipts: [{ ...bReceipt, current: aReceipt.current }] }), /does not match its applied root/);
+  const abandoned = 'blobs/' + hash('abandoned') + '.json';
+  const withAbandoned = { ...listing, objects: [...listing.objects,
+    { path: abandoned, modifiedAt: listing.asOf }] };
+  const complete = await planCatalogRetention(files, { ...receiptRetention, listing: withAbandoned });
+  assert.equal(complete.objects.find(entry => entry.path === abandoned).disposition, 'unreferenced-candidate');
+  const incomplete = await planCatalogRetention(files, { ...receiptRetention, listing: { ...listing,
+    objects: withAbandoned.objects.filter(entry => entry.path !== a.manifestPath) } });
+  assert.ok(incomplete.issues.some(issue => issue.code === 'protected-object-not-listed' && issue.path === a.manifestPath));
+  assert.equal(incomplete.objects.find(entry => entry.path === abandoned).reason, 'incomplete-evidence');
   const rollback = await planCatalogRolloutRollback(options, bReceipt);
   await applyCatalogRollout(options, rollback);
   assert.equal(swaps, 3);
@@ -1119,6 +1136,12 @@ test('coordinated CLI plans and applies every profile policy with persistent IDs
   const bReceipt = JSON.parse((await run('apply', '--plan', 'plan.json')).stdout);
   assert.equal(bReceipt.current.manifest, b.manifestPath);
   await save('receipt.json', bReceipt);
+  await save('listing.json', await collectFileCatalogStorageListing(path.join(f.root, 'publish')));
+  const retention = JSON.parse((await cli(promotion, ['retention', '--store', 'publish', '--listing', 'listing.json',
+    '--minimum-age-ms', '0', '--retain-rollout-receipt', 'receipt.json', '--retain-manifest', a.manifestPath,
+    '--fail-on-incomplete'])).stdout);
+  assert.deepEqual(retention.issues, []);
+  assert.deepEqual(retention.protectedManifests.map(root => root.manifest), [a.manifestPath, b.manifestPath].sort());
   const rollback = JSON.parse((await run('rollback', '--receipt', 'receipt.json')).stdout);
   assert.equal(rollback.manifest, a.manifestPath);
   await save('plan.json', rollback);
