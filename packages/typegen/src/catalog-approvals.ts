@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import type { ParsedMessage } from '@0disoft/saylo-core';
+import type { ParsedCatalog, ParsedMessage } from '@0disoft/saylo-core';
 import { readManagedApprovals } from './managed-approvals.js';
 import type { ApprovalManagement } from './managed-approvals.js';
 import type { MessageRegistry } from './message-registry.js';
@@ -9,6 +9,7 @@ import { reportIssues } from './catalog-audit.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
+import type { CatalogReviewBaseline } from './catalog-review.js';
 
 export interface ReviewApproval {
   readonly locale: string;
@@ -113,30 +114,43 @@ export async function readReviewApprovals(file: string, baseLocale: string, allo
   catch (cause) { throw new Error(`Invalid review approvals: ${file}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
 }
 
+type CatalogIssues = (base: ParsedCatalog, translation: ParsedCatalog, build: () => CatalogIssue[]) => readonly CatalogIssue[];
+
 /** Opt-in approval tracking is per locale/key and cannot be reset by replacing a global baseline. */
 export function applyReviewApprovals(input: Pick<CatalogInspection, 'files'>, report: CatalogCheckReport, approvals: ReviewApprovals,
-  index = createCatalogWorkIndex(input.files, report.baseLocale)): CatalogCheckReport {
-  const sourceIssues = new Map(report.diagnostics.filter(issue => ['SOURCE_CHANGED', 'SOURCE_ADDED'].includes(issue.code))
-    .map(issue => [approvalIdentity({ ...issue, id: issue.id! }), issue]));
-  const diagnostics: CatalogIssue[] = report.diagnostics.filter(issue => !['SOURCE_CHANGED', 'SOURCE_ADDED'].includes(issue.code));
+  index = createCatalogWorkIndex(input.files, report.baseLocale),
+  { baseline, catalogIssues }: { baseline?: CatalogReviewBaseline | undefined; catalogIssues?: CatalogIssues } = {}): CatalogCheckReport {
+  const sourceIssue = (issue: CatalogIssue) => issue.code === 'SOURCE_CHANGED' || issue.code === 'SOURCE_ADDED';
+  const sourceIssues = new Map(report.diagnostics.filter(sourceIssue).map(issue => [approvalIdentity({ ...issue, id: issue.id! }), issue]));
+  const diagnostics: CatalogIssue[] = report.diagnostics.filter(issue => !sourceIssue(issue));
   const records = new Map(approvals.entries.map(entry => [approvalIdentity(entry), entry]));
   const hashes = index.sourceHashes();
   const targets = new Set(report.locales.filter(locale => locale !== report.baseLocale));
-  for (const { catalog } of input.files) {
-    if (!targets.has(catalog.locale)) continue;
+  function evaluate(catalog: ParsedCatalog) {
+    const issues: CatalogIssue[] = [];
     for (const [id, message] of Object.entries(catalog.messages)) {
-      const sourceHash = hashes[`${catalog.namespace}:${id}`];
-      if (!sourceHash) continue; // Existing missing/unknown catalog diagnostics remain authoritative.
+      const key = `${catalog.namespace}:${id}`;
+      const sourceHash = hashes[key];
+      if (!sourceHash) continue;
       const identity = approvalIdentity({ locale: catalog.locale, namespace: catalog.namespace, id });
-      const approved = records.get(identity);
-      const status = reviewApprovalStatus(approved, sourceHash, message);
+      const status = reviewApprovalStatus(records.get(identity), sourceHash, message);
       if (status === 'approved') continue;
+      const baselineCode = baseline && baseline.messages[key] !== sourceHash
+        ? Object.hasOwn(baseline.messages, key) ? 'SOURCE_CHANGED' : 'SOURCE_ADDED' : undefined;
       const code = status === 'stale-source' ? 'SOURCE_CHANGED' : status === 'stale-translation' ? 'TRANSLATION_CHANGED'
-        : sourceIssues.get(identity)?.code ?? 'REVIEW_REQUIRED';
-      diagnostics.push({ code, severity: 'warning', locale: catalog.locale, namespace: catalog.namespace, id,
+        : sourceIssues.get(identity)?.code ?? baselineCode ?? 'REVIEW_REQUIRED';
+      issues.push({ code, severity: 'warning', locale: catalog.locale, namespace: catalog.namespace, id,
         sourceName: catalog.sourceName, position: message.position, message: 'Current source and translation need explicit review approval.' });
     }
+    return issues;
+  }
+  for (const { catalog } of input.files) {
+    if (!targets.has(catalog.locale)) continue;
+    const base = index.bases.get(catalog.namespace);
+    if (!base) continue;
+    const issues = catalogIssues ? catalogIssues(base, catalog, () => evaluate(catalog)) : evaluate(catalog);
+    for (const issue of issues) diagnostics.push(issue);
   }
   return { ...reportIssues(report.baseLocale, report.locales, diagnostics),
-    reviewTracking: report.reviewTracking === 'baseline' ? 'baseline-and-approvals' : 'approvals' };
+    reviewTracking: baseline || report.reviewTracking === 'baseline' ? 'baseline-and-approvals' : 'approvals' };
 }

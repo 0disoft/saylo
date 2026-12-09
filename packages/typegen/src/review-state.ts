@@ -27,12 +27,24 @@ interface IndexedReviewRow {
   readonly searchText: string;
 }
 
+export type ReviewRowCache = WeakMap<TranslationWorkEntry, { readonly key: string; readonly item: IndexedReviewRow }>;
+
 export function reviewConflictVersion(conflict: TranslationRefreshConflict, translation = conflict.current?.originalTranslation) {
   return JSON.stringify([conflict.code, conflict.previous, conflict.current?.sourceHash ?? null, translation ?? null]);
 }
 
+const approvalStatuses = new Set(['REVIEW_REQUIRED', 'SOURCE_CHANGED', 'TRANSLATION_CHANGED', 'SOURCE_ADDED']);
+const changes = new Set(['added', 'changed', 'removed']);
+
+function addToIndex(index: Map<string, IndexedReviewRow[]>, key: string, item: IndexedReviewRow) {
+  const group = index.get(key);
+  if (group) group.push(item);
+  else index.set(key, [item]);
+}
+
 export function createReviewRows(work: TranslationWorkfile | undefined, diagnostics: CatalogCheckReport['diagnostics'],
-  queue: ReviewReport | undefined, drafts: TranslationWorkfile | undefined, relocations: readonly WorkRelocation[] = []) {
+  queue: ReviewReport | undefined, drafts: TranslationWorkfile | undefined, relocations: readonly WorkRelocation[] = [],
+  cache?: ReviewRowCache) {
   const statuses = new Map(diagnostics.filter(issue => issue.id !== undefined)
     .map(issue => [reviewIdentity({ ...issue, id: issue.id }), issue.code]));
   const draftEntries = new Map(drafts?.entries.filter(entry => entry.translation !== null && entry.translation !== entry.originalTranslation)
@@ -51,14 +63,21 @@ export function createReviewRows(work: TranslationWorkfile | undefined, diagnost
     rows.set(key, { row: movedFrom === undefined ? row : { ...row, movedFrom }, searchText: searchText.toLowerCase() });
   }
   for (const entry of work?.entries ?? []) {
-    const key = reviewIdentity(entry);
+    const cached = cache?.get(entry);
+    const key = cached?.key ?? reviewIdentity(entry);
     const detail = details.get(key);
     const workDraft = draftEntries.get(key);
     const conflict = detail?.target.conflicts[0];
     const status = entry.originalTranslation === null ? 'untranslated' : statuses.get(key) ?? 'approved';
+    const cacheable = cache && !detail && workDraft === undefined && moves.size === 0;
+    if (cacheable && cached?.item.row.status === status) {
+      rows.set(key, cached.item);
+      continue;
+    }
     addRow(key, { ...entry, editable: true, status, ...(workDraft === undefined ? {} : { workDraft }),
       ...(conflict ? { conflict } : {}), ...(detail ? { sourceChange: detail.change.sourceChange, approval: detail.target.approval,
         usages: detail.change.usages } : {}) });
+    if (cacheable) cache.set(entry, { key, item: rows.get(key)! });
   }
   for (const [key, { change, target }] of details) {
     if (rows.has(key)) continue;
@@ -74,28 +93,68 @@ export function createReviewRows(work: TranslationWorkfile | undefined, diagnost
   return rows;
 }
 
-export function listReviewRows(rows: ReadonlyMap<string, IndexedReviewRow>,
-  isResolved: (key: string, conflict: TranslationRefreshConflict) => boolean,
+/** Build once per visible revision. Bucket order is the original review row order. */
+export function indexReviewRows(rows: ReadonlyMap<string, IndexedReviewRow>,
+  isResolved: (key: string, conflict: TranslationRefreshConflict) => boolean) {
+  const locales = new Map<string, IndexedReviewRow[]>(), namespaces = new Map<string, IndexedReviewRow[]>();
+  const all: IndexedReviewRow[] = [], changed: IndexedReviewRow[] = [], approval: IndexedReviewRow[] = [], conflict: IndexedReviewRow[] = [];
+  for (const [key, source] of rows) {
+    let item = source;
+    const row = source.row;
+    if (row.conflict && isResolved(key, row.conflict)) {
+      const { conflict: _resolved, workDraft: _older, ...display } = row;
+      item = { row: display, searchText: source.searchText };
+    }
+    if (row.editable) {
+      all.push(item);
+      if (approvalStatuses.has(row.status)) approval.push(item);
+    }
+    if (row.sourceChange && changes.has(row.sourceChange)) changed.push(item);
+    if (item.row.conflict) conflict.push(item);
+    addToIndex(locales, row.locale, item);
+    addToIndex(namespaces, row.namespace, item);
+  }
+  return { locales, namespaces, all, changed, approval, conflict,
+    facets: { locales: [...locales.keys()].sort(), namespaces: [...namespaces.keys()].sort() } };
+}
+
+export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
   diagnostics: CatalogCheckReport['diagnostics'], parameters: URLSearchParams, pageSize: number, queryLength: number) {
   const query = (parameters.get('q') ?? '').slice(0, queryLength).toLowerCase();
   const filter = parameters.get('filter');
+  const locale = parameters.get('locale'), namespace = parameters.get('namespace');
   const requested = Number(parameters.get('page') ?? 1);
-  const matches: ReviewRow[] = [];
-  for (const [key, { row: entry, searchText }] of rows) {
-    if (query && !searchText.includes(query)) continue;
-    const conflict = entry.conflict;
-    const unresolved = conflict !== undefined && !isResolved(key, conflict);
-    if (filter === 'changed' && entry.sourceChange !== 'added' && entry.sourceChange !== 'changed' && entry.sourceChange !== 'removed') continue;
-    if (filter === 'approval' && !['REVIEW_REQUIRED', 'SOURCE_CHANGED', 'TRANSLATION_CHANGED', 'SOURCE_ADDED'].includes(entry.status)) continue;
-    if (filter === 'conflict' && !unresolved) continue;
-    if (filter !== 'changed' && filter !== 'conflict' && !entry.editable) continue;
-    if (conflict && !unresolved) {
-      const { conflict: _resolved, workDraft: _older, ...entryWithoutConflict } = entry;
-      matches.push(entryWithoutConflict);
-    } else matches.push(entry);
+  const desired = Number.isSafeInteger(requested) ? Math.max(1, requested) : 1;
+  const queue = filter === 'changed' ? view.changed : filter === 'conflict' ? view.conflict
+    : filter === 'approval' ? view.approval : view.all;
+  const localeRows = locale ? view.locales.get(locale) ?? [] : queue;
+  const namespaceRows = namespace ? view.namespaces.get(namespace) ?? [] : queue;
+  const candidates = [queue, localeRows, namespaceRows].reduce((smallest, group) => group.length < smallest.length ? group : smallest);
+  const inQueue = (row: ReviewRow) => filter === 'changed' ? row.sourceChange !== undefined && changes.has(row.sourceChange)
+    : filter === 'conflict' ? row.conflict !== undefined
+    : row.editable && (filter !== 'approval' || approvalStatuses.has(row.status));
+  const matches = ({ row, searchText }: IndexedReviewRow) => (candidates === queue || inQueue(row)) &&
+    (!locale || row.locale === locale) && (!namespace || row.namespace === namespace) && (!query || searchText.includes(query));
+  const sliceQueue = !locale && !namespace && !query;
+  let total = sliceQueue ? queue.length : 0;
+  let rows: ReviewRow[] = [];
+  const start = (desired - 1) * pageSize;
+  if (!sliceQueue) for (const item of candidates) {
+    if (!matches(item)) continue;
+    if (total >= start && rows.length < pageSize) rows.push(item.row);
+    total++;
   }
-  const total = matches.length;
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Number.isSafeInteger(requested) ? Math.max(1, Math.min(requested, pages)) : 1;
-  return { rows: matches.slice((page - 1) * pageSize, page * pageSize), total, page, pages, diagnostics: diagnostics.slice(0, pageSize) };
+  const page = Math.min(desired, pages);
+  if (sliceQueue) rows = queue.slice((page - 1) * pageSize, page * pageSize).map(item => item.row);
+  else if (desired > page && total > 0) {
+    // Only an out-of-range request needs a second pass. Start from the last match.
+    const tailSize = total - (page - 1) * pageSize;
+    for (let index = candidates.length - 1; index >= 0 && rows.length < tailSize; index--) {
+      const item = candidates[index]!;
+      if (matches(item)) rows.push(item.row);
+    }
+    rows.reverse();
+  }
+  return { rows, total, page, pages, diagnostics: diagnostics.slice(0, pageSize) };
 }

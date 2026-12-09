@@ -18,6 +18,8 @@ try {
   const sourceFile = path.join(localesDir, 'en/common.json');
   await writeFile(sourceFile, JSON.stringify({ greeting: 'Hello {name}' }));
   await writeFile(path.join(localesDir, 'ko/common.json'), '{}');
+  await writeFile(path.join(localesDir, 'en/checkout.json'), '{"total":"Total"}');
+  await writeFile(path.join(localesDir, 'ko/checkout.json'), '{}');
   const metadataFile = path.join(root, 'notes.json');
   await writeFile(metadataFile, JSON.stringify({ format: 'saylo-translation-metadata/v1', messages: {
     'common:greeting': { description: '<img src=x onerror="window.pwned=true"> Checkout greeting', maxLength: 40 } } }));
@@ -32,6 +34,10 @@ try {
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(server.url);
+  await page.getByRole('button', { name: /ko checkout:total/ }).waitFor();
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ko');
+  await page.getByRole('combobox', { name: 'Namespace', exact: true }).selectOption('common');
+  await page.getByRole('button', { name: /ko checkout:total/ }).waitFor({ state: 'detached' });
   await page.getByRole('button', { name: /ko common:greeting/ }).click();
   assert.match(await page.locator('#context').textContent(), /Checkout greeting/);
   assert.equal(await page.locator('#context img').count(), 0);
@@ -58,6 +64,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('0 messages'));
   await page.getByRole('button', { name: 'Refresh catalogs', exact: true }).click();
   await page.getByRole('button', { name: /ko common:greeting — SOURCE_CHANGED/ }).click();
+  assert.equal(await page.getByRole('combobox', { name: 'Namespace', exact: true }).inputValue(), 'common');
   assert.equal(await page.locator('#previous-source').textContent(), 'Hello {name}');
   assert.equal(await page.locator('#source').textContent(), 'Welcome {name}');
   assert.equal(await page.locator('#original').textContent(), '안녕하세요 {name}');

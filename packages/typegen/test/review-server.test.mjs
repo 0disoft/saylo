@@ -6,7 +6,11 @@ import test from 'node:test';
 import { request as httpRequest } from 'node:http';
 import { startReviewServer } from '../dist/review-server.js';
 import { inspectCatalogs } from '../dist/catalog-files.js';
-import { createReviewBaseline } from '../dist/catalog-review.js';
+import { compareReviewBaseline, createReviewBaseline } from '../dist/catalog-review.js';
+import { analyzeCatalogs } from '../dist/catalog-audit.js';
+import { applyReviewApprovals } from '../dist/catalog-approvals.js';
+import { createTranslationWorkfile } from '../dist/catalog-workfile.js';
+import { createReviewCatalogPreparation } from '../dist/review-catalogs.js';
 import { applyBaseCatalogRegistration, planBaseCatalogRegistration } from '../dist/catalog-registration.js';
 import { replaceGenerated } from '../dist/replace.js';
 import { serializeTranslationPo } from '../dist/catalog-po.js';
@@ -405,6 +409,79 @@ test('snapshot search uses no catalog reads and fresh writes reject revisions ol
   assert.equal((await lookup({ snapshot: fresh.revision })).status, 409);
   assert.equal(reads, writeReads);
   assert.equal((await f.state()).rows[0].originalTranslation, 'Saved {name}');
+});
+
+test('review indexes combine language, namespace, queue and substring without changing page order', async t => {
+  let reads = 0;
+  const f = await fixture(t, async (root, config) => {
+    config.checkLocales = ['fr', 'ko'];
+    await mkdir(path.join(config.localesDir, 'fr'));
+    const many = Object.fromEntries(Array.from({ length: 206 }, (_, index) =>
+      [`msg${String(index).padStart(3, '0')}`, `Common text ${index}`]));
+    for (const locale of ['en', 'fr', 'ko'])
+      await writeFile(path.join(config.localesDir, locale, 'cart.json'), JSON.stringify(many));
+    return { readCatalog(file) { reads++; return readFile(file, 'utf8'); } };
+  });
+  const initial = await f.state();
+  assert.equal(Object.hasOwn(initial, 'facets'), false);
+  const before = reads;
+  const selected = { snapshot: initial.revision, locale: 'ko', namespace: 'cart', filter: 'approval', q: 'COMMON' };
+  const first = await f.state({ ...selected, facets: '1' });
+  assert.deepEqual(first.facets, { locales: ['fr', 'ko'], namespaces: ['cart', 'common'] });
+  assert.equal(first.total, 206);
+  assert.equal(first.pages, 2);
+  assert.equal(first.rows.length, 200);
+  assert.ok(first.rows.every(row => row.locale === 'ko' && row.namespace === 'cart'));
+  const last = await f.state({ ...selected, page: '900' });
+  assert.equal(last.page, 2);
+  assert.deepEqual(last.rows.map(row => row.id), ['msg200', 'msg201', 'msg202', 'msg203', 'msg204', 'msg205']);
+  const empty = await f.state({ ...selected, locale: 'ja' });
+  assert.equal(empty.total, 0);
+  assert.equal(empty.page, 1);
+  assert.deepEqual(empty.rows, []);
+  assert.equal(reads, before);
+});
+
+test('review preparation reuses unchanged pairs and matches complete work and approval calculations', async t => {
+  const { localesDir } = await fixture(t);
+  const config = { localesDir, baseLocale: 'en', checkLocales: ['ko', 'fr'] };
+  const file = (locale, namespace) => path.join(localesDir, locale, namespace + '.json');
+  await writeFile(file('en', 'z'), JSON.stringify({ 'z"': 'Plain', 'z\\': 'Escaped', title: 'Other' }));
+  await writeFile(file('ko', 'z'), JSON.stringify({ 'z"': '', title: '다른' }));
+  await writeFile(file('ko', 'common'), JSON.stringify({ title: '안녕 {name}' }));
+  const initial = await inspectCatalogs(localesDir);
+  const baseline = createReviewBaseline(initial, config.baseLocale);
+  const preparation = createReviewCatalogPreparation();
+  const metadata = { format: 'saylo-translation-metadata/v1', messages: { 'common:title': { description: 'old note' } } };
+  const ledger = { source: null, approvals: { format: 'saylo-review-approvals/v1', baseLocale: 'en', entries: [] } };
+  function derive(input, notes = metadata, checkpoint = baseline) {
+    const analyzed = analyzeCatalogs(config, input);
+    const index = preparation.index(input, config.baseLocale);
+    const report = preparation.report(input, analyzed, ledger, index, checkpoint);
+    const expected = applyReviewApprovals(input, compareReviewBaseline(input, analyzed, checkpoint), ledger.approvals);
+    assert.deepEqual(report, expected);
+    const work = preparation.work(analyzed, index, notes, true);
+    const all = applyReviewApprovals(input, analyzed, ledger.approvals);
+    if (work) assert.deepEqual(work, createTranslationWorkfile(input, all, { withContext: true, metadata: notes }));
+    return { work, report };
+  }
+  const old = derive(initial);
+  const reuse = previous => ({ previousCatalogs: new Map(previous.files.map(file => [file.file, file.catalog])) });
+  await writeFile(file('ko', 'common'), JSON.stringify({ title: '새 문구 {name}' }));
+  const input = await inspectCatalogs(localesDir, undefined, reuse(initial));
+  const changed = derive(input);
+  const select = (work, locale, namespace) => work.entries.find(entry => entry.locale === locale && entry.namespace === namespace);
+  assert.equal(select(changed.work, 'ko', 'z'), select(old.work, 'ko', 'z'));
+  assert.notEqual(select(changed.work, 'ko', 'common'), select(old.work, 'ko', 'common'));
+  const issue = report => report.diagnostics.find(issue => issue.namespace === 'z' && issue.code === 'REVIEW_REQUIRED');
+  assert.equal(issue(changed.report), issue(old.report));
+
+  const updated = derive(input, { ...metadata, messages: { 'common:title': { description: 'new note' } } });
+  assert.equal(select(updated.work, 'ko', 'common').context.metadata.description, 'new note');
+  const untracked = derive(input, metadata, { ...baseline, messages: {} });
+  assert.equal(untracked.report.diagnostics.find(issue => issue.locale === 'ko' && issue.namespace === 'common').code, 'SOURCE_ADDED');
+  await writeFile(file('ko', 'z'), '{"title":');
+  assert.equal(derive(await inspectCatalogs(localesDir, undefined, reuse(input))).work, undefined);
 });
 
 test('review queues use baseline, approval, work-file and source usage evidence without rewriting the inputs', async t => {

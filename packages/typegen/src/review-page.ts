@@ -13,7 +13,9 @@ body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#
 <button id="batch-approve" disabled>Approve applied translations</button></div></section>
 <header><label>Search <input id="search" type="search" placeholder="Key, source or translation"></label>
 <label><span id="queue-label">Queue</span> <select id="filter" aria-labelledby="queue-label"><option value="all">All messages</option><option value="changed">Source changes</option>
-<option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label></header>
+<option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label>
+<label>Language <select id="locale-filter"><option value="">All languages</option></select></label>
+<label>Namespace <select id="namespace-filter"><option value="">All namespaces</option></select></label></header>
 <p id="status" role="status" aria-live="polite"></p><main><section aria-label="Translation queue">
 <nav aria-label="Pages"><button id="previous" disabled>Previous</button><span id="page"></span><button id="next" disabled>Next</button></nav>
 <nav id="list" aria-label="Translation tasks"></nav></section>
@@ -85,6 +87,12 @@ function select(row){if(busy||dirty&&!confirm('Discard this unsaved draft?'))ret
  selected=row;selectedRevision=state.revision;dirty=false;editGeneration++;
  element('result').textContent='';showSelection();}
 function cancelRead(){const previous=activeRead;activeRead=undefined;previous?.controller.abort();}
+function setFacet(id,values){
+ const select=element(id),selectedValue=select.value;
+ select.length=1;
+ for(const value of new Set(selectedValue?[...values,selectedValue]:values))select.add(new Option(value,value));
+ select.value=selectedValue;
+}
 async function load({preserveSelection=false,reuseSnapshot=false}={}){
  clearTimeout(searchTimer);
  const refresh=!reuseSnapshot||!state||activeRead?.refresh;
@@ -92,9 +100,13 @@ async function load({preserveSelection=false,reuseSnapshot=false}={}){
  const read={controller:new AbortController(),refresh},editAtRequest=editGeneration;
  activeRead=read;
  const query=new URLSearchParams();if(page!==1)query.set('page',page);const filter=element('filter').value;
- if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.revision);query.set('q',element('search').value);
+ if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.revision);
+ if(refresh)query.set('facets','1');
+ for(const name of ['locale','namespace']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
+ query.set('q',element('search').value);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
+ if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);}
  if(!preserveSelection&&editAtRequest===editGeneration){selected=undefined;selectedRevision=undefined;dirty=false;showSelection();}element('list').replaceChildren();
  element('page').textContent='Page '+page+' of '+(result.pages??1);
  element('status').textContent=result.total+' messages; showing '+result.rows.length+'. '+result.diagnostics.map(x=>x.code+': '+x.message).join('\\n');
@@ -103,7 +115,7 @@ async function load({preserveSelection=false,reuseSnapshot=false}={}){
  finally{if(activeRead===read)activeRead=undefined;}}
 element('draft').oninput=()=>{dirty=true;editGeneration++;controls();};
 element('reload').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and refresh?'))void load();};
-element('filter').onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
+for(const id of ['filter','locale-filter','namespace-filter'])element(id).onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
 element('previous').onclick=()=>{page--;void load({preserveSelection:true,reuseSnapshot:true});};
 element('next').onclick=()=>{page++;void load({preserveSelection:true,reuseSnapshot:true});};
 element('use-draft').onclick=()=>{if(dirty&&!confirm('Replace this unsaved draft with the work-file draft?'))return;

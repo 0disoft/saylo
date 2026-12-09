@@ -1,5 +1,5 @@
 import { planCatalogSync } from './catalog-sync.js';
-import type { CatalogSyncPlan } from './catalog-sync.js';
+import type { CatalogSyncChange, CatalogSyncPlan } from './catalog-sync.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import type { CatalogWorkIndex } from './catalog-work-index.js';
 import type { CatalogInspection } from './catalog-files.js';
@@ -48,6 +48,13 @@ export function createTranslationWorkfile(input: CatalogInspection, report: Cata
   return renderTranslationWorkfile(planCatalogSync(input, report, index), index, options);
 }
 
+export function renderTranslationWorkEntry(change: Pick<CatalogSyncChange, 'locale' | 'namespace' | 'id' | 'baseSource' | 'action' | 'translation'>,
+  sourceHash: string, context?: TranslationWorkContext): TranslationWorkEntry {
+  return { locale: change.locale, namespace: change.namespace, id: change.id, reason: change.action as 'add' | 'review',
+    source: change.baseSource!, sourceHash, originalTranslation: change.translation, translation: change.translation,
+    ...(context ? { context } : {}) };
+}
+
 export function renderTranslationWorkfile(plan: CatalogSyncPlan, index: CatalogWorkIndex,
   options: TranslationWorkOptions = {}): TranslationWorkfile {
   if (plan.blocked) throw new Error('Invalid catalogs block translation export. Run saylo check.');
@@ -58,13 +65,10 @@ export function renderTranslationWorkfile(plan: CatalogSyncPlan, index: CatalogW
   const bases = options.withContext || withMetadata ? index.bases : undefined;
   return { format: withMetadata ? 'saylo-translation-work/v3' : options.withContext ? 'saylo-translation-work/v2' : 'saylo-translation-work/v1', baseLocale: plan.report.baseLocale,
     entries: plan.changes.filter(change => change.action !== 'retain' &&
-      (options.selection === undefined || options.selection.has(workIdentity(change)))).map(change => ({
-      locale: change.locale, namespace: change.namespace, id: change.id, reason: change.action as 'add' | 'review',
-      source: change.baseSource!, sourceHash: hashes[`${change.namespace}:${change.id}`]!,
-      originalTranslation: change.translation, translation: change.translation,
-      ...(bases ? { context: createTranslationWorkContext(bases.get(change.namespace)!.messages[change.id]!,
-        withMetadata ? options.metadata?.messages[`${change.namespace}:${change.id}`] ?? null : undefined) } : {}),
-    })) };
+      (options.selection === undefined || options.selection.has(workIdentity(change)))).map(change =>
+      renderTranslationWorkEntry(change, hashes[`${change.namespace}:${change.id}`]!,
+        bases ? createTranslationWorkContext(bases.get(change.namespace)!.messages[change.id]!,
+          withMetadata ? options.metadata?.messages[`${change.namespace}:${change.id}`] ?? null : undefined) : undefined)) };
 }
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

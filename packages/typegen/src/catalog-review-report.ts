@@ -4,7 +4,7 @@ import { approvalIdentity, checkSelectedApprovals, reviewApprovalStatus } from '
 import type { ReviewApprovals } from './catalog-approvals.js';
 import { planCatalogSync } from './catalog-sync.js';
 import type { CatalogSyncChange } from './catalog-sync.js';
-import { refreshTranslationWorkfile } from './catalog-refresh.js';
+import { reviewWorkConflicts } from './catalog-refresh.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 import type { CatalogInspection } from './catalog-files.js';
@@ -74,7 +74,7 @@ export function createCatalogReviewReport(input: CatalogInspection, checked: Cat
   const previous = baseline?.messages ?? current;
   const targets = checked.locales.filter(locale => locale !== baseLocale);
   const plan = planCatalogSync(input, checked, index);
-  const refresh = work ? refreshTranslationWorkfile(input, checked, work, undefined, index, plan) : undefined;
+  const refresh = work ? reviewWorkConflicts(checked, work, index) : undefined;
   const { bases, pairs } = index;
   const unavailable = new Set(input.invalidCatalogs.map(file => catalogPairKey(file.locale, file.namespace)));
   const ledger = new Map(approvals?.entries.map(entry => [approvalIdentity(entry), entry]));

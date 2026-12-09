@@ -7,8 +7,12 @@ export const catalogPairKey = (locale: string, namespace: string) => JSON.string
 export const reviewSourceHash = (message: ParsedMessage) =>
   createHash('sha256').update(JSON.stringify([message.source, message.richTextTags ?? null])).digest('hex');
 
+export const catalogSourceHashes = (catalog: ParsedCatalog) => Object.entries(catalog.messages)
+  .map(([id, message]) => [`${catalog.namespace}:${id}`, reviewSourceHash(message)] as const);
+
 /** Share derived data only among consumers of a single disk inspection. */
-export function createCatalogWorkIndex(files: readonly CatalogFile[], baseLocale: string) {
+export function createCatalogWorkIndex(files: readonly CatalogFile[], baseLocale: string,
+  hashCatalog: (catalog: ParsedCatalog) => ReturnType<typeof catalogSourceHashes> = catalogSourceHashes) {
   let catalogs: { bases: ReadonlyMap<string, ParsedCatalog>; pairs: ReadonlyMap<string, ParsedCatalog> } | undefined;
   let hashes: Readonly<Record<string, string>> | undefined;
 
@@ -27,8 +31,7 @@ export function createCatalogWorkIndex(files: readonly CatalogFile[], baseLocale
     get pairs() { return indexCatalogs().pairs; },
     sourceHashes(): Readonly<Record<string, string>> {
       if (hashes) return hashes;
-      const entries = [...indexCatalogs().bases.values()].flatMap(catalog => Object.entries(catalog.messages)
-        .map(([id, message]) => [`${catalog.namespace}:${id}`, reviewSourceHash(message)] as const));
+      const entries = [...indexCatalogs().bases.values()].flatMap(hashCatalog);
       entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
       return hashes = Object.fromEntries(entries);
     },

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
-import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
+import { readTranslationWorkfile, readTranslationWorkfiles } from './catalog-workfile.js';
 import { readTranslationBatch, readTranslationBatchManifest } from './catalog-work-batch.js';
 import { parseTranslationSelectionEntries, readTranslationSelection, workIdentity } from './catalog-work-selection.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
@@ -23,10 +23,11 @@ import { writeReviewApproval } from './review-write.js';
 import type { ReviewWriteOptions } from './review-write.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { reviewPage } from './review-page.js';
-import { planCatalogSync } from './catalog-sync.js';
-import { compareReviewBaseline, readReviewBaseline } from './catalog-review.js';
+import { readReviewBaseline } from './catalog-review.js';
 import { createCatalogReviewReport, readReviewUsage } from './catalog-review-report.js';
-import { createReviewRows, listReviewRows, reviewConflictVersion, reviewIdentity } from './review-state.js';
+import { createReviewCatalogPreparation } from './review-catalogs.js';
+import { createReviewRows, indexReviewRows, listReviewRows, reviewConflictVersion, reviewIdentity } from './review-state.js';
+import type { ReviewRowCache } from './review-state.js';
 import { openReviewResolutions, reviewResolutionVersion } from './review-resolutions.js';
 import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resolutions.js';
 import { openReviewBatchCheckpoint, prepareBatchCheckpoint, recoverBatchCheckpoint } from './review-batch-checkpoint.js';
@@ -61,6 +62,7 @@ interface ReviewState {
   ledger: Awaited<ReturnType<typeof readReviewApprovals>>;
   work: TranslationWorkfile | undefined;
   rows: ReturnType<typeof createReviewRows>;
+  view?: ReturnType<typeof indexReviewRows>;
   resolutions: ReviewResolutionsSnapshot | undefined;
   catalogs: NonNullable<CatalogScanOptions['previousCatalogs']>;
   revision: string;
@@ -170,9 +172,15 @@ export async function startReviewServer(config: SayloProjectConfig,
       [...protectedFiles, options.workFile, options.resolutionsFile]);
   let queue = Promise.resolve(), pending = 0, origin = '';
   const acknowledged = new Map<string, string>();
+  const preparation = createReviewCatalogPreparation();
+  const displayRows: ReviewRowCache = new WeakMap();
   let cached: ReviewState | undefined;
   let canQueryCachedView = false;
   let appliedBatch: { fingerprint: string; work: TranslationWorkfile } | undefined;
+  function acknowledge(key: string, version: string) {
+    acknowledged.set(key, version);
+    if (cached) delete cached.view;
+  }
   async function readBatch(signal: AbortSignal, registry?: MessageRegistry): Promise<ReviewBatch | undefined> {
     if (!hasBatch) return;
     const readSelection = async () => {
@@ -236,17 +244,13 @@ export async function startReviewServer(config: SayloProjectConfig,
         ...(batch.fingerprint === undefined ? [] : [batch.fingerprint])]] : [])])).digest('hex');
     if (reuse && cached?.revision === revision) return cached;
     const analyzed = analyzeCatalogs(config, inspection);
-    const index = createCatalogWorkIndex(inspection.files, config.baseLocale);
-    const compared = baseline ? compareReviewBaseline(inspection, analyzed, baseline, index) : analyzed;
-    const report = applyReviewApprovals(inspection, compared, ledger.approvals, index);
-    // An empty ledger enumerates all current messages, including already-approved translations.
-    const all = applyReviewApprovals(inspection, analyzed, { ...ledger.approvals, entries: [] }, index);
-    const allPlan = planCatalogSync(inspection, all, index);
-    const work = allPlan.blocked ? undefined
-      : renderTranslationWorkfile(allPlan, index, { withContext: true, ...(metadata ? { metadata } : {}) });
+    const index = reuse ? preparation.index(inspection, config.baseLocale) : createCatalogWorkIndex(inspection.files, config.baseLocale);
+    const report = reuse ? preparation.report(inspection, analyzed, ledger, index, baseline)
+      : applyReviewApprovals(inspection, analyzed, ledger.approvals, index, { baseline });
+    const work = preparation.work(analyzed, index, metadata, reuse);
     const review = baseline || drafts || usage ? createCatalogReviewReport(inspection, report, baseline,
       { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
-    const rows = createReviewRows(work, report.diagnostics, review, drafts, resolved?.relocations);
+    const rows = createReviewRows(work, report.diagnostics, review, drafts, resolved?.relocations, reuse ? displayRows : undefined);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
     let batchRecovery: ReviewState['batchRecovery'];
     if (batchCheckpoint?.checkpoint && batch) {
@@ -286,10 +290,12 @@ export async function startReviewServer(config: SayloProjectConfig,
     const pendingApproval = batchPersistence ? recovered
       : appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
     if (action === 'state') {
+      const view = current.view ??= indexReviewRows(current.rows, isResolved);
       cached = current;
       canQueryCachedView = true;
-      return { revision: current.revision, ...listReviewRows(current.rows, isResolved, current.report.diagnostics,
-        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength), ...(current.batch ? { batchAvailable: true } : {}),
+      return { revision: current.revision, ...listReviewRows(view, current.report.diagnostics,
+        url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength),
+        ...(url.searchParams.get('facets') === '1' ? { facets: view.facets } : {}), ...(current.batch ? { batchAvailable: true } : {}),
         ...(pendingApproval ? { batchApprovalCount: pendingApproval.work.entries.length } : {}),
         ...(current.batchRecovery ? { batchCheckpointStatus: current.batchRecovery.status } : {}) };
     }
@@ -356,7 +362,7 @@ export async function startReviewServer(config: SayloProjectConfig,
         if (persistence && current.resolutions) await persistence.write(current.resolutions, {
           key: draft.key, version: resolutionVersion(draft.key, conflict), choice: 'keep', state: 'resolved',
         }, writeOptions);
-        else acknowledged.set(draft.key, reviewConflictVersion(conflict));
+        else acknowledge(draft.key, reviewConflictVersion(conflict));
         return { blocked: false, resolution: 'kept-current' };
       }
       if (body?.choice !== 'save') throw new RequestError(400, 'Choose whether to keep the current translation or save the draft.');
@@ -383,7 +389,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       return result;
     }
     const result = await applyTranslationImport(plan, { signal, ...(assertInputs ? { assertInputs } : {}) });
-    if (action === 'resolve' && conflict) acknowledged.set(draft.key, reviewConflictVersion(conflict, draft.translation));
+    if (action === 'resolve' && conflict) acknowledge(draft.key, reviewConflictVersion(conflict, draft.translation));
     return result;
   };
 
