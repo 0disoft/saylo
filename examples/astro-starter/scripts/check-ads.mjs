@@ -38,7 +38,17 @@ function checkContent(text, expectedPublisher, issues) {
   return { sellers: sellers.length, referrals };
 }
 
-export async function inspectAdsTxt({ origin, file, label, ads }) {
+const isPlainText = value => value?.split(';')[0].trim().toLowerCase() === 'text/plain';
+
+async function readAds(url, accepts) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  const contentType = response.headers.get('content-type');
+  const body = response.status === 200 && accepts(contentType) ? await response.text() : undefined;
+  if (body === undefined) await response.body?.cancel();
+  return { url: response.url, status: response.status, contentType, body };
+}
+
+export async function inspectAdsTxt({ origin, file, label, ads, readHttp = readAds }) {
   const publisher = ads?.provider === 'adsense' ? ads.client.slice(3) : undefined;
   const url = origin ? new URL('/ads.txt', origin).href : undefined;
   const issues = [];
@@ -47,14 +57,12 @@ export async function inspectAdsTxt({ origin, file, label, ads }) {
 
   if (url) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      const response = await readHttp(url, isPlainText, { followRedirects: true });
       report.finalUrl = response.url;
       report.status = response.status;
       if (response.status !== 200) issues.push({ code: 'http-status', status: response.status });
-      else if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/plain') {
-        issues.push({ code: 'expected-text-plain' });
-      } else body = await response.text();
-      if (body === undefined) await response.body?.cancel();
+      else if (!isPlainText(response.contentType)) issues.push({ code: 'expected-text-plain' });
+      else body = response.body;
     } catch (error) {
       issues.push({ code: 'request-failed', message: error.message });
     }

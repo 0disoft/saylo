@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv[2] === '--strict') {
   await build({ root, vite: { define: { 'import.meta.env.SAYLO_STRICT_PUBLICATION': 'true' } } });
 } else {
+  // The report builds in a temporary directory and leaves the deployment index alone.
+  delete process.env.SAYLO_SITE_INDEX;
   const directory = await mkdtemp(join(tmpdir(), 'saylo-publication-'));
   const filename = '__saylo-publication-report.json';
   try {

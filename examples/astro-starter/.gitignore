@@ -1,4 +1,5 @@
 .astro/
+.saylo/
 dist/
 node_modules/
 src/lib/generated.d.ts

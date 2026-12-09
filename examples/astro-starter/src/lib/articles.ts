@@ -6,8 +6,7 @@ export interface LocalizedUrl {
   readonly url: string;
 }
 
-export interface PageSeo {
-  readonly url: string;
+export interface PageSeo extends LocalizedUrl {
   readonly alternates: readonly LocalizedUrl[];
 }
 
@@ -86,7 +85,7 @@ async function createPublishedSite() {
       .sort((left, right) => locales.indexOf(left.locale) - locales.indexOf(right.locale)));
     for (const article of group) {
       articlesByLocale.get(article.entry.data.locale)!.push(Object.freeze({
-        ...article, seo: Object.freeze({ url: article.url, alternates }),
+        ...article, seo: Object.freeze({ locale: article.entry.data.locale, url: article.url, alternates }),
       }));
     }
   }
@@ -97,7 +96,7 @@ async function createPublishedSite() {
     ...index,
     params: Object.freeze({ locale: publicationRoutes.prefixes[index.locale] }),
     articles: Object.freeze(articlesByLocale.get(index.locale)!),
-    seo: Object.freeze({ url: index.url, alternates: indexes }),
+    seo: Object.freeze({ ...index, alternates: indexes }),
   })));
   const articles = Object.freeze(localePages.flatMap(page => page.articles));
   const home = Object.freeze({ locale: publicationRoutes.defaultLocale, url: absolute('/'), alternates: Object.freeze([]) });

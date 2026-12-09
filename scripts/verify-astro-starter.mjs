@@ -382,12 +382,54 @@ async function verifyDeploymentAudit() {
   }
 
   await withAstroOutput(directory, async site => {
-    await astroBuild(adSense, site);
+    await astroBuild({ ...adSense, SAYLO_SITE_INDEX: '1' }, site);
     const options = ['--live', '--strict'];
+    const indexFile = path.join(directory, '.saylo/site-index.json');
+    const savedIndex = await readFile(indexFile, 'utf8');
+    assert.equal(JSON.parse(savedIndex).origin, site);
+    assert.equal(JSON.parse(savedIndex).format, 'saylo-site-index/v1');
+    await assert.rejects(lstat(path.join(directory, 'dist/__saylo-build-site-index.json')), { code: 'ENOENT' });
+    await npm(['run', '--silent', 'publication:report'], origin, { SAYLO_SITE_INDEX: '1' });
+    assert.equal(await readFile(indexFile, 'utf8'), savedIndex);
     const live = JSON.parse((await audit(site, options)).stdout);
     assert.equal(live.passed, true);
     assert.equal(live.auditedPages, local.auditedPages);
     assert.equal(live.ads.finalUrl, site + '/ads.txt');
+    const indexed = [...options, '--site-index', indexFile];
+    assert.equal(JSON.parse((await audit(site, indexed)).stdout).expectedPages, live.auditedPages);
+    assert.equal(JSON.parse((await audit(site, ['--strict', '--site-index', indexFile])).stdout).passed, true);
+    await assert.rejects(audit(origin, ['--strict', '--site-index', indexFile]), error =>
+      JSON.parse(error.stdout).issues.some(issue => issue.code === 'invalid-site-index'));
+    await assert.rejects(audit(site, [...indexed, '--concurrency', '2', '--max-requests', '2']), error =>
+      JSON.parse(error.stdout).issues.some(issue => issue.code === 'audit-request-limit'));
+    await assert.rejects(audit(site, [...indexed, '--max-response-bytes', '32']), error =>
+      JSON.parse(error.stdout).issues.some(issue => issue.code === 'audit-response-byte-limit'));
+
+    const sitemapFile = path.join(directory, 'dist/sitemap.xml');
+    const originalSitemap = await readFile(sitemapFile, 'utf8');
+    await assert.rejects(audit(site, [...indexed, '--max-total-bytes', String(Buffer.byteLength(originalSitemap) + 16)]),
+      error => JSON.parse(error.stdout).issues.some(issue => issue.code === 'audit-total-byte-limit'));
+    const omittedFile = path.join(directory, 'dist', jaArticle.slice(1), 'index.html');
+    const omittedPage = await readFile(omittedFile, 'utf8');
+    const xml = new JSDOM(originalSitemap, { contentType: 'application/xml' });
+    try {
+      const omittedUrl = new URL(jaArticle, site).href;
+      const loc = [...xml.window.document.getElementsByTagNameNS(sitemapNamespace, 'loc')].find(node => node.textContent === omittedUrl);
+      loc.parentNode.remove();
+      await writeFile(sitemapFile, xml.serialize());
+      await rm(omittedFile);
+      assert.equal(JSON.parse((await audit(site, options)).stdout).passed, true);
+      await assert.rejects(audit(site, indexed), error => {
+        const { issues } = JSON.parse(error.stdout);
+        return issues.some(issue => issue.code === 'expected-page-missing-from-sitemap' && issue.url === omittedUrl) &&
+          issues.some(issue => issue.code === 'http-status' && issue.status === 404 && issue.url === omittedUrl);
+      });
+      assert.equal(await readFile(indexFile, 'utf8'), savedIndex);
+    } finally {
+      xml.window.close();
+      await writeFile(sitemapFile, originalSitemap);
+      await writeFile(omittedFile, omittedPage);
+    }
     if (browserCheck) await verifyAstroBrowser({ directory, origin: site, enArticle, koArticle,
       browser: values.browser, maxShift, maxCatalogBytes });
 

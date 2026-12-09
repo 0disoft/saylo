@@ -94,4 +94,19 @@ npm run --silent site:audit -- --strict
 npm run --silent site:audit -- --live --ads --strict
 ```
 
+### Compare a deployment with the build
+
+For a deployment check, build with `SAYLO_SITE_INDEX=1` and keep `.saylo/site-index.json` as a CI artifact from that successful build. The build writes a `saylo-site-index/v1` inventory from the same publication index used for HTML and the sitemap. Deploy `dist/` as usual. The index stays in `.saylo/`.
+
+```sh
+SAYLO_SITE_URL=https://www.example.com SAYLO_SITE_INDEX=1 npm run build
+SAYLO_SITE_URL=https://www.example.com npm run --silent site:audit -- --live --site-index .saylo/site-index.json --strict
+```
+
+The index must match the audit origin. With `--site-index`, the audit checks for missing and extra sitemap URLs, compares language tags and alternates against the build, and looks for expected pages even when their sitemap entries are absent. The same option works with the local `dist/` audit.
+
+### Bound live checks
+
+Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the existing JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.
+
 Run `npm run verify:starter:astro` from the Saylo checkout to check the exported starter in an independent installation. For Chromium checks, build the Saylo packages first and run `npm run verify:pack:astro`. It uses mocked ads on mobile and desktop, exercises the language switch and measures layout shift after ad fill. The initial catalog budget uses the encoded response bytes of same-origin scripts, JSON resources, and Fetch/XHR requests started before ad fill as an upper bound for separate catalog downloads. Translations already in the initial HTML are part of the document. Override the synthetic budgets with `--max-layout-shift` and `--max-catalog-bytes` after the npm argument separator. The defaults are `0.01` and `0` bytes.

@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse } from 'parse5';
 import { SaxesParser } from 'saxes';
+import { AuditLimitError, createAuditReader } from './audit-http.mjs';
+import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
 import { articleAds, siteOrigin } from './site-config.mjs';
 
@@ -55,47 +57,76 @@ function htmlPage(source) {
   };
 }
 
-const { values } = parseArgs({ options: { live: { type: 'boolean' }, strict: { type: 'boolean' }, ads: { type: 'boolean' } } });
+const numericOptions = {
+  concurrency: [4, 32],
+  'max-requests': [5000, Number.MAX_SAFE_INTEGER],
+  'max-duration-ms': [120000, 2147483647],
+  'max-response-bytes': [8 * 1024 * 1024, Number.MAX_SAFE_INTEGER],
+  'max-total-bytes': [256 * 1024 * 1024, Number.MAX_SAFE_INTEGER],
+};
+const { values } = parseArgs({ options: { live: { type: 'boolean' }, strict: { type: 'boolean' }, ads: { type: 'boolean' },
+  'site-index': { type: 'string' },
+  ...Object.fromEntries(Object.keys(numericOptions).map(name => [name, { type: 'string' }])) } });
+function budgetOption(name) {
+  const [fallback, maximum] = numericOptions[name];
+  if (values[name] === undefined) return fallback;
+  const value = Number(values[name]);
+  if (!values.live || !/^\d+$/.test(values[name]) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw new Error(`--${name} requires --live and an integer between 1 and ${maximum}.`);
+  }
+  return value;
+}
+const concurrency = budgetOption('concurrency');
+const maxRequests = budgetOption('max-requests');
+const maxDurationMs = budgetOption('max-duration-ms');
+const maxResponseBytes = budgetOption('max-response-bytes');
+const maxTotalBytes = budgetOption('max-total-bytes');
 const origin = siteOrigin(process.env.SAYLO_SITE_URL);
 const outDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const issues = [];
 const issue = (code, details = {}) => issues.push({ code, ...details });
+const sharedLimits = new Set(['audit-request-limit', 'audit-time-limit', 'audit-total-byte-limit']);
 
 function pageUrl(value) {
-  const url = URL.parse(value ?? '');
+  const url = typeof value === 'string' ? URL.parse(value) : undefined;
   return url?.origin === origin && !url.username && !url.password && !url.search && !url.hash ? url.href : undefined;
 }
 
-async function readOutput(url, file, type) {
+let expected;
+if (values['site-index'] !== undefined) {
+  try { expected = await readSiteIndex(values['site-index'], origin, pageUrl); }
+  catch (error) { issue('invalid-site-index', { message: error.message }); }
+}
+const inputValid = values['site-index'] === undefined || expected !== undefined;
+const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
+const indexReport = values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
+
+async function readOutput(url, file, type, reportIssue) {
   try {
     if (!values.live) return await readFile(file, 'utf8');
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
-    if (response.status === 200 && type.test(response.headers.get('content-type') ?? '')) return await response.text();
-    issue(response.status === 200 ? 'unexpected-content-type' : 'http-status', { url, status: response.status });
-    await response.body?.cancel();
+    const response = await http.read(url, contentType => type.test(contentType ?? ''));
+    if (response.body !== undefined) return response.body;
+    reportIssue(response.status === 200 ? 'unexpected-content-type' : 'http-status', { url, status: response.status });
   } catch (error) {
-    issue('output-unreadable', { url, message: error.code ?? error.message });
+    if (error instanceof AuditLimitError) reportIssue(error.code, { url });
+    else reportIssue('output-unreadable', { url, message: error.code ?? error.message });
   }
 }
 
-function alternates(links, url, source) {
+function alternates(links, url, source, reportIssue = issue) {
   const byLocale = new Map();
   for (const [tag, raw] of links) {
-    const locale = tag?.trim().toLowerCase();
+    const locale = languageTag(tag, true);
     const target = pageUrl(raw);
-    let validLocale = locale === 'x-default';
-    if (!validLocale) {
-      try { validLocale = Boolean(locale && Intl.getCanonicalLocales(locale)[0]); } catch {}
-    }
-    if (!validLocale || !target) issue('invalid-alternate', { url, source, locale, target: raw });
-    else if (byLocale.has(locale)) issue('duplicate-hreflang', { url, source, locale });
+    if (!locale || !target) reportIssue('invalid-alternate', { url, source, locale: locale ?? tag?.trim().toLowerCase(), target: raw });
+    else if (byLocale.has(locale)) reportIssue('duplicate-hreflang', { url, source, locale });
     else byLocale.set(locale, target);
   }
   return byLocale;
 }
 
 const sitemapUrl = new URL('/sitemap.xml', origin).href;
-const sitemap = await readOutput(sitemapUrl, path.join(outDir, 'sitemap.xml'), /^(?:text|application)\/xml(?:\s*;|$)/i);
+const sitemap = inputValid ? await readOutput(sitemapUrl, path.join(outDir, 'sitemap.xml'), /^(?:text|application)\/xml(?:\s*;|$)/i, issue) : undefined;
 const listed = new Map();
 if (sitemap !== undefined) {
   try {
@@ -110,7 +141,7 @@ if (sitemap !== undefined) {
 }
 
 const files = new Map();
-if (!values.live) {
+if (!values.live && inputValid) {
   try {
     const entries = await readdir(outDir, { withFileTypes: true, recursive: true });
     for (const entry of entries.filter(entry => entry.isFile() && entry.name === 'index.html')) {
@@ -125,29 +156,61 @@ if (!values.live) {
 
 const pages = new Map();
 const htmlType = /^text\/html(?:\s*;|$)/i;
-for (const [url, sitemapLinks] of listed) {
-  if (!values.live && !files.has(url)) {
-    issue('sitemap-page-missing', { url });
-    continue;
+if (expected) {
+  for (const [url, page] of expected) {
+    if (!listed.has(url)) issue('expected-page-missing-from-sitemap', { url });
+    else if (!linksMatch(listed.get(url), page.links)) issue('index-hreflang-mismatch', { url, source: 'sitemap' });
   }
-  const source = await readOutput(url, files.get(url), htmlType);
-  if (source === undefined) continue;
+  for (const url of listed.keys()) {
+    if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
+  }
+}
+const urls = [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
+
+async function auditPage(url) {
+  const findings = [];
+  const reportIssue = (code, details = {}) => findings.push({ code, ...details });
+  if (!values.live && !files.has(url)) {
+    reportIssue(listed.has(url) ? 'sitemap-page-missing' : 'expected-page-missing', { url });
+    return { findings };
+  }
+  const source = await readOutput(url, files.get(url), htmlType, reportIssue);
+  if (source === undefined) return { findings };
   const page = htmlPage(source);
   if (page.canonical.length !== 1 || pageUrl(page.canonical[0]) !== url)
-    issue('invalid-canonical', { url, found: page.canonical });
-  if (!page.locale) issue('missing-html-lang', { url });
-  const links = alternates(page.links, url, 'html');
-  pages.set(url, { locale: page.locale, links });
-  if (links.size !== sitemapLinks.size || [...links].some(([locale, target]) => sitemapLinks.get(locale) !== target))
-    issue('sitemap-hreflang-mismatch', { url });
-  if (links.size && links.get(page.locale) !== url) issue('missing-self-hreflang', { url, locale: page.locale });
+    reportIssue('invalid-canonical', { url, found: page.canonical });
+  if (!page.locale) reportIssue('missing-html-lang', { url });
+  const links = alternates(page.links, url, 'html', reportIssue);
+  const sitemapLinks = listed.get(url);
+  if (sitemapLinks && !linksMatch(links, sitemapLinks)) reportIssue('sitemap-hreflang-mismatch', { url });
+  if (links.size && links.get(page.locale) !== url) reportIssue('missing-self-hreflang', { url, locale: page.locale });
+  const builtPage = expected?.get(url);
+  if (builtPage) {
+    if (page.locale !== builtPage.locale) reportIssue('index-language-mismatch', { url, expected: builtPage.locale, found: page.locale });
+    if (!linksMatch(links, builtPage.links)) reportIssue('index-hreflang-mismatch', { url, source: 'html' });
+  }
+  return { findings, page: { locale: page.locale, links } };
+}
+
+const results = [];
+let next = 0;
+async function auditPages() {
+  while (!http?.stopped && next < urls.length) {
+    const index = next++;
+    results[index] = await auditPage(urls[index]);
+  }
+}
+await Promise.all(Array.from({ length: Math.min(urls.length, http ? concurrency : 1) }, auditPages));
+for (const [index, { findings, page }] of results.entries()) {
+  for (const finding of findings) issues.push(finding);
+  if (page) pages.set(urls[index], page);
 }
 
 for (const [url, page] of pages) {
   for (const [locale, target] of page.links) {
     const linked = pages.get(target);
-    if (!linked) issue('unavailable-alternate', { url, locale, target });
-    else {
+    if (!linked && !http?.stopped) issue('unavailable-alternate', { url, locale, target });
+    else if (linked) {
       if (locale !== 'x-default' && linked.locale !== locale) issue('alternate-language-mismatch', { url, locale, target });
       if (linked.links.get(page.locale) !== url) issue('missing-reciprocal-hreflang', { url, locale, target });
     }
@@ -155,16 +218,30 @@ for (const [url, page] of pages) {
 }
 
 let ads;
-if (values.ads) {
+if (values.ads && inputValid) {
   ads = await inspectAdsTxt({
     origin: values.live ? origin : undefined,
     label: 'dist/ads.txt',
     file: path.join(outDir, 'ads.txt'),
     ads: articleAds(process.env),
+    readHttp: http && (async (url, accepts, options) => {
+      try { return await http.read(url, accepts, options); }
+      catch (error) {
+        if (error instanceof AuditLimitError) issue(error.code, { url });
+        throw error;
+      }
+    }),
   });
   if (!ads.passed) issue('ads-txt-check-failed', { url: new URL('/ads.txt', origin).href });
 }
 const passed = issues.length === 0;
+const seenLimits = new Set();
+const findings = issues.filter(({ code }) => {
+  if (!sharedLimits.has(code)) return true;
+  if (seenLimits.has(code)) return false;
+  seenLimits.add(code);
+  return true;
+});
 console.log(JSON.stringify({ format: 'saylo-site-audit/v1', origin, input: values.live ? 'http' : 'dist',
-  sitemapPages: listed.size, auditedPages: pages.size, ...(ads ? { ads } : {}), passed, issues }, null, 2));
+  sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(ads ? { ads } : {}), passed, issues: findings }, null, 2));
 if (values.strict && !passed) process.exitCode = 1;
