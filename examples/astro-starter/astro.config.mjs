@@ -8,11 +8,15 @@ if (!site || !['https:', 'http:'].includes(site.protocol) ||
   throw new Error('Set SAYLO_SITE_URL to the public HTTP(S) origin, such as https://example.com.');
 }
 
-const config = loadProjectConfig(fileURLToPath(new URL('./saylo.config.json', import.meta.url)));
+const configFile = fileURLToPath(new URL('./saylo.config.json', import.meta.url));
+const config = loadProjectConfig(configFile);
 
 export default defineConfig({
   site: site.origin,
   output: 'static',
   trailingSlash: 'always',
-  vite: { plugins: [saylo(config)] },
+  vite: {
+    plugins: [saylo(config)],
+    define: { 'import.meta.env.SAYLO_PROJECT_CONFIG': JSON.stringify(configFile) },
+  },
 });

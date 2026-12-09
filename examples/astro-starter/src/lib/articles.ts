@@ -25,26 +25,40 @@ export interface LocalePage extends LocalizedUrl {
   seo: PageSeo;
 }
 
-export async function getPublishedSite() {
+export async function readArticles() {
   const entries = await getCollection('articles');
-  const absolute = (path: string) => new URL(path, import.meta.env.SITE).href;
   const seenPaths = new Set<string>();
   const seenTranslations = new Set<string>();
+
+  for (const entry of entries) {
+    const { articleId, locale, slug } = entry.data;
+    const routeKey = `${locale}/${slug.toLowerCase().normalize('NFC')}`;
+    const translationKey = `${articleId}/${locale}`;
+    if (seenPaths.has(routeKey)) throw new Error(`Duplicate article URL: ${articlePath(locale, slug)}`);
+    if (seenTranslations.has(translationKey)) throw new Error(`Duplicate article translation: ${translationKey}`);
+    seenPaths.add(routeKey);
+    seenTranslations.add(translationKey);
+  }
+  return entries;
+}
+
+const articlePath = (locale: Locale, slug: string) => `/${locale}/articles/${encodeURIComponent(slug)}/`;
+
+export async function getPublishedSite() {
+  const entries = await readArticles();
+  if (import.meta.env.SAYLO_STRICT_PUBLICATION === true) {
+    const { requirePublication } = await import('./publication');
+    await requirePublication(entries);
+  }
+  const absolute = (path: string) => new URL(path, import.meta.env.SITE).href;
   const byArticle = new Map<string, Article[]>();
 
   for (const entry of entries) {
     const { articleId, locale, slug, draft } = entry.data;
-    const route = `/${locale}/articles/${encodeURIComponent(slug)}/`;
-    const routeKey = `${locale}/${slug.toLowerCase().normalize('NFC')}`;
-    const translationKey = `${articleId}/${locale}`;
-    if (seenPaths.has(routeKey)) throw new Error(`Duplicate article URL: ${route}`);
-    if (seenTranslations.has(translationKey)) throw new Error(`Duplicate article translation: ${translationKey}`);
-    seenPaths.add(routeKey);
-    seenTranslations.add(translationKey);
     if (draft) continue;
 
     const group = byArticle.get(articleId) ?? [];
-    group.push({ entry, url: absolute(route) });
+    group.push({ entry, url: absolute(articlePath(locale, slug)) });
     byArticle.set(articleId, group);
   }
 

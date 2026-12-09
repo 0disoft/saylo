@@ -87,6 +87,9 @@ function pagesFor(morningPaths) {
 }
 
 const astroBuild = () => npm(['exec', '--offline', '--', 'astro', 'build']);
+const publicationReport = async () => JSON.parse((await npm(['run', '--silent', 'publication:report'])).stdout);
+const strictBuild = () => npm(['run', 'build:strict']);
+const rejectStrict = message => assert.rejects(strictBuild(), error => message.test(error.stdout + error.stderr));
 const alternate = path.join(directory, 'src/content/articles/en/conflict.md');
 async function expectRejectedArticle(fields, message) {
   await writeFile(alternate, `---\narticleId: ${fields.articleId}\nlocale: ${fields.locale}\nslug: "${fields.slug}"\n`
@@ -96,6 +99,89 @@ async function expectRejectedArticle(fields, message) {
   } finally {
     await rm(alternate);
   }
+}
+
+async function verifyPublication() {
+  const enFile = path.join(directory, 'src/content/articles/en/kyoto-morning.md');
+  const koFile = path.join(directory, 'src/content/articles/ko/kyoto-morning.md');
+  const base = await readFile(enFile, 'utf8');
+  const ko = await readFile(koFile, 'utf8');
+  const article = (report, locale) => report.articles.find(row => row.articleId === 'kyoto-morning' && row.locale === locale);
+  const sitemap = path.join(directory, 'dist/sitemap.xml');
+  const originalSitemap = await readFile(sitemap, 'utf8');
+  const privateReport = path.join(directory, 'dist/__saylo-publication-report.json');
+  const reviews = path.join(directory, 'reviews.json');
+
+  const initial = await publicationReport();
+  assert.equal(initial.format, 'saylo-publication-report/v1');
+  assert.equal(initial.blocked, true);
+  assert.deepEqual(article(initial, 'ko').issues, ['article-review-required']);
+  assert.match(article(initial, 'ko').reviewRevision, /^[0-9a-f]{64}$/);
+  assert.equal(article(initial, 'ja').draft, true);
+  const standalone = initial.articles.find(row => row.articleId === 'kyoto-rain');
+  assert.equal(standalone.sourceLocale, 'ja');
+  assert.deepEqual(standalone.issues, []);
+  assert.equal(initial.uiApprovals.entries.length, 6);
+  assert.ok(initial.uiApprovals.entries.every(entry => entry.status === 'unapproved'));
+  assert.equal(await readFile(sitemap, 'utf8'), originalSitemap);
+  await assert.rejects(lstat(privateReport), { code: 'ENOENT' });
+  await assert.rejects(lstat(reviews), { code: 'ENOENT' });
+  await rejectStrict(/kyoto-morning\/ko article-review-required/);
+
+  const checkpointed = ko.replace('draft: false', `draft: false\nreviewedRevision: ${article(initial, 'ko').reviewRevision}`);
+  await writeFile(koFile, checkpointed);
+  // Unused messages may be present independently of the publication selection.
+  for (const locale of ['en', 'ko', 'ja']) {
+    const file = path.join(directory, 'locales', locale, 'common.json');
+    const messages = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...messages, unused: 'Outside the article UI' }));
+  }
+  const exportWork = await npm(['exec', '--offline', '--', 'saylo', 'export', '--reviews', 'reviews.json']);
+  const work = JSON.parse(exportWork.stdout);
+  assert.equal(work.entries.length, 8);
+  work.entries = work.entries.filter(entry => entry.id !== 'unused');
+  await writeFile(path.join(directory, 'ui-work.json'), JSON.stringify(work));
+  await npm(['exec', '--offline', '--', 'saylo', 'approve', '--reviews', 'reviews.json', '--file', 'ui-work.json', '--apply']);
+  const ledger = await readFile(reviews, 'utf8');
+
+  const ready = await publicationReport();
+  assert.equal(ready.blocked, false);
+  assert.equal(ready.uiApprovals.passed, true);
+  assert.deepEqual(article(ready, 'ko').issues, []);
+  await strictBuild();
+  await verifyOutput(pagesFor(morning));
+  await assert.rejects(lstat(privateReport), { code: 'ENOENT' });
+
+  await writeFile(enFile, base + '\nAdditional source paragraph.\n');
+  const edited = await publicationReport();
+  assert.equal(edited.blocked, true);
+  assert.notEqual(article(edited, 'ko').sourceRevision, article(ready, 'ko').sourceRevision);
+  assert.deepEqual(article(edited, 'ko').issues, ['article-review-stale']);
+  await rejectStrict(/kyoto-morning\/ko article-review-stale/);
+
+  await writeFile(enFile, base);
+  await writeFile(koFile, checkpointed + '\n번역 문단을 추가했습니다.\n');
+  assert.deepEqual(article(await publicationReport(), 'ko').issues, ['article-review-stale']);
+  const bodyless = checkpointed.split(/\r?\n---\r?\n/)[0] + '\n---\n\n<!-- editorial note -->\n';
+  await writeFile(koFile, bodyless);
+  const empty = await publicationReport();
+  assert.equal(empty.blocked, true);
+  assert.deepEqual(article(empty, 'ko').issues, ['body-missing']);
+  await writeFile(koFile, checkpointed);
+
+  const catalog = path.join(directory, 'locales/ko/common.json');
+  const original = JSON.parse(await readFile(catalog, 'utf8'));
+  await writeFile(catalog, JSON.stringify({ ...original, siteTitle: '다른 사이트 제목' }));
+  const staleUi = await publicationReport();
+  assert.equal(staleUi.blocked, true);
+  assert.deepEqual(staleUi.uiApprovals.entries.filter(entry => entry.status !== 'approved'), [
+    { locale: 'ko', namespace: 'common', id: 'siteTitle', status: 'stale-translation' },
+  ]);
+  await rejectStrict(/ko common:siteTitle stale-translation/);
+  await astroBuild();
+  await verifyOutput(pagesFor(morning));
+  assert.equal(await readFile(reviews, 'utf8'), ledger);
+  console.log('[astro-starter] Scoped publication reports, editorial checkpoints, opt-in blocking and existing routes verified.');
 }
 
 try {
@@ -130,6 +216,7 @@ try {
   await astroBuild();
   await verifyOutput(pagesFor(morning));
   console.log('[astro-starter] Generated HTML, language links and the sitemap follow the same published URLs.');
+  await verifyPublication();
 
   await expectRejectedArticle({ articleId: 'different', locale: 'en', slug: 'Kyoto-Morning' }, /Duplicate article URL/);
   await expectRejectedArticle({ articleId: 'kyoto-morning', locale: 'en', slug: 'second' }, /Duplicate article translation/);

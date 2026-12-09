@@ -37,4 +37,21 @@ The locale and slug produce `/en/articles/kyoto-morning/`. Set `draft: false` on
 
 The article inventory generates page routes, self-canonical URLs, language switcher links and `hreflang` groups for both HTML and the sitemap. A different slug is allowed for each translation. When changing an already public address, configure its redirection on your host.
 
+## Review before publishing
+
+With the same `SAYLO_SITE_URL` set, run `npm run --silent publication:report` to get a JSON report. Each article row identifies its `articleId`, locale and Markdown file. The report flags missing bodies, unavailable source articles and missing or stale reviews. Draft rows are visible for editorial work and excluded from the build gate. The report leaves the Markdown, approval ledger and existing `dist/` intact.
+
+The base-locale article is the default source for a group. A sole published article without a base-locale counterpart can be its own source. Set `sourceLocale` when a group has several published languages and uses a different original. Use the same source locale on any published entries that specify it.
+
+Review the translation against its source, then copy that row's `reviewRevision` into the translation's `reviewedRevision` frontmatter field. Changes to the title, description or body of either article require a fresh review. Slugs and draft flags are outside the revision digest.
+
+The report also checks the shared UI keys declared in `src/lib/labels.ts` for each published locale other than the catalog base locale. It uses the Saylo approval ledger at `reviews.json` by default, or the `reviews` path already configured in `saylo.config.json`. Export the workfile, review the UI translations and record the approval using the existing CLI.
+
+```sh
+npm exec -- saylo export --reviews reviews.json --out-file ui-work.json
+npm exec -- saylo approve --reviews reviews.json --file ui-work.json --apply
+```
+
+Run `npm run build:strict` in publishing CI to fail the build for unresolved published article or required UI reviews. The regular `npm run build` keeps using the existing draft and catalog rules.
+
 Run `npm run verify:starter:astro` from the Saylo checkout to check the exported starter in an independent installation.

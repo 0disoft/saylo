@@ -18,6 +18,8 @@ const articles = defineCollection({
     title: z.string().trim().min(1),
     description: z.string().trim().min(1),
     draft: z.boolean().default(true),
+    sourceLocale: z.enum(locales).optional(),
+    reviewedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }),
 });
 

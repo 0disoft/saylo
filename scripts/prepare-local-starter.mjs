@@ -10,7 +10,7 @@ const templates = {
   react: ['style.css', 'main.tsx', 'App.tsx'],
   svelte: ['style.css', 'main.ts', 'App.svelte', 'SelectedLocale.svelte'],
   vue: ['main.ts', 'App.vue'],
-  astro: ['.gitignore', 'package.json', 'astro.config.mjs', 'tsconfig.json', 'saylo.config.json', 'README.md', 'locales', 'src'],
+  astro: ['.gitignore', 'package.json', 'astro.config.mjs', 'tsconfig.json', 'saylo.config.json', 'README.md', 'locales', 'scripts', 'src'],
 };
 export async function prepareLocalStarter(framework, destination) {
   assert.ok(Object.hasOwn(templates, framework), 'Choose a supported local starter framework.');

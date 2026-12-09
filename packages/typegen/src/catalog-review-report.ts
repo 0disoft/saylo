@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { CatalogReviewBaseline } from './catalog-review.js';
-import { approvalIdentity, reviewApprovalStatus } from './catalog-approvals.js';
+import { approvalIdentity, checkSelectedApprovals, reviewApprovalStatus } from './catalog-approvals.js';
 import type { ReviewApprovals } from './catalog-approvals.js';
 import { planCatalogSync } from './catalog-sync.js';
 import type { CatalogSyncChange } from './catalog-sync.js';
@@ -136,33 +136,17 @@ export function createCatalogReviewReport(input: CatalogInspection, checked: Cat
   });
   const summary = { added: 0, changed: 0, removed: 0, unchanged: 0, untracked: 0, unavailable: 0, conflicts: refresh?.conflicts.length ?? 0 };
   for (const entry of changes) summary[entry.sourceChange]++;
-  const approvalGate = approvalSelection === undefined ? undefined : checkSelectedApprovals(approvalSelection);
+  const gate = approvalSelection === undefined ? undefined : checkSelectedApprovals(input, checked, approvalSelection, approvals, index);
+  const approvalGate = gate && { passed: gate.passed, entries: gate.entries.map(entry => {
+    if (entry.status !== 'missing-translation') return entry;
+    const task = rows.get(`${entry.namespace}:${entry.id}`)?.targets.get(entry.locale)?.tasks.find(task => task.action === 'add');
+    return task ? { ...entry, reason: task.reason } : entry;
+  }) };
   return { format: 'saylo-review-report/v1' as const, baseLocale, locales: targets, reviewTracking: checked.reviewTracking,
     blocked: plan.blocked || refresh?.blocked === true || approvalGate?.passed === false, summary, changes,
     diagnostics: checked.diagnostics.filter(issue => issue.id === undefined || issue.locale === baseLocale),
     keyUsage: { status: usage ? usage.blocked ? 'partial' as const : 'reported' as const : 'not-provided' as const,
       diagnostics: usage?.diagnostics ?? [] }, ...(approvalGate === undefined ? {} : { approvalGate }) };
-
-  function checkSelectedApprovals(selection: readonly TranslationWorkIdentity[]) {
-    const targetLocales = new Set(targets);
-    const entries = selection.map(entry => {
-      const { locale, namespace, id } = entry;
-      const key = `${namespace}:${id}`;
-      const pair = catalogPairKey(locale, namespace);
-      if (!targetLocales.has(locale)) return { ...entry, status: 'outside-target' as const };
-      if (unavailable.has(pair) || unavailable.has(catalogPairKey(baseLocale, namespace)))
-        return { ...entry, status: 'unavailable' as const };
-      const hash = current[key];
-      if (!hash) return { ...entry, status: 'removed' as const };
-      const message = pairs.get(pair)?.messages[id];
-      if (!message) {
-        const task = rows.get(key)?.targets.get(locale)?.tasks.find(task => task.action === 'add');
-        return { ...entry, status: 'missing-translation' as const, ...(task ? { reason: task.reason } : {}) };
-      }
-      return { ...entry, status: reviewApprovalStatus(ledger.get(approvalIdentity(entry)), hash, message) };
-    });
-    return { passed: entries.every(entry => entry.status === 'approved'), entries };
-  }
 }
 
 export function printCatalogReviewReport(report: ReturnType<typeof createCatalogReviewReport>) {

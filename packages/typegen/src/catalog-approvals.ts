@@ -4,10 +4,11 @@ import type { ParsedMessage } from '@0disoft/saylo-core';
 import { readManagedApprovals } from './managed-approvals.js';
 import type { ApprovalManagement } from './managed-approvals.js';
 import type { MessageRegistry } from './message-registry.js';
-import { createCatalogWorkIndex } from './catalog-work-index.js';
+import { catalogPairKey, createCatalogWorkIndex } from './catalog-work-index.js';
 import { reportIssues } from './catalog-audit.js';
 import type { CatalogCheckReport, CatalogIssue } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
+import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 
 export interface ReviewApproval {
   readonly locale: string;
@@ -38,6 +39,30 @@ export function reviewApprovalStatus(approved: ReviewApproval | undefined, sourc
   if (!approved) return 'unapproved';
   if (approved.sourceHash !== sourceHash) return 'stale-source';
   return approved.translationHash === translationHash(message) ? 'approved' : 'stale-translation';
+}
+
+/** Evaluate just the requested locale/key identities against the current catalogs and ledger. */
+export function checkSelectedApprovals(input: CatalogInspection, report: CatalogCheckReport,
+  selection: readonly TranslationWorkIdentity[], approvals?: ReviewApprovals,
+  index = createCatalogWorkIndex(input.files, report.baseLocale)) {
+  const { baseLocale } = report;
+  const targets = new Set(report.locales.filter(locale => locale !== baseLocale));
+  const unavailable = new Set(input.invalidCatalogs.map(file => catalogPairKey(file.locale, file.namespace)));
+  const current = index.sourceHashes();
+  const ledger = new Map(approvals?.entries.map(entry => [approvalIdentity(entry), entry]));
+  const entries = selection.map(entry => {
+    const { locale, namespace, id } = entry;
+    const pair = catalogPairKey(locale, namespace);
+    if (!targets.has(locale)) return { ...entry, status: 'outside-target' as const };
+    if (unavailable.has(pair) || unavailable.has(catalogPairKey(baseLocale, namespace)))
+      return { ...entry, status: 'unavailable' as const };
+    const hash = current[`${namespace}:${id}`];
+    if (!hash) return { ...entry, status: 'removed' as const };
+    const message = index.pairs.get(pair)?.messages[id];
+    if (!message) return { ...entry, status: 'missing-translation' as const };
+    return { ...entry, status: reviewApprovalStatus(ledger.get(approvalIdentity(entry)), hash, message) };
+  });
+  return { passed: entries.every(entry => entry.status === 'approved'), entries };
 }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fields = (value: Record<string, unknown>, names: readonly string[]) =>
