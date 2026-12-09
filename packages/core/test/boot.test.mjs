@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
-import { UnknownMessageError, createBaseSchema, createBootSnapshot, createI18n, createServerI18n, decodeBootSnapshot,
+import { I18nDisposedError, UnknownMessageError, createBaseSchema, createBootSnapshot, createI18n, createServerI18n, decodeBootSnapshot,
   parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
+import { decodeRevisionBootSnapshot, prepareRequestBoot, prepareRequestI18n } from '@0disoft/saylo-core/runtime';
 import { validateBootSnapshot } from '../dist/boot.js';
 import { freeze } from '../dist/diagnostics.js';
 import { scheduler } from '../../../scripts/test/helpers/scheduler.mjs';
@@ -135,6 +136,85 @@ function heldPreparation() {
   } };
   return { source, gate, started };
 }
+
+test('request preparation isolates locale, route and lifetime for concurrent callers', async t => {
+  const { source } = fixture();
+  const calls = [];
+  const options = { catalogSource: source, catalogNamespacesForRoute(route, available) {
+    assert.deepEqual(available, ['demo', 'help']);
+    return route === '/help' ? ['demo', 'help'] : ['demo'];
+  }, async createServer(scope) {
+    const instance = await createServerI18n({ ...scope, timeZone: 'Asia/Seoul' });
+    t.after(() => instance.dispose());
+    instance.onDispose(() => calls.push(scope.locale));
+    return instance;
+  } };
+  const [home, help] = await Promise.all([
+    prepareRequestI18n({ ...options, routeId: '/', locale: { candidates: ['en-GB'], acceptLanguage: 'ko' } }),
+    prepareRequestBoot({ ...options, routeId: '/help', locale: { candidates: ['unknown_locale'], acceptLanguage: 'ko' } }),
+  ]);
+  assert.equal(home.format, 'snapshot');
+  assert.equal(home.locale, 'en-GB');
+  assert.deepEqual(decodeBootSnapshot(home.boot).loadedNamespaces, ['demo']);
+  assert.equal(home.instance.t('demo:title'), 'British');
+  assert.deepEqual(Object.keys(help).sort(), ['boot', 'format', 'locale']);
+  assert.equal(help.locale, 'ko');
+  assert.equal(help.format, 'snapshot');
+  const boot = decodeBootSnapshot(help.boot);
+  assert.equal(boot.timeZone, 'Asia/Seoul');
+  assert.deepEqual(boot.loadedNamespaces, ['demo', 'help']);
+  assert.ok(!help.boot.includes('<'));
+  assert.deepEqual(calls, ['ko']);
+  home.dispose();
+  home.dispose();
+  assert.deepEqual(calls, ['ko', 'en-GB']);
+  await assert.rejects(home.instance.refresh(), I18nDisposedError);
+});
+
+test('request boot keeps revisions pinned and the opened namespace scope exact', async () => {
+  const { source } = fixture();
+  const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
+  const scopedSource = names => ({
+    readManifest() {
+      const manifest = source.readManifest();
+      return { ...manifest, sessionId, availableNamespaces: names, catalogs: manifest.catalogs.filter(row => names.includes(row.key.namespace)) };
+    },
+    async loadCatalog(locale, namespace, signal) { return { ...await source.loadCatalog(locale, namespace, signal), sessionId }; },
+  });
+  const scopes = [];
+  const revision = { releaseId, contractId, namespaces: ['demo', 'help'], async openScope(names) {
+    scopes.push(names);
+    return scopedSource(names);
+  } };
+  const options = { revision, locale: { candidates: ['en'] }, catalogNamespacesForRoute: () => ['demo'] };
+  await assert.rejects(prepareRequestBoot({ ...options, catalogSource: source }), { code: 'CATALOG_REVISION_SCOPE' });
+  assert.deepEqual(scopes, []);
+  const prepared = await prepareRequestBoot({ ...options, catalogSource: scopedSource(revision.namespaces) });
+  assert.equal(prepared.format, 'revision');
+  assert.equal(prepared.locale, 'en');
+  assert.deepEqual(scopes, [['demo']]);
+  const boot = decodeRevisionBootSnapshot(prepared.boot);
+  assert.equal(boot.releaseId, releaseId);
+  assert.equal(boot.contractId, contractId);
+  assert.deepEqual(boot.namespaces, ['demo', 'help']);
+  assert.deepEqual(boot.snapshot.loadedNamespaces, ['demo']);
+});
+
+test('request preparation cancels before loading and owns cleanup after a factory succeeds', async t => {
+  const { source } = fixture();
+  const controller = new AbortController();
+  const options = { catalogSource: source, catalogNamespacesForRoute: () => ['demo'] };
+  const disposed = t.mock.fn();
+  const createServer = t.mock.fn(async scope => {
+    const instance = await createServerI18n(scope);
+    return { ...instance, getBootSnapshot() { throw new Error('boot unavailable'); }, dispose() { disposed(); instance.dispose(); } };
+  });
+  controller.abort('client left');
+  await assert.rejects(prepareRequestI18n({ ...options, createServer, signal: controller.signal }), { code: 'ABORTED', cause: 'client left' });
+  assert.equal(createServer.mock.callCount(), 0);
+  await assert.rejects(prepareRequestI18n({ ...options, createServer }), /boot unavailable/);
+  assert.equal(disposed.mock.callCount(), 1);
+});
 
 test('SSR pins the requested namespaces before awaiting caller-owned I/O', async t => {
   const f = heldPreparation(), namespaces = ['demo'];

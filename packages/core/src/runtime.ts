@@ -1,6 +1,6 @@
 export { CatalogError } from './diagnostics.js';
-export { resolveLocale, parseAcceptLanguage, resolveAcceptLanguage } from './locale.js';
-export type { LanguagePreference } from './locale.js';
+export { resolveLocale, parseAcceptLanguage, resolveAcceptLanguage, resolveRequestLocale } from './locale.js';
+export type { LanguagePreference, RequestLocaleOptions } from './locale.js';
 export { freezeCatalogs } from './catalog-freeze.js';
 export { encodeCatalog, decodeCatalog } from './catalog-codec.js';
 export type { CompactCatalog } from './catalog-codec.js';
@@ -11,6 +11,8 @@ export { createI18n } from './i18n.js';
 export { createBootSnapshot, serializeBootSnapshot, decodeBootSnapshot } from './boot.js';
 export type { BootSnapshot, BootSnapshotInput } from './boot.js';
 export { createServerI18n } from './server.js';
+export { prepareRequestI18n, prepareRequestBoot } from './request-i18n.js';
+export type { PreparedRequestI18n, RequestBoot, RequestI18nOptions } from './request-i18n.js';
 export { createRevisionI18n, hydrateRevisionI18n, decodeRevisionBootSnapshot, serializeRevisionBootSnapshot } from './revision.js';
 export type { CatalogRevision, RevisionBootSnapshot, RevisionI18n } from './revision.js';
 export type { ServerI18nOptions } from './server.js';

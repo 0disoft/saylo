@@ -1,5 +1,5 @@
 import { defineNuxtPlugin, useRequestURL, useState } from '#app';
-import { serializeBootSnapshot } from '@0disoft/saylo-core';
+import { prepareRequestI18n } from '@0disoft/saylo-core/runtime';
 import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
 import { catalogRoute, createPlugin } from '../saylo.mjs';
 
@@ -8,15 +8,19 @@ export default defineNuxtPlugin({
   async setup(app) {
     const url = useRequestURL();
     const boot = useState('saylo-boot', () => '');
-    const instance = await createRequestI18n(catalogRoute(url.pathname, url.searchParams.get('lang'), catalogSource));
+    const { instance, boot: serialized, dispose } = await prepareRequestI18n({
+      ...catalogRoute(url.pathname, url.searchParams.get('lang')),
+      catalogSource,
+      createServer: ({ catalogSource, ...options }) => createRequestI18n(options, catalogSource),
+    });
     try {
-      app.hook('app:rendered', instance.dispose);
-      app.hook('app:error', instance.dispose);
-      boot.value = serializeBootSnapshot(instance.getBootSnapshot());
+      app.hook('app:rendered', dispose);
+      app.hook('app:error', dispose);
+      boot.value = serialized;
       app.vueApp.use(createPlugin(instance));
       return { provide: { saylo: instance } };
     } catch (error) {
-      instance.dispose();
+      dispose();
       throw error;
     }
   },

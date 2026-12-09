@@ -1,7 +1,25 @@
+import type { CatalogManifest } from './loading-types.js';
+
 /** A canonical HTTP language range, ordered by descending quality then header order. */
 export interface LanguagePreference {
   readonly range: string;
   readonly quality: number;
+}
+
+export interface RequestLocaleOptions {
+  readonly candidates?: readonly string[];
+  readonly acceptLanguage?: string | null;
+  readonly supportedLocales?: readonly string[];
+  readonly fallbackLocale?: string;
+}
+
+/** Try app-ordered candidates, then HTTP preferences, then the configured/default locale. */
+export function resolveRequestLocale(manifest: Pick<CatalogManifest, 'availableLocales' | 'baseLocale'>,
+  options: RequestLocaleOptions = {}): string {
+  const supported = options.supportedLocales ?? manifest.availableLocales;
+  const fallback = options.fallbackLocale ?? manifest.baseLocale;
+  const preferred = options.acceptLanguage == null ? fallback : resolveAcceptLanguage(options.acceptLanguage, supported, fallback);
+  return resolveLocale(options.candidates ?? [], supported, preferred);
 }
 
 function canonicalLocale(value: string): string | undefined {

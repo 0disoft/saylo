@@ -43,8 +43,8 @@ unchanged npm packages.
 
 ## SSR and hydration
 
-- `hooks.server.ts` resolves the locale in the order query, cookie, `Accept-Language`, then the manifest base value, and stores it in that request's `locals`. It also sets the HTML `lang` from this value.
-- `(saylo)/+layout.server.ts` prepares translations with `createRequestI18n` from `virtual:saylo/server`. It returns boot as a JSON string and disposes the prepared instance in `finally`. The response uses `no-store`. The load reads the query locale directly so a query change during page navigation is processed again.
+- `hooks.server.ts` uses `resolveRequestLocale` with the app's query and cookie candidates, then `Accept-Language` and the manifest base locale. It stores the result in the request's `locals` and uses it for HTML `lang`.
+- `(saylo)/+layout.server.ts` uses `prepareRequestBoot` to select the route's catalog scope, produce ordinary or revision boot JSON, and dispose the temporary instance before returning. The response uses `no-store`. The load reads the query locale directly so a query change during page navigation is processed again.
 - `(saylo)/+layout.svelte` calls the same `createBootClient` helper as the generated SvelteKit starter. It passes a new instance through context so the server and first browser render use the same locale, catalogs, and time zone.
 - In `onMount`, the demo connects its boot instance to the bundled lazy source or the pinned HTTP release. Development without an HTTP release uses a layout-owned live source. The connection refreshes the manifest after attachment.
 - Layout teardown disposes the instance, cancels pending source attachment, and releases the development listeners.

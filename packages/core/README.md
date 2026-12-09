@@ -55,6 +55,30 @@ i18n.dispose();
 - `createServerI18n` prepares per-request SSR instances, and `serializeBootSnapshot(snapshot, { compact: true })` / `decodeBootSnapshot()` serialize and restore boot state (`saylo-boot-v2`).
 - `encodeCatalog()` and `decodeCatalog()` transport pre-parsed catalogs without reparsing ICU on the client. See [production catalog compaction](../../docs/production-catalogs.md).
 
+### Prepare a request from its route
+
+```js
+import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
+import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
+import { catalogNamespacesForRoute } from 'virtual:saylo/route-catalog-scopes';
+
+const { locale, format, boot } = await prepareRequestBoot({
+  catalogSource,
+  routeId,
+  catalogNamespacesForRoute,
+  locale: { candidates: [queryLocale ?? '', cookieLocale ?? ''],
+    acceptLanguage: request.headers.get('accept-language') },
+  signal: request.signal,
+  createServer: ({ catalogSource, ...options }) => createRequestI18n(options, catalogSource),
+});
+```
+
+For framework-independent use, supply your own namespace resolver and omit `createServer` to use `createServerI18n`. Pass a selected locale string if routing or middleware has already decided. Otherwise `resolveRequestLocale(manifest, policy)` checks app-ordered candidates, then HTTP preferences, then the manifest base locale or configured fallback.
+
+`prepareRequestBoot` returns HTML-safe boot data after disposing the temporary instance. Use `prepareRequestI18n` if rendering also needs `instance`. Register its `dispose` function with the request's render and error lifecycle.
+
+Restore `format === 'snapshot'` with `decodeBootSnapshot`. To prepare revision boot, pass the matching release's `catalogSource` and `revision`. The returned `format === 'revision'` uses `decodeRevisionBootSnapshot` and `hydrateRevisionI18n`. The Vite factory in the example carries the app's configured server defaults.
+
 ## Locale resolution
 
 `resolveLocale(candidates, supported, fallback)`, `parseAcceptLanguage(header)`, and `resolveAcceptLanguage(header, supported, fallback)` are exported from both `@0disoft/saylo-core` and `@0disoft/saylo-core/runtime`. Matching checks exact canonical BCP 47 tags first and widens only along parent tags, respecting `q=0` exclusions.

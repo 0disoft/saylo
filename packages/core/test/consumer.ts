@@ -23,6 +23,7 @@ import type { ArgumentType, CatalogOutcome, CatalogSchema, CatalogSource, Format
 import { createI18n as createRuntimeI18n, freezeCatalogs, resolveLocale, resolveAcceptLanguage, parseAcceptLanguage } from '@0disoft/saylo-core/runtime';
 import type { LanguagePreference } from '@0disoft/saylo-core';
 import { encodeCatalog, decodeCatalog, serializeBootSnapshot } from '@0disoft/saylo-core/runtime';
+import { prepareRequestBoot, prepareRequestI18n, resolveRequestLocale } from '@0disoft/saylo-core/runtime';
 import type { BootSnapshot, CompactCatalog } from '@0disoft/saylo-core/runtime';
 const compactContract = (catalog: ParsedCatalog, boot: BootSnapshot) => {
   const wire: CompactCatalog = encodeCatalog(catalog);
@@ -229,3 +230,21 @@ const restored = createI18n<AppSchema>({ catalogSource: source, initialSnapshot:
 restored.t('cart:items', { count: 1 });
 // @ts-expect-error SSR boot and parsed initial scope are mutually exclusive
 createI18n({ catalogSource: source, initialSnapshot: bootSnapshot, locale: 'ko', initialNamespaces: [], initialCatalogs: [] });
+
+async function requestPreparation() {
+  const options = { catalogSource: source, routeId: '/cart', locale: { candidates: ['ko'] },
+    catalogNamespacesForRoute: () => ['cart'] as const };
+  const prepared = await prepareRequestI18n<AppSchema>(options);
+  prepared.instance.t('cart:items', { count: 3 });
+  // @ts-expect-error request-scoped renderers retain typed keys and arguments
+  prepared.instance.t('cart:items');
+  prepared.dispose();
+  const boot = await prepareRequestBoot(options);
+  const serialized: string = boot.boot;
+  // @ts-expect-error data-only callers receive no disposable instance
+  void boot.instance;
+  // @ts-expect-error quality negotiation accepts a header string
+  resolveRequestLocale(source.readManifest(), { acceptLanguage: ['ko'] });
+  return serialized;
+}
+void requestPreparation;

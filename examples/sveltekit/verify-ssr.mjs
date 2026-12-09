@@ -49,8 +49,8 @@ try {
   const concurrent = await Promise.allSettled([
     request('ko', 'ko', { 'accept-language': 'en' }),
     request('en', 'en', { cookie: 'saylo-locale=ko' }),
-    request(undefined, 'en', { 'accept-language': 'en-GB' }),
-    request(undefined, 'ko', { cookie: 'saylo-locale=ko', 'accept-language': 'en' }),
+    request(undefined, 'en', { 'accept-language': 'en-GB' }, '/about'),
+    request(undefined, 'ko', { cookie: 'saylo-locale=ko', 'accept-language': 'en' }, '/about'),
   ]);
   for (const result of concurrent) if (result.status === 'rejected') throw result.reason;
   await request('EN', 'en');

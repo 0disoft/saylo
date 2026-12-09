@@ -1,4 +1,4 @@
-import { createRevisionI18n, serializeBootSnapshot, serializeRevisionBootSnapshot } from '@0disoft/saylo-core';
+import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
 import { catalogSource, createRequestI18n } from 'virtual:saylo/server';
 import { catalogNamespacesForRoute } from 'virtual:saylo/route-catalog-scopes';
 import type { LayoutServerLoad } from './$types';
@@ -9,22 +9,15 @@ export const load: LayoutServerLoad = async ({ locals, url, route, request, setH
   url.searchParams.get('locale');
   setHeaders({ 'cache-control': 'no-store' });
   const release = locals.sayloRelease;
-  const source = release?.catalogSource ?? catalogSource;
-  const scope = { locale: locals.locale, initialNamespaces: catalogNamespacesForRoute(route.id, source.readManifest().availableNamespaces) };
+  const scope = { catalogSource: release?.catalogSource ?? catalogSource, locale: locals.locale, routeId: route.id,
+    catalogNamespacesForRoute, ...(release ? { signal: request.signal } : {}) };
   const revision = release?.catalogRevision;
-  if (release && revision) {
-    const instance = await createRevisionI18n<AppSchema>({ ...scope, revision, signal: request.signal });
-    try {
-      return { sayloBoot: serializeRevisionBootSnapshot(instance.getRevisionBootSnapshot()), sayloBootFormat: 'revision' as const,
-        sayloLocale: scope.locale, sayloRoute: route.id, sayloManifestUrl: release.manifestUrl };
-    } finally { instance.dispose(); }
-  }
-  const instance = release ? await createRequestI18n<AppSchema>({ ...scope, signal: request.signal }, source)
-    : await createRequestI18n<AppSchema>(scope);
-  try {
-    const boot = instance.getBootSnapshot();
-    return { sayloBoot: serializeBootSnapshot(boot), sayloLocale: boot.locale, sayloRoute: route.id,
-      ...(release ? { sayloManifestUrl: release.manifestUrl } : {}) };
-  }
-  finally { instance.dispose(); }
+  const prepared = await prepareRequestBoot<AppSchema>({ ...scope, ...(revision ? { revision } : {
+    createServer: ({ catalogSource, ...options }) => createRequestI18n<AppSchema>(options, catalogSource),
+  }) });
+  const data = { sayloBoot: prepared.boot, sayloLocale: prepared.locale, sayloRoute: route.id };
+  if (prepared.format === 'revision' && release)
+    return { ...data, sayloBootFormat: 'revision' as const, sayloManifestUrl: release.manifestUrl };
+  return { ...data,
+    ...(release ? { sayloManifestUrl: release.manifestUrl } : {}) };
 };
