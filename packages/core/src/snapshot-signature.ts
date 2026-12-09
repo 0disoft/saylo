@@ -17,10 +17,20 @@ export function catalogSignature(catalog: ParsedCatalog): string {
   return signature;
 }
 
-/** Preserve the content-based signature while reusing immutable catalog fragments. */
+export interface LoadedSignature {
+  readonly scope: string;
+  readonly catalogs: readonly string[];
+}
+
+/** Keep exact catalog fragments separate to avoid copying the active scope on each refresh. */
 export function createLoadedSignature(manifest: CatalogManifest, locale: string,
-  namespaces: readonly string[], catalogs: readonly ParsedCatalog[], pseudoLocale?: PseudoLocaleMode): string {
+  namespaces: readonly string[], catalogs: readonly ParsedCatalog[], pseudoLocale?: PseudoLocaleMode): LoadedSignature {
   const scope = JSON.stringify([locale, manifest.availableLocales, manifest.availableNamespaces, namespaces,
     ...(pseudoLocale ? [pseudoLocale] : [])]);
-  return `${scope.slice(0, -1)},[${catalogs.map(catalogSignature).join(',')}]]`;
+  return { scope, catalogs: catalogs.map(catalogSignature) };
+}
+
+export function sameLoadedSignature(left: LoadedSignature, right: LoadedSignature): boolean {
+  return left.scope === right.scope && left.catalogs.length === right.catalogs.length &&
+    left.catalogs.every((catalog, index) => catalog === right.catalogs[index]);
 }

@@ -124,6 +124,6 @@ test('disabled mode performs no product transforms and optimizer instrumentation
   assert.ok(disabled.plugin.load(resolved).includes('clientStagesEnabled = false'));
   disabled.assertTransformed();
   const active = clientStagePlugins(true);
-  assert.throws(() => active.optimizer.transform(code.replace('return freeze({ ...outcome, key: { ...key } });', 'return outcome;'), url.pathname), /acceptance split/);
+  assert.throws(() => active.optimizer.transform(code.replace('return immutableSnapshot({ ...outcome, key: { ...key } });', 'return outcome;'), url.pathname), /acceptance split/);
   assert.equal(active.optimizerTransformed.size, 0);
 });

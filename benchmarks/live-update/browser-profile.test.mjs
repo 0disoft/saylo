@@ -79,15 +79,15 @@ test('acceptance transform preserves valid, stale, payload and schema behavior a
   const outcome = { sessionId: 'test', key, status: 'present', catalogVersion: 1, namespaceSchemaFingerprint: fingerprint, catalog: received };
   beginBrowserSample('locale-add');
   const accepted = instrumented.acceptOutcome(manifest, key, outcome);
+  const { snapshot } = instrumented.createLoadedSnapshot(manifest, 'en', ['bench'], [accepted], 'UTC',
+    () => ({ t: () => 'ready' }), 0);
   measureBrowserStage('decodeMs', () => {});
   measureBrowserStage('freezeMs', () => {});
-  measureBrowserStage('snapshotMs', () => {
-    measureBrowserStage('translatorMs', () => {});
-    measureBrowserStage('signatureMs', () => {});
-  });
   const sample = finishBrowserSample(1000);
   validateLocaleBrowserStages(sample, 1000);
-  for (const metric of ['acceptMs', 'acceptCheckMs', 'acceptFreezeMs']) assert.equal(sample.calls[metric], 1);
+  for (const metric of ['acceptMs', 'acceptCheckMs', 'acceptFreezeMs', 'snapshotMs', 'translatorMs', 'signatureMs'])
+    assert.equal(sample.calls[metric], 1);
+  assert.equal(snapshot.t('bench:probe'), 'ready');
   assert.deepEqual(accepted, original.acceptOutcome(originalManifest, key, outcome));
   assert.ok(Object.isFrozen(accepted) && Object.isFrozen(accepted.key) && Object.isFrozen(accepted.catalog.messages));
   assert.ok(Object.isFrozen(accepted.catalog.messages.probe.ast) && Object.isFrozen(accepted.catalog.messages.probe.ast[0].location.start));

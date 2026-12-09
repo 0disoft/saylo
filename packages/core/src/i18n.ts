@@ -10,6 +10,8 @@ import { captureErrorPolicy } from './translation-policy.js';
 import { createSnapshotPublisher } from './snapshot-publisher.js';
 import { readPseudoLocale } from './pseudo-locale.js';
 import { createDevSchemaRecovery } from './dev-schema-recovery.js';
+import { createLoadedTranslator } from './translator.js';
+import { sameLoadedSignature, type LoadedSignature } from './snapshot-signature.js';
 import type { PseudoLocaleMode } from './pseudo-locale.js';
 import type { CatalogOutcome, CatalogPrefetchOptions, CreateI18nOptions, PrefetchingI18n, I18nRequestOptions } from './loading-types.js';
 import type { Schema, StoreSnapshot, Translate, TranslateParts } from './types.js';
@@ -69,8 +71,9 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
   const formatter = createTextFormatter(timeZone);
   const policy = captureErrorPolicy(options);
   const recovery = createDevSchemaRecovery(options.devSchemaRecovery);
+  const translator = createLoadedTranslator<S>(baseLocale, timeZone, formatter, fallbackLocales, policy);
   const boot = createLoadedSnapshot<S>(manifest, desiredLocale, [...desiredNamespaces].sort(),
-    initialKeys.map(key => initial.get(keyId(key))!), timeZone, formatter, decoded?.stateRevision ?? 0, fallbackLocales, policy, pseudoLocale, recovery);
+    initialKeys.map(key => initial.get(keyId(key))!), timeZone, translator, decoded?.stateRevision ?? 0, policy, pseudoLocale, recovery);
   recovery?.activate(boot.snapshot.t);
   const snapshots = createSnapshotPublisher(boot.snapshot, current => {
     recovery?.activate(current.t);
@@ -165,14 +168,14 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
     return true;
   }
 
-  function commitSnapshot(snapshot: StoreSnapshot<S>, nextSignature: string): AggregateError | undefined {
-    if (nextSignature === signature) return;
+  function commitSnapshot(snapshot: StoreSnapshot<S>, nextSignature?: LoadedSignature): AggregateError | undefined {
+    if (!nextSignature) return;
     signature = nextSignature;
     planned = snapshot;
     return snapshots.publish(snapshot);
   }
 
-  function publish(snapshot: StoreSnapshot<S>, nextSignature: string) {
+  function publish(snapshot: StoreSnapshot<S>, nextSignature?: LoadedSignature) {
     const loaded = new Set(snapshot.loadedNamespaces);
     const ready = [...waiters].filter(w => w.kind === 'refresh' ||
       (w.kind === 'locale' ? w.value === snapshot.locale : w.kind === 'namespaces'
@@ -194,14 +197,15 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       const outcomes = await Promise.all(keys.map(key => loader.load(key)));
       if (disposed || epoch !== generation) return;
       if (syncManifest()) return;
-      const candidate = createLoadedSnapshot<S>(manifest, locale, namespaces, outcomes, timeZone, formatter,
-        snapshots.getSnapshot().stateRevision, fallbackLocales, policy, pseudoLocale, recovery);
-      const snapshot = candidate.signature === signature ? candidate.snapshot :
+      const candidate = createLoadedSnapshot<S>(manifest, locale, namespaces, outcomes, timeZone, translator,
+        snapshots.getSnapshot().stateRevision, policy, pseudoLocale, recovery);
+      const unchanged = sameLoadedSignature(candidate.signature, signature);
+      const snapshot = unchanged ? candidate.snapshot :
         Object.freeze({ ...candidate.snapshot, stateRevision: nextRevision(snapshots.getSnapshot().stateRevision) });
       staleRetries = 0;
       committedManifest = manifest;
       committedOutcomes = outcomes;
-      publish(snapshot, candidate.signature);
+      publish(snapshot, unchanged ? undefined : candidate.signature);
       loader.trim();
     } catch (error) {
       if (disposed || epoch !== generation) return;
@@ -271,7 +275,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       const next = readPseudoLocale(mode);
       if (next === pseudoLocale) return;
       const candidate = createLoadedSnapshot<S>(committedManifest, planned.locale, planned.loadedNamespaces,
-        committedOutcomes, timeZone, formatter, nextRevision(planned.stateRevision), fallbackLocales, policy, next, recovery);
+        committedOutcomes, timeZone, translator, nextRevision(planned.stateRevision), policy, next, recovery);
       pseudoLocale = next;
       const error = commitSnapshot(candidate.snapshot, candidate.signature);
       if (error) throw error;

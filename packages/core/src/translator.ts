@@ -7,7 +7,8 @@ import { InvalidArgumentError, NamespaceNotLoadedError, UnknownMessageError } fr
 import { captureErrorPolicy, formatErrorFallback, missingKeyFallback } from './translation-policy.js';
 import { readPseudoLocale } from './pseudo-locale.js';
 import type { BoundSchemaRecovery } from './dev-schema-recovery.js';
-import type { CatalogSchema, MessageSchema, ParsedCatalog, Schema, Translate, TranslateParts, Translator, TranslatorOptions } from './types.js';
+import type { PseudoLocaleMode } from './pseudo-locale.js';
+import type { CatalogSchema, MessageSchema, ParsedCatalog, Schema, Translate, TranslateParts, TranslationErrorPolicy, Translator, TranslatorOptions } from './types.js';
 
 function catalogError(catalog: ParsedCatalog, code: 'DUPLICATE_CATALOG' | 'LOCALE_MISMATCH' | 'NAMESPACE_MISMATCH', message: string): never {
   throw new CatalogError([{ code, message, sourceName: catalog.sourceName, locale: catalog.locale, namespace: catalog.namespace }]);
@@ -63,13 +64,20 @@ export function createBoundTranslator<S extends Schema = Schema>(options: Transl
   if (!first) throw new RangeError('A translator requires at least one base catalog.');
   const baseLocale = first.locale;
   const timeZone = new Intl.DateTimeFormat('en', { timeZone: options.timeZone ?? 'UTC' }).resolvedOptions().timeZone;
-  const baseCatalogs = new Map<string, ParsedCatalog>();
-  const baseSchemas = new Map<string, CatalogSchema>();
   const fallbackLocales = normalizeFallbackLocales(options.fallbackLocales);
   const messageLocales = fallbackLocaleChain(locale, fallbackLocales, baseLocale);
   // The terminal base catalog is already the final lookup. Only its own selected
   // locale historically allowed a same-locale override in `translations`.
   const translationLocales = locale === baseLocale ? messageLocales : messageLocales.slice(0, -1);
+  const prepared = prepareCatalogs(bases, suppliedTranslations, baseLocale, translationLocales);
+  return bindTranslator<S>(prepared, locale, baseLocale, timeZone, sharedFormat ?? createTextFormatter(timeZone),
+    captureErrorPolicy(options), pseudoLocale, recovery);
+}
+
+function prepareCatalogs(bases: readonly ParsedCatalog[], suppliedTranslations: readonly ParsedCatalog[],
+  baseLocale: string, translationLocales: readonly string[]) {
+  const baseCatalogs = new Map<string, ParsedCatalog>();
+  const baseSchemas = new Map<string, CatalogSchema>();
   const messageLocaleSet = new Set(translationLocales);
   const translations = new Map<string, Map<string, ParsedCatalog>>();
   for (const catalog of bases) {
@@ -89,8 +97,37 @@ export function createBoundTranslator<S extends Schema = Schema>(options: Transl
     validateTranslation(schema, catalog);
     localeCatalogs.set(catalog.namespace, catalog);
   }
-  const format = sharedFormat ?? createTextFormatter(timeZone);
-  const policy = captureErrorPolicy(options);
+  return { baseCatalogs, baseSchemas, translations, translationLocales };
+}
+
+/** Reuse lookup tables for the latest scope of immutable, accepted loader outcomes. */
+export function createLoadedTranslator<S extends Schema>(baseLocale: string, timeZone: string,
+  format: ReturnType<typeof createTextFormatter>, fallbackLocales: readonly string[], policy?: TranslationErrorPolicy) {
+  let previous: { locale: string; catalogs: readonly ParsedCatalog[]; prepared: ReturnType<typeof prepareCatalogs> } | undefined;
+  return (locale: string, catalogs: readonly ParsedCatalog[], pseudoLocale?: PseudoLocaleMode, recovery?: BoundSchemaRecovery) => {
+    const cached = previous;
+    let prepared: ReturnType<typeof prepareCatalogs>;
+    if (cached && cached.locale === locale && cached.catalogs.length === catalogs.length &&
+        catalogs.every((catalog, index) => catalog === cached.catalogs[index])) {
+      prepared = cached.prepared;
+    } else {
+      const bases = catalogs.filter(catalog => catalog.locale === baseLocale);
+      if (!bases.length) { previous = undefined; return; }
+      const translationLocales = fallbackLocaleChain(locale, fallbackLocales, baseLocale).filter(value => value !== baseLocale);
+      const selected = new Set(translationLocales);
+      const translations = catalogs.filter(catalog => selected.has(catalog.locale));
+      // Cache a configuration only after the whole scope validates.
+      prepared = prepareCatalogs(bases, translations, baseLocale, translationLocales);
+      previous = { locale, catalogs, prepared };
+    }
+    // Pseudo mode and recovery history still belong to this snapshot.
+    return bindTranslator<S>(prepared, locale, baseLocale, timeZone, format, policy, pseudoLocale, recovery);
+  };
+}
+
+function bindTranslator<S extends Schema>({ baseCatalogs, baseSchemas, translations, translationLocales }: ReturnType<typeof prepareCatalogs>,
+  locale: string, baseLocale: string, timeZone: string, format: ReturnType<typeof createTextFormatter>,
+  policy?: TranslationErrorPolicy, pseudoLocale?: PseudoLocaleMode, recovery?: BoundSchemaRecovery): Translator<S> {
   const formatFailures = policy?.onFormatError ? new WeakSet<object>() : undefined;
   let formatText: (...args: Parameters<typeof format>) => ReturnType<typeof format> = format;
   let formatParts: typeof format.parts = format.parts;

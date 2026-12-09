@@ -26,7 +26,6 @@ const stages = [
   ['packages/vite/dist/catalog-patch.js', 'applyCatalogPatch', 'patchMs'],
   ['packages/vite/dist/freeze.js', 'freezeCatalogs', 'freezeMs'],
   ['packages/core/dist/loading-registry.js', 'createLoadedSnapshot', 'snapshotMs'],
-  ['packages/core/dist/translator.js', 'createBoundTranslator', 'translatorMs'],
 ];
 
 // Benchmark-only Vite transforms; published sources and dist files stay intact.
@@ -58,6 +57,9 @@ export function browserStagePlugin(enabled, mode = 'edit', { probeSpecifier = vi
         if (next.split(declaration).length !== 2) throw new Error(`Missing or ambiguous browser probe boundary: ${name}`);
         next = next.replace(declaration, `function __bench_${name}(`);
         if (metric === 'snapshotMs') {
+          const translation = /const bound = ([\s\S]*?);\r?\n/;
+          if (!translation.test(next)) throw new Error('Missing browser translator probe boundary.');
+          next = next.replace(translation, (_, expression) => `const bound = measureBrowserStage('translatorMs', () => (${expression}));\n`);
           const signature = /const signature = ([\s\S]*?);\r?\n/;
           if (!signature.test(next)) throw new Error('Missing browser signature probe boundary.');
           next = next.replace(signature, (_, expression) => `const signature = measureBrowserStage('signatureMs', () => (${expression}));\n`);

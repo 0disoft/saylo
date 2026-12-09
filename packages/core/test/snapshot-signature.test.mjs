@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseCatalog } from '@0disoft/saylo-core';
 import { freeze } from '../dist/diagnostics.js';
-import { createLoadedSignature } from '../dist/snapshot-signature.js';
+import { createLoadedSignature, sameLoadedSignature } from '../dist/snapshot-signature.js';
 
 const manifest = { availableLocales: ['en', 'ko'], availableNamespaces: ['common'] };
 const catalog = text => parseCatalog(text, { locale: 'ko', namespace: 'common' });
@@ -12,10 +12,10 @@ const legacy = (locale, namespaces, catalogs) => JSON.stringify([locale, manifes
 
 test('fragment composition preserves exact signatures for empty scopes and escaped literal IDs/text', () => {
   const catalogs = [catalog('{"z":"quote \\" and newline \\n","__proto__":"한글 👋","a":"{name}"}')];
-  for (const scope of [[], ['common']]) for (const records of [[], catalogs]) {
-    assert.equal(createLoadedSignature(manifest, 'en', scope, records), legacy('en', scope, records));
+  for (const locale of ['en', 'ko']) for (const scope of [[], ['common']]) for (const records of [[], catalogs]) {
+    const { scope: signature, catalogs: fragments } = createLoadedSignature(manifest, locale, scope, records);
+    assert.equal(`${signature.slice(0, -1)},[${fragments.join(',')}]]`, legacy(locale, scope, records));
   }
-  assert.equal(createLoadedSignature(manifest, 'ko', ['common'], catalogs), legacy('ko', ['common'], catalogs));
 });
 
 test('trusted immutable catalogs reuse key enumeration, mutable and shallow-frozen catalogs do not', () => {
@@ -25,23 +25,25 @@ test('trusted immutable catalogs reuse key enumeration, mutable and shallow-froz
   enumerations = 0;
   const first = createLoadedSignature(manifest, 'ko', ['common'], [trusted]);
   assert.equal(enumerations, 1);
-  assert.equal(createLoadedSignature(manifest, 'ko', ['common'], [trusted]), first);
+  assert.ok(sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], [trusted]), first));
   assert.equal(enumerations, 1);
 
   const shallow = Object.freeze({ locale: 'ko', namespace: 'common', messages: { title: { source: 'old' } } });
   const before = createLoadedSignature(manifest, 'ko', ['common'], [shallow]);
   shallow.messages.title.source = 'new';
-  assert.notEqual(createLoadedSignature(manifest, 'ko', ['common'], [shallow]), before);
+  assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], [shallow]), before));
 });
 
 test('equivalent replacement and positions stay no-op while text, keys and scope still change identity', () => {
   const original = catalog('{"a":"A","b":"B"}');
   const reordered = catalog('{\n "b":"B", "a":"A"\n}');
   const first = createLoadedSignature(manifest, 'ko', ['common'], [original]);
-  assert.equal(createLoadedSignature(manifest, 'ko', ['common'], [reordered]), first);
+  assert.ok(sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], [reordered]), first));
   for (const changed of [catalog('{"a":"changed","b":"B"}'), catalog('{"a":"A"}')])
-    assert.notEqual(createLoadedSignature(manifest, 'ko', ['common'], [changed]), first);
-  assert.notEqual(createLoadedSignature(manifest, 'en', ['common'], [original]), first);
-  assert.notEqual(createLoadedSignature(manifest, 'ko', [], [original]), first);
-  assert.notEqual(createLoadedSignature({ ...manifest, availableLocales: ['en', 'ja', 'ko'] }, 'ko', ['common'], [original]), first);
+    assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], [changed]), first));
+  assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'en', ['common'], [original]), first));
+  assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'ko', [], [original]), first));
+  assert.ok(!sameLoadedSignature(createLoadedSignature({ ...manifest, availableLocales: ['en', 'ja', 'ko'] }, 'ko', ['common'], [original]), first));
+  assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], [original], 'accent'), first));
+  assert.ok(!sameLoadedSignature(createLoadedSignature(manifest, 'ko', ['common'], []), first));
 });

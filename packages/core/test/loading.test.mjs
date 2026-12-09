@@ -796,6 +796,41 @@ test('lazy scope publishes atomically, retains old translators, and reuses loade
   assert.ok(Object.isFrozen(after.loadedNamespaces));
 });
 
+test('reused lazy lookup keeps refreshes quiet and revalidates changed fallback catalogs', async t => {
+  const { i18n, change } = fixture(t, { locale: 'fr', fallbackLocales: ['en'],
+    onMissingKey: ({ key, locale }) => `${locale}:${key}` });
+  await i18n.loadNamespace('cart');
+  const before = i18n.getSnapshot();
+  const seen = [];
+  i18n.subscribe(snapshot => seen.push(snapshot));
+  assert.equal(before.t('cart:title'), 'Cart');
+  await i18n.refresh();
+  change('en', 'cart', 'Cart');
+  await i18n.refresh();
+  assert.equal(i18n.getSnapshot(), before);
+  assert.deepEqual(seen, []);
+
+  i18n.setPseudoLocale('accent');
+  const accent = i18n.getSnapshot();
+  assert.equal(accent.pseudoLocale, 'accent');
+  const accentedCart = accent.t('cart:title');
+  assert.notEqual(accentedCart, 'Cart');
+  assert.deepEqual(accent.tParts('cart:missing'), [{ type: 'text', value: 'fr:cart:missing' }]);
+  change('en', 'cart', 'Invalid {added}');
+  await assert.rejects(i18n.refresh(), error => error.diagnostics?.[0]?.code === 'UNKNOWN_ARGUMENT');
+  assert.equal(i18n.getSnapshot(), accent);
+  assert.deepEqual(seen, [accent]);
+  change('en', 'cart', 'Basket');
+  await i18n.refresh();
+  assert.notEqual(i18n.t('cart:title'), accentedCart);
+  i18n.setPseudoLocale();
+  assert.equal(i18n.t('cart:title'), 'Basket');
+  assert.equal(i18n.t('common:title'), 'Français');
+  assert.equal(before.t('cart:title'), 'Cart');
+  assert.equal(accent.t('cart:title'), accentedCart);
+  assert.deepEqual(seen.map(snapshot => snapshot.stateRevision), [1, 2, 3].map(offset => before.stateRevision + offset));
+});
+
 test('route prefetch warms the fallback chain without publishing or changing the boot scope', async t => {
   const { i18n, calls } = fixture(t, { locale: 'fr', fallbackLocales: ['en'] });
   const before = i18n.getSnapshot();
