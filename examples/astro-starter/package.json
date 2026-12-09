@@ -1,0 +1,25 @@
+{
+  "name": "saylo-astro-starter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run typegen && astro dev",
+    "typegen": "saylo-typegen --config saylo.config.json",
+    "check": "npm run typegen && saylo check --config saylo.config.json && astro check",
+    "build": "npm run check && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@0disoft/saylo-core": "file:./vendor/saylo-core.tgz",
+    "astro": "7"
+  },
+  "devDependencies": {
+    "@0disoft/saylo-typegen": "file:./vendor/saylo-typegen.tgz",
+    "@0disoft/saylo-vite": "file:./vendor/saylo-vite.tgz",
+    "@astrojs/check": "^0.9",
+    "typescript": "6"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}

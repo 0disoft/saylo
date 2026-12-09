@@ -1,0 +1,37 @@
+---
+import type { PageSeo } from '../lib/articles';
+import type { Locale } from '../lib/locales';
+
+interface Props {
+  locale: Locale;
+  title: string;
+  description: string;
+  seo: PageSeo;
+}
+const { locale, title, description, seo } = Astro.props;
+---
+
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={seo.url} />
+    {seo.alternates.map(link => <link rel="alternate" hreflang={link.locale} href={link.url} />)}
+  </head>
+  <body>
+    <main><slot /></main>
+  </body>
+</html>
+
+<style is:global>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.65; }
+  body { margin: 0; }
+  main { max-inline-size: 66ch; margin-inline: auto; padding: clamp(1.25rem, 5vw, 4rem); }
+  header { margin-block-end: 2rem; }
+  h1, h2 { line-height: 1.2; overflow-wrap: anywhere; }
+  h1 { font-size: clamp(2rem, 5vw, 3rem); }
+  a { text-underline-offset: 0.15em; }
+</style>

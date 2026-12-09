@@ -1,0 +1,30 @@
+---
+import type { GetStaticPaths, InferGetStaticPropsType } from 'astro';
+import LanguageLinks from '../../components/LanguageLinks.astro';
+import SiteLayout from '../../layouts/SiteLayout.astro';
+import { getPublishedSite } from '../../lib/articles';
+import { getLabels } from '../../lib/labels';
+
+export const getStaticPaths = (async () => {
+  const { localePages } = await getPublishedSite();
+  return localePages.map(page => ({ params: { locale: page.locale }, props: { page } }));
+}) satisfies GetStaticPaths;
+
+type Props = InferGetStaticPropsType<typeof getStaticPaths>;
+const { page } = Astro.props;
+const labels = await getLabels(page.locale);
+---
+
+<SiteLayout locale={page.locale} title={labels.siteTitle} description={labels.siteDescription} seo={page.seo}>
+  <header>
+    <h1>{labels.siteTitle}</h1>
+    <p>{labels.siteDescription}</p>
+    <LanguageLinks label={labels.languageLabel} links={page.seo.alternates} current={page.locale} />
+  </header>
+  {page.articles.map(({ entry, url }) => (
+    <section>
+      <h2><a href={new URL(url).pathname}>{entry.data.title}</a></h2>
+      <p>{entry.data.description}</p>
+    </section>
+  ))}
+</SiteLayout>

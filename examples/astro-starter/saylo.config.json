@@ -1,0 +1,9 @@
+{
+  "format": "saylo-project/v1",
+  "localesDir": "locales",
+  "baseLocale": "en",
+  "timeZone": "UTC",
+  "checkLocales": ["ko", "ja"],
+  "requireCompleteTranslations": true,
+  "typegen": { "outFile": "src/lib/generated.d.ts" }
+}

@@ -11,6 +11,8 @@ Saylo updates translation text in place during development when you edit locale 
 - **Framework adapters & SSR**: First-class bindings for React 19, Svelte 5, and Vue 3, plus per-request SSR, hydration guards, and a Nuxt 4 pilot.
 - **Production & translation workflows**: Selective key pruning, lazy catalog chunks, HTTP catalog releases, PO/XLIFF 2.0 exchange, and a local review UI.
 
+The [Astro content starter](examples/astro-starter/README.md) generates translated article URLs, language links, and a sitemap.
+
 ## Quick start
 
 ### 1. Install

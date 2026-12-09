@@ -1,0 +1,27 @@
+---
+import { languageName } from '../lib/labels';
+import type { LocalizedUrl } from '../lib/articles';
+import type { Locale } from '../lib/locales';
+
+interface Props {
+  label: string;
+  links: readonly LocalizedUrl[];
+  current?: Locale;
+}
+const { label, links, current } = Astro.props;
+---
+
+<nav aria-label={label}>
+  <ul>
+    {links.map(({ locale, url }) => (
+      <li><a href={new URL(url).pathname} hreflang={locale} lang={locale} aria-current={locale === current ? 'page' : undefined}>
+        {languageName(locale)}
+      </a></li>
+    ))}
+  </ul>
+</nav>
+
+<style>
+  ul { display: flex; flex-wrap: wrap; gap: 1rem; list-style: none; margin: 0; padding: 0; }
+  a[aria-current="page"] { font-weight: 700; }
+</style>

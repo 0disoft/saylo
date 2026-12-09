@@ -1,0 +1,15 @@
+---
+import LanguageLinks from '../components/LanguageLinks.astro';
+import SiteLayout from '../layouts/SiteLayout.astro';
+import { getPublishedSite } from '../lib/articles';
+import { getLabels } from '../lib/labels';
+
+const { home, localePages } = await getPublishedSite();
+const labels = await getLabels('en');
+---
+
+<SiteLayout locale="en" title={labels.siteTitle} description={labels.siteDescription} seo={home}>
+  <h1>{labels.siteTitle}</h1>
+  <p>{labels.siteDescription}</p>
+  <LanguageLinks label={labels.languageLabel} links={localePages} />
+</SiteLayout>

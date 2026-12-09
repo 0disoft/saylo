@@ -10,6 +10,7 @@ const templates = {
   react: ['style.css', 'main.tsx', 'App.tsx'],
   svelte: ['style.css', 'main.ts', 'App.svelte', 'SelectedLocale.svelte'],
   vue: ['main.ts', 'App.vue'],
+  astro: ['.gitignore', 'package.json', 'astro.config.mjs', 'tsconfig.json', 'saylo.config.json', 'README.md', 'locales', 'src'],
 };
 export async function prepareLocalStarter(framework, destination) {
   assert.ok(Object.hasOwn(templates, framework), 'Choose a supported local starter framework.');
@@ -32,11 +33,11 @@ export async function prepareLocalStarter(framework, destination) {
   const npmCli = process.env.npm_execpath;
   assert.ok(npmCli, `Run with npm run prepare:starter:${framework}.`);
   await mkdir(root, { recursive: true });
-  const files = ['.gitignore', 'package.json', 'vite.config.mjs', 'tsconfig.json', 'index.html',
-    'i18n.ts', 'demo-messages.ts', 'README.md', 'locales', ...templates[framework]];
+  const files = framework === 'astro' ? templates.astro : ['.gitignore', 'package.json', 'vite.config.mjs', 'tsconfig.json',
+    'index.html', 'i18n.ts', 'demo-messages.ts', 'README.md', 'locales', ...templates[framework]];
   for (const file of files) await cp(path.join(repository, `examples/${framework}-starter`, file), path.join(root, file), { recursive: true });
   const vendor = path.join(root, 'vendor'); await mkdir(vendor);
-  const names = ['core', framework, 'vite', 'typegen'];
+  const names = framework === 'astro' ? ['core', 'vite', 'typegen'] : ['core', framework, 'vite', 'typegen'];
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !['npm_config_allow_scripts', 'node_path'].includes(key.toLowerCase())));
   const { stdout } = await promisify(execFile)(process.execPath, [npmCli, 'pack',
