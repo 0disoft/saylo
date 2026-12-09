@@ -11,10 +11,7 @@ import { getLabels } from '../../../lib/labels';
 
 export const getStaticPaths = (async () => {
   const { articles } = await getPublishedSite();
-  return articles.map(article => {
-    const { locale, slug } = article.entry.data;
-    return { params: { locale, slug }, props: { article } };
-  });
+  return articles.map(article => ({ params: article.params, props: { article } }));
 }) satisfies GetStaticPaths;
 
 type Props = InferGetStaticPropsType<typeof getStaticPaths>;
@@ -30,7 +27,7 @@ const ads = article.entry.data.ads === false ? null : articleAds;
     {ads && <ArticleAdHead {ads} />}
   </Fragment>
   <header>
-    <a href={`/${locale}/`}>{labels.siteTitle}</a>
+    <a href={article.localeUrl}>{labels.siteTitle}</a>
     <LanguageLinks label={labels.languageLabel} links={article.seo.alternates} current={locale} />
   </header>
   <article>

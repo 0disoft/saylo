@@ -1,6 +1,5 @@
 import { createRequestI18n } from 'virtual:saylo/server';
 import type { AppSchema } from './generated';
-import type { Locale } from './locales';
 
 export const siteUiKeys = {
   siteTitle: 'common:siteTitle',
@@ -8,7 +7,7 @@ export const siteUiKeys = {
   languageLabel: 'common:languageLabel',
 } as const;
 
-export async function getLabels(locale: Locale) {
+export async function getLabels(locale: string) {
   const i18n = await createRequestI18n<AppSchema>({ locale, initialNamespaces: ['common'] });
   try {
     return {
@@ -21,6 +20,6 @@ export async function getLabels(locale: Locale) {
   }
 }
 
-export function languageName(locale: Locale) {
+export function languageName(locale: string) {
   return new Intl.DisplayNames(locale, { type: 'language' }).of(locale) ?? locale;
 }

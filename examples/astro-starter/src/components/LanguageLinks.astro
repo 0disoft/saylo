@@ -1,12 +1,11 @@
 ---
 import { languageName } from '../lib/labels';
 import type { LocalizedUrl } from '../lib/articles';
-import type { Locale } from '../lib/locales';
 
 interface Props {
   label: string;
   links: readonly LocalizedUrl[];
-  current?: Locale;
+  current?: string;
 }
 const { label, links, current } = Astro.props;
 ---

@@ -6,8 +6,7 @@ const escapeXml = (value: string) =>
   value.replace(/[&<>"']/g, character => xmlEscapes[character as keyof typeof xmlEscapes]);
 
 export const GET: APIRoute = async () => {
-  const { home, localePages, articles } = await getPublishedSite();
-  const pages = [home, ...localePages.map(page => page.seo), ...articles.map(article => article.seo)];
+  const { pages } = await getPublishedSite();
   const entries = pages.map(({ url, alternates }) => [
     '  <url>',
     `    <loc>${escapeXml(url)}</loc>`,

@@ -18,9 +18,24 @@ In PowerShell, set `$env:SAYLO_SITE_URL = 'https://www.example.com'` before runn
 
 Publish `dist/` at the origin root with directory-index routing. The starter writes a sitemap at `/sitemap.xml` and uses trailing slashes for page URLs.
 
+## Configure languages and URLs
+
+`saylo.config.json` sets the root page's language with `baseLocale` and adds publication languages through `checkLocales`. The order is the base language followed by the configured languages. If `checkLocales` is omitted, the starter includes its original English, Korean and Japanese locales. For each language, provide a UI catalog in `locales/<locale>/common.json`. The starter derives a lowercase URL prefix from the language tag, so `pt-BR` uses `/pt-br/` by default. The HTML language and `hreflang` retain the canonical tag `pt-BR`.
+
+To change the URL prefix or the article section, pass options to the existing `publicationRoutes` call in `astro.config.mjs`:
+
+```js
+const routes = publicationRoutes(config, {
+  localePrefixes: { 'pt-BR': 'br' },
+  articleSegment: 'guias',
+});
+```
+
+This example places a Portuguese article at `/br/guias/<slug>/`. Prefixes must be unique across the declared locales. Each prefix and article section takes one lowercase segment made of letters, numbers and hyphens. The root stays at `/`, and a locale index is published once that locale has at least one published article. Keep the defaults for existing `/en/`, `/ko/`, `/ja/`, and `/<locale>/articles/<slug>/` URLs. Set up host redirects before changing existing public URLs.
+
 ## Publish translations of an article
 
-Create one Markdown file per translation in `src/content/articles/`. Give translations of the same article the same `articleId`. Use a declared locale from `src/lib/locales.ts` and a language-specific slug. Slugs use Unicode letters, numbers and hyphens, with combining marks allowed after the first character of a segment.
+Create one Markdown file per translation in `src/content/articles/`. Give translations of the same article the same `articleId`. Use a declared locale from `saylo.config.json` and a language-specific slug. Slugs use Unicode letters, numbers and hyphens, with combining marks allowed after the first character of a segment.
 
 ```yaml
 ---
@@ -35,7 +50,7 @@ draft: false
 
 The locale and slug produce `/en/articles/kyoto-morning/`. Set `draft: false` once the translation is ready. Drafts and missing translations have no public URL, language switcher link, or sitemap entry. The article title, description, and body are rendered to static HTML. Saylo's `locales/<locale>/common.json` holds the shared UI messages.
 
-The article inventory generates page routes, self-canonical URLs, language switcher links and `hreflang` groups for both HTML and the sitemap. A different slug is allowed for each translation. When changing an already public address, configure its redirection on your host.
+The static build shares one publication index across route generation, self-canonical URLs, language switcher links and `hreflang` groups in HTML and the sitemap. A different slug is allowed for each translation.
 
 ## Review before publishing
 

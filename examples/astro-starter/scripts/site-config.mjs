@@ -7,6 +7,24 @@ export function siteOrigin(value) {
   return site.origin;
 }
 
+export function publicationRoutes(config, { articleSegment = 'articles', localePrefixes = {} } = {}) {
+  const locales = [...new Set([config.baseLocale, ...(config.checkLocales ?? ['en', 'ko', 'ja'])])];
+  const isSegment = value => typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+  if (!isSegment(articleSegment)) throw new Error('The article section must be one lowercase URL segment.');
+  for (const locale of Object.keys(localePrefixes)) {
+    if (!locales.includes(locale)) throw new Error(`URL prefix configured for undeclared locale: ${locale}`);
+  }
+  const used = new Set();
+  const prefixes = Object.fromEntries(locales.map(locale => {
+    const prefix = Object.hasOwn(localePrefixes, locale) ? localePrefixes[locale] : locale.toLowerCase();
+    if (!isSegment(prefix)) throw new Error(`Invalid URL prefix for locale: ${locale}`);
+    if (used.has(prefix)) throw new Error(`Duplicate locale URL prefix: ${prefix}`);
+    used.add(prefix);
+    return [locale, prefix];
+  }));
+  return { locales, defaultLocale: config.baseLocale, articleSegment, prefixes };
+}
+
 export function articleAds(env) {
   const provider = env.SAYLO_AD_PROVIDER;
   if (!provider || provider === 'off') return null;

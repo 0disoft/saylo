@@ -5,10 +5,10 @@ import { getPublishedSite } from '../lib/articles';
 import { getLabels } from '../lib/labels';
 
 const { home, localePages } = await getPublishedSite();
-const labels = await getLabels('en');
+const labels = await getLabels(home.locale);
 ---
 
-<SiteLayout locale="en" title={labels.siteTitle} description={labels.siteDescription} seo={home}>
+<SiteLayout locale={home.locale} title={labels.siteTitle} description={labels.siteDescription} seo={home}>
   <h1>{labels.siteTitle}</h1>
   <p>{labels.siteDescription}</p>
   <LanguageLinks label={labels.languageLabel} links={localePages} />

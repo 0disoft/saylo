@@ -83,15 +83,12 @@ export async function createPublicationReport(entries: readonly Article[]) {
   return { format: 'saylo-publication-report/v1', blocked, articles, uiApprovals };
 }
 
-let publicationCheck: Promise<void> | undefined;
-
-export function requirePublication(entries: readonly Article[]) {
-  return publicationCheck ??= createPublicationReport(entries).then(report => {
-    if (!report.blocked) return;
-    const issues = report.articles.filter(article => !article.draft && article.issues.length)
-      .map(article => `${article.articleId}/${article.locale} ${article.issues.join(', ')}`);
-    const ui = report.uiApprovals.entries.filter(entry => entry.status !== 'approved')
-      .map(entry => `${entry.locale} ${entry.namespace}:${entry.id} ${entry.status}`);
-    throw new Error(['Saylo publication check failed. Run npm run publication:report.', ...issues, ...ui].join('\n'));
-  });
+export async function requirePublication(entries: readonly Article[]) {
+  const report = await createPublicationReport(entries);
+  if (!report.blocked) return;
+  const issues = report.articles.filter(article => !article.draft && article.issues.length)
+    .map(article => `${article.articleId}/${article.locale} ${article.issues.join(', ')}`);
+  const ui = report.uiApprovals.entries.filter(entry => entry.status !== 'approved')
+    .map(entry => `${entry.locale} ${entry.namespace}:${entry.id} ${entry.status}`);
+  throw new Error(['Saylo publication check failed. Run npm run publication:report.', ...issues, ...ui].join('\n'));
 }

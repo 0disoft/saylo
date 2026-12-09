@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +52,7 @@ const adSense = {
   SAYLO_ADSENSE_SLOT: '0123456789',
 };
 
-async function verifyOutput(pages, ads = new Map()) {
+async function verifyOutput(pages, ads = new Map(), indexes = localePaths) {
   const dist = path.join(directory, 'dist');
   const files = await readdir(dist, { withFileTypes: true, recursive: true });
   const actual = files.filter(file => file.isFile() && file.name === 'index.html')
@@ -101,8 +101,9 @@ async function verifyOutput(pages, ads = new Map()) {
         assert.deepEqual(sitemapLinks.map(link => [link.getAttribute('hreflang'), link.getAttribute('href')]), expected, relative);
         const switcher = [...document.querySelectorAll('nav a[hreflang]')];
         assert.ok(switcher.every(link => link.getAttribute('href').startsWith('/')), 'Language links work in local preview.');
-        assert.deepEqual(switcher.map(link => [link.hreflang, link.href]), relative === '/' ? Object.entries(urls(localePaths)) : expected);
-        if (relative.includes('/articles/')) {
+        assert.deepEqual(switcher.map(link => [link.hreflang, link.href]), relative === '/' ? Object.entries(urls(indexes)) : expected);
+        if (relative !== '/' && relative !== indexes[locale]) {
+          assert.equal(document.querySelector('header > a')?.href, url(indexes[locale]), relative);
           assert.ok(document.querySelector('article p')?.textContent.trim(), relative);
           assert.equal(document.title, document.querySelector('article h1')?.textContent.trim(), relative);
         }
@@ -122,6 +123,70 @@ function pagesFor(morningPaths) {
     ...Object.entries(morningPaths).map(([locale, relative]) => [relative, { locale, paths: morningPaths }]),
     [jaArticle, { locale: 'ja', paths: { ja: jaArticle } }],
   ]);
+}
+
+async function verifyConfiguredRoutes() {
+  const project = path.join(directory, 'saylo.config.json');
+  const astro = path.join(directory, 'astro.config.mjs');
+  const sourceConfig = await readFile(project, 'utf8');
+  const sourceAstro = await readFile(astro, 'utf8');
+  const catalog = path.join(directory, 'locales/pt-BR');
+  const article = path.join(directory, 'src/content/articles/pt-BR');
+  const probe = path.join(directory, 'src/pages/test-published-index.json.ts');
+  const customIndexes = { 'pt-BR': '/br/', en: '/en/', ko: '/kr/', ja: '/ja/' };
+  const customMorning = { 'pt-BR': '/br/guias/manhã/', en: '/en/guias/kyoto-morning/', ko: '/kr/guias/교토-아침-산책/' };
+  const customJapan = '/ja/guias/雨の日の京都/';
+
+  try {
+    await mkdir(catalog);
+    const baseMessages = JSON.parse(await readFile(path.join(directory, 'locales/en/common.json'), 'utf8'));
+    await writeFile(path.join(catalog, 'common.json'), JSON.stringify({
+      ...baseMessages,
+      siteTitle: 'Caderno de viagens', siteDescription: 'Relatos de viagem', languageLabel: 'Idioma',
+    }));
+    await mkdir(article);
+    const sourceArticle = await readFile(path.join(directory, 'src/content/articles/en/kyoto-morning.md'), 'utf8');
+    await writeFile(path.join(article, 'morning.md'), sourceArticle.replace('locale: en', 'locale: pt-BR')
+      .replace('slug: kyoto-morning', 'slug: manhã'));
+    await writeFile(project, JSON.stringify({ ...JSON.parse(sourceConfig), baseLocale: 'pt-BR', checkLocales: ['en', 'ko', 'ja'] }));
+    await writeFile(astro, sourceAstro.replace('publicationRoutes(config)', `publicationRoutes(config, {
+      articleSegment: 'guias', localePrefixes: { 'pt-BR': 'br', ko: 'kr' },
+    })`));
+    await writeFile(probe, `import { getPublishedSite } from '../lib/articles';
+      export async function GET() {
+        const index = getPublishedSite();
+        const { pages } = await index;
+        return Response.json({ shared: index === getPublishedSite(), frozen: Object.isFrozen(pages) });
+      }`);
+    await npm(['run', 'build']);
+    await verifyOutput(new Map([
+      ['/', { locale: 'pt-BR', paths: {} }],
+      ...Object.entries(customIndexes).map(([locale, relative]) => [relative, { locale, paths: customIndexes }]),
+      ...Object.entries(customMorning).map(([locale, relative]) => [relative, { locale, paths: customMorning }]),
+      [customJapan, { locale: 'ja', paths: { ja: customJapan } }],
+    ]), new Map(), customIndexes);
+    assert.deepEqual(JSON.parse(await readFile(path.join(directory, 'dist/test-published-index.json'), 'utf8')),
+      { shared: true, frozen: true });
+    assert.match(await readFile(path.join(directory, 'dist/index.html'), 'utf8'), /<title>Caderno de viagens<\/title>/);
+    assert.equal(JSON.parse((await npm(['run', '--silent', 'site:audit', '--', '--strict'])).stdout).passed, true);
+    for (const [overrides, issue] of [
+      [`localePrefixes: { ko: 'en' }`, /Duplicate locale URL prefix/],
+      [`localePrefixes: { fr: 'fr' }`, /undeclared locale/],
+      [`articleSegment: 'nested/path'`, /one lowercase URL segment/],
+    ]) {
+      await writeFile(astro, sourceAstro.replace('publicationRoutes(config)', `publicationRoutes(config, { ${overrides} })`));
+      await assert.rejects(astroBuild(), error => issue.test(error.stderr + error.stdout));
+    }
+  } finally {
+    await writeFile(astro, sourceAstro);
+    await writeFile(project, sourceConfig);
+    await rm(probe, { force: true });
+    await rm(path.join(article, 'morning.md'), { force: true });
+    await rm(path.join(catalog, 'common.json'), { force: true });
+    // Empty locale directories can still be discovered by catalog validation.
+    await Promise.all([rmdir(catalog), rmdir(article)]);
+  }
+  console.log('[astro-starter] Configured BCP 47 locale, URL prefixes, shared build index and sitemap verified.');
 }
 
 const astroBuild = (settings, site = origin) => npm(['exec', '--offline', '--', 'astro', 'build'], site, settings);
@@ -389,6 +454,7 @@ try {
   await assert.rejects(npm(['exec', '--offline', '--', 'astro', 'build'], 'https://example.test/blog'),
     error => /Set SAYLO_SITE_URL/.test(error.stdout + error.stderr));
   console.log('[astro-starter] Duplicate routes, duplicate translations, invalid slugs, unknown locales and invalid origins rejected.');
+  await verifyConfiguredRoutes();
 } catch (error) {
   if (error.stdout) console.error(error.stdout.trim());
   if (error.stderr) console.error(error.stderr.trim());

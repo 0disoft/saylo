@@ -7,7 +7,7 @@ import { getLabels } from '../../lib/labels';
 
 export const getStaticPaths = (async () => {
   const { localePages } = await getPublishedSite();
-  return localePages.map(page => ({ params: { locale: page.locale }, props: { page } }));
+  return localePages.map(page => ({ params: page.params, props: { page } }));
 }) satisfies GetStaticPaths;
 
 type Props = InferGetStaticPropsType<typeof getStaticPaths>;
