@@ -196,6 +196,22 @@ try {
       assert.equal(JSON.parse(preview.stdout).changes.length, 7);
       const applied = await exec(process.execPath, [cli, 'init', '--apply', '--json'], { cwd: initialized, env: childEnv, windowsHide: true });
       assert.equal(JSON.parse(applied.stdout).writtenFiles.length, 7);
+      const doctorArgs = [cli, 'doctor', '--json'];
+      const diagnose = () => exec(process.execPath, doctorArgs, { cwd: initialized, env: childEnv, windowsHide: true });
+      const healthy = JSON.parse((await diagnose()).stdout);
+      assert.equal(healthy.format, 'saylo-doctor/v1');
+      assert.equal(healthy.ok, true);
+      assert.deepEqual(healthy.packages, packed.map(({ name, version }) => ({ name, status: 'installed', version }))
+        .sort((a, b) => a.name.localeCompare(b.name)));
+      assert.equal(healthy.typegen.status, 'current');
+      const generatedFile = path.join(initialized, 'src/saylo/generated.d.ts');
+      const declaration = await readFile(generatedFile, 'utf8');
+      const stale = declaration + '\n// stale declaration fixture\n';
+      await writeFile(generatedFile, stale);
+      await assert.rejects(diagnose(), error => error.code === 1 && JSON.parse(error.stdout).typegen.status === 'stale');
+      assert.equal(await readFile(generatedFile, 'utf8'), stale);
+      await writeFile(generatedFile, declaration);
+      console.log('[pack] Installed doctor found all Saylo packages and detected stale types without rewriting them.');
       await writeFile(path.join(initialized, 'index.html'), '<script type="module" src="/src/main.ts"></script>');
       await writeFile(path.join(initialized, 'src/main.ts'), `import { createAppI18n } from './saylo/i18n';
 const app = createAppI18n(); document.body.textContent = app.store.getSnapshot().t('saylo:greeting', { name: 'Packed' }); app.dispose();`);

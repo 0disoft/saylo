@@ -1,4 +1,5 @@
-import type { CatalogSchema } from '@0disoft/saylo-core';
+import { createBaseSchema } from '@0disoft/saylo-core';
+import type { CatalogSchema, ParsedCatalog } from '@0disoft/saylo-core';
 
 export type TypeSchema = Pick<CatalogSchema, 'namespace' | 'keys' | 'richTextTags'>;
 export interface TypeNamespace {
@@ -48,4 +49,8 @@ export function assembleTypes(fragments: readonly TypeNamespace[]): string {
 
 export function renderTypes(schemas: readonly TypeSchema[]): string {
   return assembleTypes(renderTypeNamespaces(schemas));
+}
+
+export function renderCatalogTypes(catalogs: readonly ParsedCatalog[], baseLocale: string): string {
+  return renderTypes(catalogs.filter(catalog => catalog.locale === baseLocale).map(createBaseSchema));
 }

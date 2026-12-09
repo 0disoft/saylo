@@ -210,6 +210,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
 try {
   const args = process.argv.slice(2);
   if (args[0] === 'init') await (await import('./init-cli.js')).runInit(args.slice(1));
+  else if (args[0] === 'doctor') await (await import('./doctor-cli.js')).runDoctor(args.slice(1));
   else if (args[0] === 'migrate') await (await import('./migrate-cli.js')).runMigration(args.slice(1));
   else if (args[0] === 'registry') await (await import('./message-registry-cli.js')).runMessageRegistry(args.slice(1));
   else if (args[0] === 'review') await (await import('./review-cli.js')).runReview(args.slice(1));

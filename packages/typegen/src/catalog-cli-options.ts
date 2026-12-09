@@ -1,11 +1,12 @@
 import { parseArgs } from 'node:util';
 
-export const catalogHelp = `Usage: saylo <init|migrate|registry|check|sync|snapshot|export|import|approve|refresh|review-report> [--config saylo.config.json] [--json]
+export const catalogHelp = `Usage: saylo <init|doctor|migrate|registry|check|sync|snapshot|export|import|approve|refresh|review-report> [--config saylo.config.json] [--json]
 
 Commands:
   migrate                   Convert one i18next JSON-v4 namespace; migrate --help lists options.
   registry                  Initialize stable IDs or convert legacy review files; see registry --help.
   init                      Preview existing Vite app integration; init --help lists its own options.
+  doctor                    Diagnose installed packages, project config, catalogs and generated types without writing.
   check                     Validate catalogs, contracts and translation completeness; never writes files.
   sync --dry-run            Preview missing keys, review work and retained orphan translations; never writes files.
   snapshot                  Print a JSON source-hash comparison checkpoint; optionally save with --out-file.
@@ -45,7 +46,7 @@ Options:
   --json                    Emit one machine-readable JSON result on stdout.
   --help, -h                Show help without reading files.
 
-Exit codes: check 0 clean/1 issues; sync/export/import/approve/refresh/review-report 0 ready/1 blocked; snapshot 0 valid/1 invalid catalogs.
+Exit codes: doctor/check 0 clean/1 issues; sync/export/import/approve/refresh/review-report 0 ready/1 blocked; snapshot 0 valid/1 invalid catalogs.
 All commands use exit 2 for usage/config/filesystem failures. init --apply creates a first catalog;
 only import --apply updates translations in existing catalogs.
 approve --apply writes only the reviews ledger. Import/snapshot never approve translations.

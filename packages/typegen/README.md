@@ -73,8 +73,13 @@ Both `@0disoft/saylo-vite` (`loadProjectConfig()`) and the `saylo` CLI read `say
 
 ### Project setup & migration
 
+- **Diagnose a project**: `npx --no-install saylo doctor` checks the Node.js version, the Saylo versions visible from the project, the shared JSON config, catalog contracts and completeness, and the configured declaration file. Add `--json` for a single `saylo-doctor/v1` report.
 - **Initialize a Vite app**: `npx saylo init --base-locale en` previews changes; add `--apply` to write files. See [init guide](../../docs/init.md) ([React](../../docs/init-react.md), [SvelteKit](../../docs/init-sveltekit.md)).
 - **Migrate from i18next**: `npx saylo migrate --from i18next --file namespace.json --locale en --namespace common --out-file out.json` (also exported programmatically as `migrateI18next` from `@0disoft/saylo-typegen/migrate`). See [migration guide](../../docs/migration.md) and [directory migration](../../docs/migration-directory.md).
+
+Doctor reads `saylo.config.json` in the current directory by default. Use `--config path/to/saylo.config.json` for another project config. Paths inside that config resolve from the config's directory. Doctor inspects local package manifests and compares the existing declaration to an in-memory render. It makes no changes and executes no app or Vite configuration. An optional `typegen` section is reported as `not-configured`.
+
+Exit codes are `0` for a healthy report, `1` for findings, and `2` for invalid command usage. Use `saylo check` for source baselines and review approvals. For browser and Vite sync diagnostics, see the [runtime support report](../../docs/support-report.md).
 
 ### Validation & baselines
 

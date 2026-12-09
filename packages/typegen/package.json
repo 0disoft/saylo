@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-typegen",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "type": "module",
   "description": "TypeScript declaration generator for Saylo base catalogs, usable as a CLI or worker.",
   "repository": {
@@ -65,11 +65,11 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/migrate.test.mjs test/migrate-directory.test.mjs test/catalog-po.test.mjs test/catalog-xliff.test.mjs test/message-registry.test.mjs test/catalog-review-report.test.mjs test/review-server.test.mjs test/review-page.test.mjs test/init.test.mjs test/typegen.test.mjs test/config.test.mjs test/catalog-cli.test.mjs test/catalog-import.test.mjs test/catalog-diff.test.mjs test/catalog-approvals.test.mjs test/catalog-refresh.test.mjs test/catalog-work-context.test.mjs test/catalog-output.test.mjs test/cli-cancellation.test.mjs test/review-write.test.mjs test/replace.test.mjs test/generator-race.test.mjs test/write.test.mjs test/worker.test.mjs test/output-lock.test.mjs",
+    "test": "node --test test/migrate.test.mjs test/migrate-directory.test.mjs test/catalog-po.test.mjs test/catalog-xliff.test.mjs test/message-registry.test.mjs test/catalog-review-report.test.mjs test/review-server.test.mjs test/review-page.test.mjs test/init.test.mjs test/typegen.test.mjs test/config.test.mjs test/catalog-cli.test.mjs test/doctor.test.mjs test/catalog-import.test.mjs test/catalog-diff.test.mjs test/catalog-approvals.test.mjs test/catalog-refresh.test.mjs test/catalog-work-context.test.mjs test/catalog-output.test.mjs test/cli-cancellation.test.mjs test/review-write.test.mjs test/replace.test.mjs test/generator-race.test.mjs test/write.test.mjs test/worker.test.mjs test/output-lock.test.mjs",
     "typecheck:consumers": "node test/generate-fixture.mjs && tsc -p test/tsconfig.json"
   },
   "dependencies": {
-    "@0disoft/saylo-core": "1.9.0",
+    "@0disoft/saylo-core": "1.10.0",
     "@babel/parser": "7",
     "saxes": "6.0.0"
   },

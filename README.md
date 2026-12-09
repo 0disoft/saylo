@@ -34,6 +34,8 @@ Use `@0disoft/saylo-svelte` or `@0disoft/saylo-vue` for Svelte 5 or Vue 3, and k
 
 ### 2. Add locale catalogs
 
+Run `npx --no-install saylo doctor` to check your installation, config, catalogs, and generated types. Use `--json` for CI. [Doctor options](packages/typegen/README.md#project-setup--migration)
+
 Store catalogs as `locales/<locale>/<namespace>.json` (for example, `locales/en/demo.json` and `locales/fr/demo.json`):
 
 ```json

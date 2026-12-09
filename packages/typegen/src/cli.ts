@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { createBaseSchema, createStore } from '@0disoft/saylo-core';
+import { createStore } from '@0disoft/saylo-core';
 import { scanCatalogs } from './catalog-files.js';
-import { renderTypes } from './render.js';
+import { renderCatalogTypes } from './render.js';
 import { writeGenerated } from './write.js';
 import { withOutputLock } from './output-lock.js';
 import { assertRichTextKeys, loadProjectConfig } from './config.js';
@@ -46,7 +46,7 @@ try {
       const catalogs = files.map(f => f.catalog);
       createStore({ baseLocale, locale: baseLocale, catalogs }).dispose();
       assertRichTextKeys(catalogs, baseLocale, config?.richText);
-      const source = renderTypes(catalogs.filter(c => c.locale === baseLocale).map(createBaseSchema));
+      const source = renderCatalogTypes(catalogs, baseLocale);
       return writeGenerated(outFile, source, undefined, { lock });
     });
     console.log(`[saylo:typegen] ${result}: ${outFile}`);
