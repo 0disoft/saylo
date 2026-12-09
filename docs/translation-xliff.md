@@ -47,6 +47,20 @@ A local roundtrip used the Docker image `weblate/weblate:2026.12.1.0` with Trans
 
 The downloaded file retained the existing explicit empty target and the pending state, and only the ICU change appeared in the import diff. Weblate's API reports both empty and pending as untranslated in this profile and rejects saving a new empty target as translated. Use a Saylo-supported editor to set new intentional empty targets. Approval is a separate Saylo step. [Weblate units API](https://docs.weblate.org/en/weblate-2026.12.1/api.html#units)
 
+### Crowdin
+
+Export one plain `.xliff` per target language and keep the paired checkpoint locally. In a file-based Crowdin project, upload the XLIFF as a source file. To seed an existing target, also upload it as translations for that language. In the editor, use **Download** to retrieve the original file format. Keep the full unit set in the download and match the languages to the original export. [Crowdin XLIFF 2.0](https://store.crowdin.com/xliff2.0) · [Upload files and translations](https://support.crowdin.com/uploading-files/) · [Download in the editor](https://support.crowdin.com/online-editor/)
+
+```sh
+npx --no-install saylo export --format xliff --locales fr --out-file fr.xliff --xliff-checkpoint fr.checkpoint.json
+npx --no-install saylo import --file fr-returned.xliff --xliff-checkpoint fr.checkpoint.json --xliff-profile crowdin --dry-run --diff --plan-id --json
+npx --no-install saylo import --file fr-returned.xliff --xliff-checkpoint fr.checkpoint.json --xliff-profile crowdin --apply --expect-plan "$PLAN_ID"
+```
+
+Set `PLAN_ID` to the preview's `planId`. The opt-in profile reads file-level notes and recognizes states on the segment or target. Saylo still requires the same file ID, unit IDs, languages and source text, and checks for stale source and target data against the current catalogs. Pending targets are skipped. A target filled with the source is skipped unless the original target already matched the source. Use a regular Saylo workfile to intentionally add a translation identical to the source. Crowdin's `final` state completes a translation for importing. Record Saylo approval separately with `saylo approve` using the same pair and profile, or through the local review editor. [Crowdin offline translation](https://support.crowdin.com/offline-translation/) · [Crowdin export settings](https://support.crowdin.com/project-settings/export/)
+
+For a batch entry, set `"xliffProfile": "crowdin"` alongside `"xliffCheckpoint"`. Crowdin-shaped returns are covered by local CLI and review-server tests. An authenticated Crowdin upload and download has yet to be verified.
+
 ## Import several workfiles together
 
 Keep a local JSON manifest with each workfile and its optional checkpoint. Paths can be absolute or relative to the manifest. A separate checkpoint is only valid for an XLIFF workfile. Inline XLIFF, JSON and PO use just the workfile path.
@@ -55,7 +69,7 @@ Keep a local JSON manifest with each workfile and its optional checkpoint. Paths
 {
   "format": "saylo-translation-batch/v1",
   "files": [
-    { "file": "fr/edited.xlf", "xliffCheckpoint": "fr/export.checkpoint.json" },
+    { "file": "fr/edited.xliff", "xliffCheckpoint": "fr/export.checkpoint.json", "xliffProfile": "crowdin" },
     { "file": "de/edited.xlf", "xliffCheckpoint": "de/export.checkpoint.json" },
     { "file": "ja/edited.po" },
     { "file": "ko/edited.json" }

@@ -3,10 +3,12 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readTranslationWorkfileWithFingerprint } from './catalog-workfile.js';
 import { mapFileTasks } from './file-tasks.js';
+import type { XliffProfile } from './catalog-xliff.js';
 
 interface BatchInput {
   readonly file: string;
   readonly xliffCheckpoint?: string;
+  readonly xliffProfile?: XliffProfile;
 }
 
 const format = 'saylo-translation-batch/v1';
@@ -25,16 +27,20 @@ export async function readTranslationBatchManifest(filename: string, signal?: Ab
     const directory = path.dirname(file);
     const seen = new Set<string>();
     const inputs = value.files.map((entry: unknown, index: number): BatchInput => {
-      if (!record(entry) || !isPath(entry.file) || !Object.keys(entry).every(key => key === 'file' || key === 'xliffCheckpoint'))
+      if (!record(entry) || !isPath(entry.file) || !Object.keys(entry).every(key => key === 'file' || key === 'xliffCheckpoint' || key === 'xliffProfile'))
         throw new TypeError('Invalid batch workfile at files[' + index + '].');
       const work = path.resolve(directory, entry.file);
       const identity = process.platform === 'win32' ? work.toLowerCase() : work;
       if (seen.has(identity)) throw new TypeError('Duplicate batch workfile: ' + work);
       seen.add(identity);
+      if (Object.hasOwn(entry, 'xliffProfile') &&
+          (entry.xliffProfile !== 'crowdin' || !Object.hasOwn(entry, 'xliffCheckpoint')))
+        throw new TypeError('xliffProfile must be "crowdin" with a separate xliffCheckpoint at files[' + index + '].');
       if (!Object.hasOwn(entry, 'xliffCheckpoint')) return { file: work };
       if (!/\.(?:xlf|xliff)$/i.test(work) || !isPath(entry.xliffCheckpoint) || !entry.xliffCheckpoint.endsWith('.json'))
         throw new TypeError('An xliffCheckpoint requires an XLIFF workfile and a .json checkpoint at files[' + index + '].');
-      return { file: work, xliffCheckpoint: path.resolve(directory, entry.xliffCheckpoint) };
+      return { file: work, xliffCheckpoint: path.resolve(directory, entry.xliffCheckpoint),
+        ...(entry.xliffProfile === 'crowdin' ? { xliffProfile: entry.xliffProfile } : {}) };
     });
     return { file, inputs, sha256: createHash('sha256').update(bytes).digest('hex') };
   } catch (cause) {
@@ -46,8 +52,8 @@ export async function readTranslationBatchManifest(filename: string, signal?: Ab
 
 export async function readTranslationBatch(filename: string, baseLocale: string, signal?: AbortSignal) {
   const manifest = await readTranslationBatchManifest(filename, signal);
-  const loaded = await mapFileTasks(manifest.inputs, ({ file, xliffCheckpoint }) =>
-    readTranslationWorkfileWithFingerprint(file, baseLocale, xliffCheckpoint, signal), signal ? { signal } : {});
+  const loaded = await mapFileTasks(manifest.inputs, ({ file, xliffCheckpoint, xliffProfile }) =>
+    readTranslationWorkfileWithFingerprint(file, baseLocale, xliffCheckpoint, signal, xliffProfile), signal ? { signal } : {});
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([format, manifest.file, manifest.sha256, loaded.map(input => input.fingerprint)]))
     .digest('hex');

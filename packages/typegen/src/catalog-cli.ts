@@ -38,11 +38,10 @@ function printCheckReport(report: CatalogCheckReport): string {
 
 async function runCatalog(args: readonly string[]): Promise<void> {
   const invocation = parseCatalogArguments(args);
-  const { values } = invocation;
-  json = values.json ?? false;
+  json = invocation.values.json ?? false;
   if (invocation.kind === 'help') console.log(catalogHelp);
   else {
-    const { command, writesFiles } = invocation;
+    const { command, values, writesFiles, xliffProfile } = invocation;
     if (writesFiles) cancellation = createCliCancellation();
     json ||= values['select-work'] === true || ['snapshot', 'export', 'refresh'].includes(command);
     const filename = values.config ?? (existsSync('saylo.config.json') ? 'saylo.config.json' : undefined);
@@ -79,7 +78,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
     const xliffCheckpoint = values['xliff-checkpoint'];
     const encodeWork = (work: TranslationWorkfile) => registry ? managedWorkfile(work, registry) : work;
-    const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint);
+    const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint, xliffProfile);
     const readResolvedWork = async (file: string) => resolveManagedWorkfile(await readWork(file), registry);
     cancellation?.throwIfCancelled();
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {

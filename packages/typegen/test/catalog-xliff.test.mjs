@@ -79,6 +79,35 @@ test('plain XLIFF binds the local checkpoint and retains empty, pending and ICU 
   assert.throws(() => read(source, other.checkpoint), /does not match/);
 });
 
+test('Crowdin return accepts documented notes and states while preserving the paired work', () => {
+  const original = work();
+  original.entries[2].originalTranslation = icu;
+  original.entries.push({ ...original.entries[0], id: 'message.3', translation: 'Salut {count}', originalTranslation: 'Bonjour {count}' });
+  const { source, checkpoint } = serializeTranslationXliffExchange(original, 'fr');
+  const notes = '<notes><note id="context">File context</note></notes>';
+  const returned = source
+    .replace(/(<file id="[^"]+">)/, '$1' + notes)
+    .replace(/<segment state="initial">\s*(<source [^>]+>([^<]*)<\/source>)/, '<segment>$1<target state="needs-translation">$2</target>')
+    .replace('<target xml:space="preserve"></target>', '<target xml:space="preserve" state="translated"></target>')
+    .replace('>Salut {count}</target>', ' state="final">Salut {count}</target>')
+    .replace(/<segment state="translated">(\s*<source [^>]+>[^<]*<\/source>\s*<target [^>]+state="final">)/, '<segment>$1');
+  const read = xml => parseTranslationXliffExchange(xml, JSON.stringify(checkpoint), 'en', 'crowdin');
+  assert.deepEqual(read(returned), original);
+  const filledFromSource = returned.replace('state="needs-translation"', 'state="final"');
+  assert.deepEqual(read(filledFromSource), original);
+  assert.throws(() => parseTranslationXliffExchange(returned, JSON.stringify(checkpoint), 'en'), /Unsupported <notes>/);
+  for (const [input, error] of [
+    [returned.replace(/<file id="[^"]+"/, '<file id="other"'), /external checkpoint/],
+    [returned.replace(/<unit .*?<\/unit>/s, ''), /missing expected work units/],
+    [returned.replace(/<unit id="[^"]+"/, '<unit id="other"'), /Unknown or duplicate external work unit/],
+    [returned.replace(' &amp; help ', ' &amp; changed '), /Source differs/],
+    [returned.replace('trgLang="fr"', 'trgLang="de"'), /target language/],
+    [returned.replace('<segment>', '<segment state="final">'), /segment and target states disagree/],
+    [returned.replace(notes, notes + notes), /at most one <notes>/],
+    [returned.replace('</source>', '<ph id="1"/></source>'), /Unsupported <ph>/],
+  ]) assert.throws(() => read(input), error);
+});
+
 
 test('XLIFF CLI checks both checkpoints, previews ICU changes and keeps approval explicit', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-'));
@@ -181,7 +210,7 @@ test('plain XLIFF CLI pairs files before writing and requires a fresh import pla
   assert.match(run(2, 'import', '--file', 'work.xlf', '--xliff-checkpoint', 'invalid.json', '--dry-run').error.message, /UTF-8|utf-8/);
 });
 
-test('a batch manifest pairs multiple plain XLIFF documents and binds all input bytes', async t => {
+test('a batch manifest pairs Crowdin and plain XLIFF documents and binds all input bytes', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-batch-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = ['fr', 'de', 'ja', 'ko', 'es'];
@@ -204,9 +233,12 @@ test('a batch manifest pairs multiple plain XLIFF documents and binds all input 
   const manifest = { format: 'saylo-translation-batch/v1', files: [] };
   for (const [i, locale] of files.slice(0, 2).entries()) {
     const { source: xml, checkpoint } = serializeTranslationXliffExchange(work(locale, translations[i]), locale);
-    await writeFile(path.join(exchange, locale + '.xlf'), xml);
+    const xliffProfile = locale === 'fr' ? 'crowdin' : undefined;
+    const returned = xliffProfile ? xml.replace(/(<file id="[^"]+">)/, '$1<notes><note>File context</note></notes>')
+      .replace('<segment state="translated">', '<segment>').replace('<target ', '<target state="final" ') : xml;
+    await writeFile(path.join(exchange, locale + '.xlf'), returned);
     await write('exchange/' + locale + '.checkpoint.json', checkpoint);
-    manifest.files.push({ file: locale + '.xlf', xliffCheckpoint: locale + '.checkpoint.json' });
+    manifest.files.push({ file: locale + '.xlf', xliffCheckpoint: locale + '.checkpoint.json', xliffProfile });
   }
   await write('exchange/ja.json', work('ja', translations[2]));
   await writeFile(path.join(exchange, 'ko.po'), serializeTranslationPo(work('ko', translations[3])));
@@ -215,18 +247,31 @@ test('a batch manifest pairs multiple plain XLIFF documents and binds all input 
   const filename = 'exchange/batch.json';
   await write(filename, manifest);
   const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
-  const run = (expected, ...args) => {
-    const result = spawnSync(process.execPath, [cli, 'import', '--batch-manifest', filename, ...args, '--json'],
+  const cliRun = (expected, ...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args, '--json'],
       { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
     assert.equal(result.status, expected, result.stdout + result.stderr);
     return JSON.parse(result.stdout);
   };
+  const run = (expected, ...args) => cliRun(expected, 'import', '--batch-manifest', filename, ...args);
+  const fr = ['--file', 'exchange/fr.xlf'];
+  const checkpoint = ['--xliff-checkpoint', 'exchange/fr.checkpoint.json'];
+  const profile = ['--xliff-profile', 'crowdin'];
+  assert.match(cliRun(2, 'import', ...fr, ...profile, '--dry-run').error.message, /--xliff-checkpoint/);
+  assert.match(cliRun(2, 'import', ...fr, ...checkpoint, '--xliff-profile', 'unknown', '--dry-run').error.message, /profile is crowdin/);
+  assert.match(cliRun(2, 'import', ...fr, ...checkpoint, '--dry-run').error.message, /Unsupported <notes>/);
+  assert.equal(cliRun(0, 'import', ...fr, ...checkpoint, ...profile, '--dry-run').changes[0].translation, translations[0]);
+  await write(catalog('en'), { title: 'Changed {name}' });
+  assert.equal(cliRun(1, 'import', ...fr, ...checkpoint, ...profile, '--apply').diagnostics[0].code, 'SOURCE_CONFLICT');
+  await write(catalog('en'), { title: source });
   assert.match(run(2, '--apply').error.message, /--expect-plan/);
   assert.match(run(2, '--file', 'exchange/ja.json', '--dry-run').error.message, /without --file/);
   await write(filename, { ...manifest, files: [...manifest.files, { file: './ja.json' }] });
   assert.match(run(2, '--dry-run').error.message, /Duplicate batch workfile/);
   await write(filename, { ...manifest, files: [{ ...manifest.files[0], xliffCheckpoint: 'de.checkpoint.json' }, ...manifest.files.slice(1)] });
   assert.match(run(2, '--dry-run').error.message, /checkpoint/i);
+  await write(filename, { ...manifest, files: [{ file: 'fr.xlf', xliffProfile: 'crowdin' }] });
+  assert.match(run(2, '--dry-run').error.message, /xliffProfile.*xliffCheckpoint/);
   await write(filename, manifest);
   const preview = () => run(0, '--dry-run', '--diff', '--plan-id');
   const first = preview();
@@ -247,5 +292,8 @@ test('a batch manifest pairs multiple plain XLIFF documents and binds all input 
   for (const [i, locale] of files.entries()) {
     assert.deepEqual(JSON.parse(await readFile(path.join(root, catalog(locale)), 'utf8')), { title: translations[i] });
   }
-  await assert.rejects(readFile(path.join(root, '.saylo-reviews.json')), { code: 'ENOENT' });
+  const reviewFile = 'reviews.json';
+  await assert.rejects(readFile(path.join(root, reviewFile)), { code: 'ENOENT' });
+  const approved = cliRun(0, 'approve', ...fr, ...checkpoint, ...profile, '--reviews', reviewFile, '--apply');
+  assert.deepEqual(approved.changes.map(({ locale, id }) => [locale, id]), [['fr', 'title']]);
 });

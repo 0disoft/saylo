@@ -13,6 +13,7 @@ import { isWorkIdentity, workIdentity } from './catalog-work-selection.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 import { identityDigest } from './message-registry.js';
 import { mapFileTasks } from './file-tasks.js';
+import type { XliffProfile } from './catalog-xliff.js';
 
 export interface TranslationWorkEntry extends TranslationWorkIdentity {
   readonly messageId?: string;
@@ -112,14 +113,16 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
 }
 
 async function loadTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint: string | undefined,
-  read: (file: string) => Promise<Buffer>): Promise<TranslationWorkfile> {
+  read: (file: string) => Promise<Buffer>, xliffProfile?: XliffProfile): Promise<TranslationWorkfile> {
   try {
+    if (xliffProfile !== undefined && xliffCheckpoint === undefined)
+      throw new Error('An XLIFF profile requires a separate checkpoint.');
     if (/\.(?:xlf|xliff)$/i.test(filename)) {
       const decoder = new TextDecoder('utf-8', { fatal: true });
       const source = decoder.decode(await read(filename));
       const xliff = await import('./catalog-xliff.js');
       return xliffCheckpoint === undefined ? xliff.parseTranslationXliff(source, baseLocale)
-        : xliff.parseTranslationXliffExchange(source, decoder.decode(await read(xliffCheckpoint)), baseLocale);
+        : xliff.parseTranslationXliffExchange(source, decoder.decode(await read(xliffCheckpoint)), baseLocale, xliffProfile);
     }
     if (xliffCheckpoint !== undefined) throw new Error('A separate XLIFF checkpoint requires an .xlf or .xliff input.');
     const source = (await read(filename)).toString('utf8');
@@ -129,11 +132,13 @@ async function loadTranslationWorkfile(filename: string, baseLocale: string, xli
   catch (cause) { throw new Error(`Unable to read translation workfile: ${filename}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
 }
 
-export function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string): Promise<TranslationWorkfile> {
-  return loadTranslationWorkfile(filename, baseLocale, xliffCheckpoint, file => readFile(file));
+export function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string,
+  xliffProfile?: XliffProfile): Promise<TranslationWorkfile> {
+  return loadTranslationWorkfile(filename, baseLocale, xliffCheckpoint, file => readFile(file), xliffProfile);
 }
 
-export async function readTranslationWorkfileWithFingerprint(file: string, baseLocale: string, xliffCheckpoint?: string, signal?: AbortSignal) {
+export async function readTranslationWorkfileWithFingerprint(file: string, baseLocale: string, xliffCheckpoint?: string, signal?: AbortSignal,
+  xliffProfile?: XliffProfile) {
   const hash = createHash('sha256');
   const inputDigests: { file: string; sha256: string }[] = [];
   const work = await loadTranslationWorkfile(file, baseLocale, xliffCheckpoint, async filename => {
@@ -142,7 +147,7 @@ export async function readTranslationWorkfileWithFingerprint(file: string, baseL
     inputDigests.push({ file: filename, sha256 });
     hash.update(JSON.stringify([filename, sha256])).update('\n');
     return bytes;
-  });
+  }, xliffProfile);
   return { file, work, fingerprint: hash.digest('hex'), inputDigests };
 }
 

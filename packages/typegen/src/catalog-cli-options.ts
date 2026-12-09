@@ -36,6 +36,7 @@ Options:
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
   --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
   --xliff-checkpoint <file.json> Export a separate checkpoint with --out-file or read it with one XLIFF workfile.
+  --xliff-profile <crowdin>  Interpret a Crowdin return with its separate XLIFF checkpoint.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
   --select-work              Emit the review's translation selection as JSON (review-report only).
   --selection <file.json>    Scope export/refresh/import or review-report --require-approved.
@@ -65,17 +66,21 @@ export function parseCatalogArguments(args: readonly string[]) {
     file: { type: 'string', multiple: true }, 'batch-manifest': { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
-    format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'key-usage': { type: 'string' },
+    format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'xliff-profile': { type: 'string' }, 'key-usage': { type: 'string' },
     'select-work': { type: 'boolean' }, selection: { type: 'string' },
     'require-approved': { type: 'boolean' },
     'plan-id': { type: 'boolean' }, 'expect-plan': { type: 'string' },
   } });
-  const { file: files = [], ...otherValues } = parsed;
-  const values = { ...otherValues, file: files.at(-1) };
-  if (values.help) return { kind: 'help' as const, values };
+  const { file: files = [], 'xliff-profile': xliffProfile, ...otherValues } = parsed;
+  if (parsed.help) return { kind: 'help' as const, values: { json: parsed.json } };
   const command = positionals[0] as CatalogCommand | undefined;
   if (positionals.length !== 1 || !command || !commands.includes(command))
     throw new CatalogUsageError('Choose a command: saylo check, sync --dry-run, snapshot, export, import, approve, refresh, or review-report.');
+  if (xliffProfile !== undefined && xliffProfile !== 'crowdin')
+    throw new CatalogUsageError('The supported XLIFF profile is crowdin.');
+  if (xliffProfile !== undefined && (parsed['xliff-checkpoint'] === undefined || command === 'export'))
+    throw new CatalogUsageError('--xliff-profile crowdin requires reading one XLIFF workfile with --xliff-checkpoint.');
+  const values = { ...otherValues, file: files.at(-1) };
   if (command === 'sync' && !values['dry-run']) throw new CatalogUsageError('sync requires --dry-run; applying changes is not supported.');
   if (values.diff && (command !== 'import' || !values['dry-run'] || values.apply))
     throw new CatalogUsageError('--diff is only supported with import --dry-run.');
@@ -144,6 +149,6 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (['import', 'snapshot'].includes(command) && values.reviews)
     throw new CatalogUsageError('--reviews is supported with check, sync, export, approve, refresh or review-report.');
   if (command === 'snapshot' && values.baseline) throw new CatalogUsageError('snapshot prints a new checkpoint; --baseline is a comparison input, not an output path.');
-  return { kind: 'command' as const, command, values, files,
-    writesFiles: (usesWorkfile && values.apply === true) || values['out-file'] !== undefined };
+  return { kind: 'command', command, values, files, xliffProfile,
+    writesFiles: (usesWorkfile && values.apply === true) || values['out-file'] !== undefined } as const;
 }

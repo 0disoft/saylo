@@ -152,7 +152,7 @@ test('local review batch previews bind the exact plan and editor revision before
   assert.equal((await existing.post('batch-preview', {})).status, 404);
 });
 
-test('review manifest reports conflicting workfiles and requires a separate, current approval after apply', async t => {
+test('review manifest reports Crowdin and PO conflicts and requires a separate, current approval after apply', async t => {
   const source = 'Hello {name}', translation = '안녕 {name}';
   let manifest, checkpoint, second, work;
   const f = await fixture(t, async (root, config) => {
@@ -170,11 +170,13 @@ test('review manifest reports conflicting workfiles and requires a separate, cur
     manifest = path.join(root, 'batch.json');
     checkpoint = path.join(root, 'ko.checkpoint.json');
     second = path.join(root, 'second.po');
-    await writeFile(path.join(root, 'ko.xlf'), xml);
+    const returned = xml.replace(/(<file id="[^"]+">)/, '$1<notes><note>File context</note></notes>')
+      .replace('<segment state="translated">', '<segment state="final">');
+    await writeFile(path.join(root, 'ko.xlf'), returned);
     await writeFile(checkpoint, JSON.stringify(pair));
     await writeFile(second, serializeTranslationPo({ ...work, entries: [{ ...work.entries[0], translation: '다른 {name}' }] }));
     await writeFile(manifest, JSON.stringify({ format: 'saylo-translation-batch/v1', files: [
-      { file: 'ko.xlf', xliffCheckpoint: 'ko.checkpoint.json' }, { file: 'second.po' },
+      { file: 'ko.xlf', xliffCheckpoint: 'ko.checkpoint.json', xliffProfile: 'crowdin' }, { file: 'second.po' },
     ] }));
     return { batchManifest: manifest };
   });
