@@ -15,7 +15,7 @@
     "verify:pack:astro": "node scripts/verify-astro-starter.mjs --browser-check",
     "verify:pack:vue": "npm run build --workspace=@0disoft/saylo-core && npm run build --workspace=@0disoft/saylo-vue && node scripts/verify-vue-pack.mjs",
     "verify:registry": "node scripts/pack-smoke.mjs --registry --registry-version 0.1.0-alpha.1",
-    "verify:registry:stable": "node scripts/pack-smoke.mjs --registry --registry-version 1.5.0",
+    "verify:registry:stable": "node scripts/pack-smoke.mjs --registry --registry-version 1.9.0",
     "verify:registry:alpha2": "node scripts/pack-smoke.mjs --registry --registry-version 0.1.0-alpha.2",
     "verify:registry:alpha3": "node scripts/pack-smoke.mjs --registry --registry-version 0.1.0-alpha.3",
     "verify:registry:sveltekit": "node scripts/pack-sveltekit.mjs --registry-version 0.1.0-alpha.2",
