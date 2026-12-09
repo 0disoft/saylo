@@ -25,6 +25,7 @@ export function moduleCandidates(base: string): readonly string[] {
   if (!extension) {
     for (const suffix of extensions) candidates.push(base + suffix);
     for (const suffix of extensions) candidates.push(path.join(base, 'index' + suffix));
+    candidates.push(base + '.astro', path.join(base, 'index.astro'));
   }
   return candidates;
 }
@@ -59,6 +60,7 @@ export async function resolveModuleImports(sources: readonly ModuleFacts[], reso
 export function linkNamespaceImports(sources: readonly ModuleFacts[], edge: (from: string, to: string) => void,
   unknown: (token: string) => void, resolvedImports: ReadonlyMap<string, string> = new Map(), onUnresolved?: UnresolvedImport) {
   const modules = new Map(sources.map(source => [moduleId(source.file), source]));
+  const scansAstro = sources.some(source => source.file.endsWith('.astro'));
   const resolve = (file: string, specifier: string, wildcard = false) => {
     const resolved = resolvedImports.get(namespaceId(file, specifier));
     if (resolved) return modules.get(resolved);
@@ -78,7 +80,7 @@ export function linkNamespaceImports(sources: readonly ModuleFacts[], edge: (fro
     // A missing code module could export a translator under any name. Continuing
     // would prune its template keys without ever examining the defining source.
     // Non-code assets cannot define translator functions and stay outside analysis.
-    if (!target && (wildcard || !extension || extensions.includes(extension))) unresolved();
+    if (!target && (wildcard || !extension || extensions.includes(extension) || scansAstro && extension === '.astro')) unresolved();
     return target;
   };
   const ownExports = new Map(sources.map(source => [source, new Set(source.exports.map(([name]) => name))]));

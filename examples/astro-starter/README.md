@@ -33,6 +33,29 @@ const routes = publicationRoutes(config, {
 
 This example places a Portuguese article at `/br/guias/<slug>/`. Prefixes must be unique across the declared locales. Each prefix and article section takes one lowercase segment made of letters, numbers and hyphens. The root stays at `/`, and a locale index is published once that locale has at least one published article. Keep the defaults for existing `/en/`, `/ko/`, `/ja/`, and `/<locale>/articles/<slug>/` URLs. Set up host redirects before changing existing public URLs.
 
+## Inspect translation keys in Astro
+
+Run the read-only key report from the exported starter:
+
+```sh
+npm exec -- saylo-key-usage --astro --from src --dynamic-key common:siteTitle --dynamic-key common:siteDescription --dynamic-key common:languageLabel
+```
+
+The listed dynamic keys cover `src/lib/labels.ts`, which reads them from an object. The report also inspects translations in Astro frontmatter, templates and inline scripts. To use this selection in a production build, pass the same paths and dynamic keys to the plugin in `astro.config.mjs`:
+
+```js
+saylo({
+  ...config,
+  includeKeys: {
+    from: ['src'],
+    astro: true,
+    dynamicKeys: ['common:siteTitle', 'common:siteDescription', 'common:languageLabel'],
+  },
+})
+```
+
+Include any application-owned translator modules in the scan. If an Astro expression contains a dynamic key or a script source that cannot be followed, the scanner keeps the full base set by default. When using `dynamicKeys`, list all keys those dynamic paths can use. The starter's default configuration keeps its full catalogs.
+
 ## Publish translations of an article
 
 Create one Markdown file per translation in `src/content/articles/`. Give translations of the same article the same `articleId`. Use a declared locale from `saylo.config.json` and a language-specific slug. Slugs use Unicode letters, numbers and hyphens, with combining marks allowed after the first character of a segment.

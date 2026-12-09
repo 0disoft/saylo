@@ -26,6 +26,7 @@ import { releaseDirectoryPath } from './catalog-release-layout.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
+import { KeySourceCache } from './auto-key-cache.js';
 import { catalogCacheLimit } from './cache-policy.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { CatalogPushSubscriptions } from './catalog-push.js';
@@ -48,6 +49,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
   if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
   const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat ?? (options.messageRegistry === undefined ? undefined : 'v3'));
   const autoKeys = readAutoKeys(options.includeKeys);
+  const keySourceCache = autoKeys ? new KeySourceCache() : undefined;
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
   const richText = options.richText === undefined ? undefined : structuredClone(options.richText);
   if (options.requireCompleteTranslations !== undefined && typeof options.requireCompleteTranslations !== 'boolean') {
@@ -159,7 +161,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
     if (production && routeCatalogScopes)
       assertRouteCatalogScopes(routeCatalogScopes, baseCatalogsByNamespace(snapshot().catalogs, baseLocale));
     const selectedKeys = production && autoKeys ? await findIncludedKeys(buildRoot,
-      snapshot().catalogs, baseLocale, autoKeys, file => keySources.add(file), resolveImport) : includeKeys;
+      snapshot().catalogs, baseLocale, autoKeys, file => keySources.add(file), resolveImport, undefined, keySourceCache) : includeKeys;
     buildCatalogs = production ? selectBuildCatalogs(snapshot().catalogs, baseLocale, selectedKeys) : undefined;
     registry = new CatalogRegistry(sessionId, baseLocale, buildCatalogs ?? snapshot().catalogs);
     releaseContract = production && options.emitCatalogRelease ? createReleaseContract(registry.manifest(), initialLocale,

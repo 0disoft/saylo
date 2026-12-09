@@ -1,5 +1,6 @@
 import { parse } from '@babel/parser';
 import { svelteSources } from './auto-key-svelte.js';
+import { astroSources } from './auto-key-astro.js';
 
 export interface SourceNode {
   readonly type: string;
@@ -22,7 +23,7 @@ export function visit(value: unknown, callback: (value: SourceNode, parent?: Sou
 }
 
 export type SourceOrigin = number | ((offset: number) => number);
-interface SourceTree { readonly root: SourceNode; offsetAt(index: number): number }
+export interface SourceTree { readonly root: SourceNode; readonly opaqueScripts?: readonly number[]; offsetAt(index: number): number }
 type OffsetShift = { readonly at: number; readonly length: number };
 
 function originalOffset(shifts: readonly OffsetShift[], offset: number): number {
@@ -38,6 +39,7 @@ const entities: Record<string, string> = { '&quot;': '"', '&apos;': "'", '&amp;'
 
 /** SFC markup is never parsed as JavaScript. Extract its scripts and expressions separately. */
 export function sourceTrees(source: string, file: string): SourceTree[] {
+  if (file.endsWith('.astro')) return astroSources(source, file);
   const result: SourceTree[] = [];
   const add = (text: string, expression = false, statements = false, origin: SourceOrigin = 0) => {
     if (!text.trim()) return;

@@ -97,6 +97,8 @@ saylo({
 ```
 
 - Unresolvable dynamic calls fail production builds unless covered by `dynamicKeys`. Development servers and `generated.d.ts` always keep the full base schema.
+- For Astro 7, set `includeKeys.astro: true` or pass `saylo-key-usage --astro --from src` to include `.astro` files in directory scans. You can also name a single `.astro` file in `from`. The scanner uses the project's Astro compiler for frontmatter, template expressions and inline scripts. Unresolved dynamic calls in Astro components retain all base keys in the scan unless you provide `dynamicKeys`. The same diagnostics in JavaScript or TypeScript keep their existing blocking behavior.
+- Watch rebuilds and repeated `inspectKeyUsage()` calls in one process can reuse unchanged file analysis. Import resolution and catalog selection run again for each scan. A new CLI process starts with a fresh scan.
 - Inspect or register keys from source without running Vite using the `saylo-key-usage` CLI or `inspectKeyUsage()` from `@0disoft/saylo-vite`:
 
 ```js

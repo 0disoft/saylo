@@ -445,6 +445,71 @@ async function verifyDeploymentAudit() {
   console.log('[astro-starter] Read-only local/HTTP audit and strict failures for broken links and missing deployed files verified.');
 }
 
+async function verifyAstroKeySelection() {
+  const route = 'src/pages/key-scan';
+  const file = route + '/index.astro';
+  const page = path.join(directory, file);
+  const config = path.join(directory, 'astro.config.mjs');
+  const generated = path.join(directory, 'dist/key-scan/index.html');
+  const added = { astroFrontmatter: 'Title from frontmatter', astroAttribute: 'Title from an attribute',
+    astroTemplate: 'Text from an Astro expression', astroScript: 'Browser script key', astroComment: 'Unused comment key' };
+  for (const locale of ['en', 'ko', 'ja']) {
+    const filename = path.join(directory, 'locales', locale, 'common.json');
+    const original = JSON.parse(await readFile(filename, 'utf8'));
+    await writeFile(filename, JSON.stringify({ ...original, ...added }));
+  }
+  const source = [
+    '---',
+    "import { createRequestI18n } from 'virtual:saylo/server';",
+    "import contract from 'virtual:saylo/catalog-release-contract';",
+    "const i18n = await createRequestI18n({ locale: 'en', initialNamespaces: ['common'] });",
+    'const { t: msg } = i18n;',
+    "const title = msg('common:astroFrontmatter');",
+    '---',
+    '<h1 data-scan={JSON.stringify(contract?.selectedKeys)}>{title}</h1>',
+    "<p title={msg('common:astroAttribute')}>한글😀 {true ? <strong>{msg('common:astroTemplate')}</strong> : null}</p>",
+    "<script is:inline>function t(key) { return key; } t('common:astroScript');</script>",
+    "<!-- {msg('common:astroComment')} -->",
+  ].join('\r\n');
+  await mkdir(path.dirname(page));
+  await writeFile(page, source);
+  const original = await readFile(config, 'utf8');
+  const keys = ['common:languageLabel', 'common:siteDescription', 'common:siteTitle'];
+  const from = ['src'];
+  await writeFile(config, original.replace('saylo(config)', `saylo({ ...config, emitCatalogRelease: true,
+    includeKeys: { from: ${JSON.stringify(from)}, astro: true, dynamicKeys: ${JSON.stringify(keys)} } })`));
+
+  const cli = args => npm(['exec', '--offline', '--', 'saylo-key-usage', ...args]);
+  const report = JSON.parse((await cli(['--astro', ...from.flatMap(value => ['--from', value]),
+    ...keys.flatMap(key => ['--dynamic-key', key])])).stdout);
+  assert.deepEqual(report.selectedKeys, [
+    'common:astroAttribute', 'common:astroFrontmatter', 'common:astroScript', 'common:astroTemplate', ...keys,
+  ]);
+  assert.ok(report.unreferencedCandidates.includes('common:astroComment'));
+  const line = source.split('\r\n')[8];
+  assert.deepEqual(report.usages.find(use => use.key === 'common:astroTemplate' && use.kind === 'call'),
+    { key: 'common:astroTemplate', kind: 'call', file, line: 9, column: line.indexOf("msg('common:astroTemplate')") + 1 });
+
+  await astroBuild();
+  const result = new JSDOM(await readFile(generated, 'utf8'));
+  try {
+    assert.deepEqual(JSON.parse(result.window.document.querySelector('h1').dataset.scan), report.selectedKeys);
+    assert.equal(result.window.document.querySelector('strong').textContent, added.astroTemplate);
+  } finally { result.window.close(); }
+
+  await writeFile(page, source + '\r\n<p>{msg(Astro.url.pathname)}</p>');
+  const dynamic = JSON.parse((await cli(['--from', file])).stdout);
+  assert.equal(dynamic.blocked, false);
+  assert.ok(dynamic.diagnostics.some(issue => issue.code === 'DYNAMIC_KEY' && !issue.blocking));
+  assert.ok(dynamic.selectedKeys.includes('common:astroComment'));
+  assert.deepEqual(dynamic.unreferencedCandidates, []);
+
+  await writeFile(page, '---\nconst invalid = ;\n---');
+  await assert.rejects(cli(['--from', file]), error => error.code === 1 &&
+    JSON.parse(error.stdout).diagnostics.some(issue => issue.code === 'UNSUPPORTED_SOURCE'));
+  console.log('[astro-starter] Astro key usage, original positions, selected SSR catalog and dynamic fallback verified.');
+}
+
 try {
   const manifest = await prepareLocalStarter('astro', directory, {
     tarballsDirectory: values['tarballs-dir'] && path.resolve(values['tarballs-dir']),
@@ -497,6 +562,7 @@ try {
     error => /Set SAYLO_SITE_URL/.test(error.stdout + error.stderr));
   console.log('[astro-starter] Duplicate routes, duplicate translations, invalid slugs, unknown locales and invalid origins rejected.');
   await verifyConfiguredRoutes();
+  await verifyAstroKeySelection();
 } catch (error) {
   if (error.stdout) console.error(error.stdout.trim());
   if (error.stderr) console.error(error.stderr.trim());

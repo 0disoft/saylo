@@ -9,8 +9,8 @@ export interface SourceFacts {
   readonly file: string;
   readonly edges: [string, string][];
   readonly seeds: string[];
-  readonly literals: Set<string>;
   readonly literalUses: { key: string; offset: number }[];
+  readonly opaqueScripts: number[];
   readonly importOffsets: Map<string, number>;
   readonly escapes: { ref: Reference; offset: number }[];
   readonly calls: Call[];
@@ -20,7 +20,7 @@ export interface SourceFacts {
   readonly starExports: string[];
 }
 const wrappers = new Set(['TSAsExpression', 'TSTypeAssertion', 'TSNonNullExpression', 'TSSatisfiesExpression',
-  'TSInstantiationExpression', 'TypeCastExpression', 'ParenthesizedExpression']);
+  'TSInstantiationExpression', 'TypeCastExpression', 'ParenthesizedExpression', 'ChainExpression']);
 // Stored callbacks escape local alias tracking, including public/private class fields.
 const storedValueParents = new Set(['ObjectProperty', 'ClassProperty', 'ClassPrivateProperty']);
 /** Type-only wrappers do not change the runtime value or break translator aliases. */
@@ -55,11 +55,12 @@ const reference = (value: unknown, namespaces: ReadonlyMap<string, string>): Ref
 };
 
 /** Extract only string relationships and key usage; no AST node escapes this file's analysis. */
-export function analyzeSource(source: string, file: string, available: ReadonlySet<string>, locate = false): SourceFacts {
-  const facts: SourceFacts = { file, edges: [], seeds: [], literals: new Set(), literalUses: [], importOffsets: new Map(), escapes: [], calls: [],
+export function analyzeSource(source: string, file: string): SourceFacts {
+  const facts: SourceFacts = { file, edges: [], seeds: [], literalUses: [], opaqueScripts: [], importOffsets: new Map(), escapes: [], calls: [],
     namespaceImports: [], exports: [], namedImports: [], starExports: [] };
   const bindings = new WeakSet<SourceNode>();
   const trees = sourceTrees(source, file), namespaces = new Map<string, string>();
+  for (const tree of trees) for (const offset of tree.opaqueScripts ?? []) facts.opaqueScripts.push(offset);
   // Imports are hoisted: an earlier use must also recognize a later declaration.
   for (const { root } of trees) for (const statement of (node(root.program)?.body as SourceNode[] | undefined) ?? []) {
     if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type') for (const specifier of statement.specifiers as SourceNode[]) {
@@ -92,9 +93,9 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
     if (from === true) facts.seeds.push(to); else facts.edges.push([from, to]);
   };
   for (const { root, offsetAt } of trees) visit(root, (current, parent) => {
-    const offset = (value = current) => locate && typeof value.start === 'number' ? offsetAt(value.start) : 0;
+    const offset = (value = current) => typeof value.start === 'number' ? offsetAt(value.start) : 0;
     const escape = (ref: Reference) => { facts.escapes.push({ ref, offset: offset() }); };
-    if (locate && ['ImportDeclaration', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(current.type)) {
+    if (['ImportDeclaration', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(current.type)) {
       const specifier = literal(current.source);
       if (specifier && !facts.importOffsets.has(specifier)) facts.importOffsets.set(specifier, offset(node(current.source)));
     }
@@ -156,10 +157,7 @@ export function analyzeSource(source: string, file: string, available: ReadonlyS
       storedValueParents.has(parent.type) && parent.value === current && !bindings.has(parent) ||
       parent.type === 'AssignmentExpression' && parent.right === current && node(parent.left)?.type !== 'Identifier')) escape(ref);
     const value = literal(current);
-    if (value !== undefined && available.has(value)) {
-      facts.literals.add(value);
-      if (locate) facts.literalUses.push({ key: value, offset: offset(expression(current)) });
-    }
+    if (value?.includes(':')) facts.literalUses.push({ key: value, offset: offset(expression(current)) });
     if (current.type !== 'CallExpression' && current.type !== 'OptionalCallExpression' && current.type !== 'NewExpression') return;
     const callee = expression(current.callee), target = expression(callee?.object);
     let calleeRef = reference(callee, namespaces), argument = (current.arguments as unknown[])[0];

@@ -18,6 +18,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --locales-dir <directory>  Override the catalog directory relative to the root.
   --base-locale <locale>     Override the base BCP 47 locale.
   --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
+  --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
   --apply                   Apply a registration preview. Requires --register and --expect-plan.
@@ -68,6 +69,7 @@ async function run() {
     from: { type: 'string', multiple: true }, root: { type: 'string' },
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
+    astro: { type: 'boolean' },
     register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   } });
@@ -93,7 +95,8 @@ async function run() {
   }, root);
   const { localesDir, baseLocale, richText } = project;
   const options: KeyUsageOptions = { root, localesDir, baseLocale, ...(richText ? { richText } : {}),
-    includeKeys: { from: values.from, ...(values['dynamic-key'] ? { dynamicKeys: values['dynamic-key'] } : {}) },
+    includeKeys: { from: values.from, ...(values.astro ? { astro: true } : {}),
+      ...(values['dynamic-key'] ? { dynamicKeys: values['dynamic-key'] } : {}) },
     ...(values.alias ? { resolveImport: aliasResolver(root, values.alias) } : {}),
   };
   const report = values.register

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { validateStoreCatalogs } from '@0disoft/saylo-core';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
+import { KeySourceCache } from './auto-key-cache.js';
 import type { AutoIncludeKeys } from './auto-keys.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { baseCatalogKeys } from './build-keys.js';
@@ -72,6 +73,7 @@ function lineLocator(source: string) {
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const compareLocation = (a?: KeyUsageLocation, b?: KeyUsageLocation) => compare(a?.file ?? '', b?.file ?? '') ||
   (a?.line ?? 0) - (b?.line ?? 0) || (a?.column ?? 0) - (b?.column ?? 0);
+const keySourceCache = new KeySourceCache();
 
 /** Run the selector without bundling an app, generating types or writing catalogs. */
 export async function inspectKeyUsage(options: KeyUsageOptions): Promise<KeyUsageReport> {
@@ -107,7 +109,9 @@ export async function scanKeyUsage(options: KeyUsageOptions, onRead?: KeyUsageOb
       diagnostics.set(JSON.stringify(issue), issue);
     },
   };
-  const selectedKeys = await findIncludedKeys(root, catalogs, baseLocale, config, undefined, options.resolveImport, observer);
+  // Registration needs fresh reads for the exact preview/apply guards.
+  const selectedKeys = await findIncludedKeys(root, catalogs, baseLocale, config, undefined, options.resolveImport, observer,
+    onRead ? undefined : keySourceCache);
   const blocked = [...diagnostics.values()].some(issue => issue.blocking);
   const selected = new Set(selectedKeys);
   const report: KeyUsageReport = { format: 'saylo-key-usage/v1', baseLocale, files: [...locators.keys()].map(relative).sort(), selectedKeys,

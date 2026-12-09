@@ -7,6 +7,7 @@ import { build } from 'vite';
 import { parseCatalog } from '@0disoft/saylo-core';
 import saylo, { inspectKeyUsage } from '../dist/index.js';
 import { findIncludedKeys, readAutoKeys } from '../dist/auto-keys.js';
+import { KeySourceCache } from '../dist/auto-key-cache.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { compileTemplateKey } from '../dist/auto-key-pattern.js';
@@ -200,6 +201,34 @@ async function fixture(t) {
 }
 const messages = { title: 'Hello', rich: '<b>Rich</b>', one: 'One', two: 'Two', fallback: 'Base only', unused: 'UNUSED_AUTO_KEY_MARKER' };
 const catalogs = [parseCatalog(JSON.stringify(messages), { locale: 'ko', namespace: 'demo' })];
+
+test('incremental selection rereads only edited files and relinks aliases against current source and catalogs', async t => {
+  const root = await fixture(t);
+  const main = path.join(root, 'src/main.ts');
+  const helper = path.join(root, 'src/helper.ts');
+  await writeFile(main, "import * as labels from './helper.js'; labels.translate(`demo:t${suffix}`); const marker = 'demo:new';");
+  await writeFile(helper, 'export const translate = store.other;');
+  await writeFile(path.join(root, 'src/ignored.astro'), 'This Astro file is outside the default scan.');
+  const reads = [];
+  const cache = new KeySourceCache(async file => {
+    reads.push(path.basename(file));
+    return readFile(file, 'utf8');
+  });
+  const scan = (input = catalogs) => findIncludedKeys(root, input, 'ko', { from: ['src'] }, undefined, undefined, undefined, cache);
+  assert.deepEqual(await scan(), []);
+  assert.deepEqual(await scan(), []);
+  assert.deepEqual(reads.sort(), ['helper.ts', 'main.ts']);
+  reads.length = 0;
+  await writeFile(helper, 'export const translate = store.t;');
+  assert.deepEqual(await scan(), ['demo:title', 'demo:two']);
+  assert.deepEqual(reads, ['helper.ts']);
+  reads.length = 0;
+  const updated = [parseCatalog(JSON.stringify({ ...messages, new: 'New' }), { locale: 'ko', namespace: 'demo' })];
+  assert.deepEqual(await scan(updated), ['demo:new', 'demo:title', 'demo:two']);
+  assert.deepEqual(reads, []);
+  await rm(helper);
+  await assert.rejects(scan(), /cannot be resolved within scanned sources/);
+});
 
 test('read-only key report shares build selection and preserves original JS, Vue and Svelte positions', async t => {
   const root = await fixture(t);

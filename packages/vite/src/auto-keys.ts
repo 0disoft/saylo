@@ -8,12 +8,15 @@ import { compileTemplateKey } from './auto-key-pattern.js';
 import { baseCatalogKeys } from './build-keys.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import type { KeyUsageObserver } from './key-usage.js';
+import type { KeySourceCache } from './auto-key-cache.js';
 
 export interface AutoIncludeKeys {
   /** Files or directories relative to Vite root. Directories are scanned recursively. */
   readonly from: readonly string[];
   /** Explicit keys used by calls whose key cannot be determined statically. */
   readonly dynamicKeys?: readonly string[];
+  /** Include Astro 7 components when recursively scanning directories. Explicit .astro paths also opt in. */
+  readonly astro?: boolean;
 }
 
 const ignored = new Set(['node_modules', '.git', '.release', 'dist', 'build', '.svelte-kit', 'coverage']);
@@ -21,21 +24,24 @@ export function readAutoKeys(value: unknown): AutoIncludeKeys | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const config = value as AutoIncludeKeys;
   if (!Array.isArray(config.from) || !config.from.length || config.from.some(file => typeof file !== 'string' || !file.trim()) ||
+      (config.astro !== undefined && typeof config.astro !== 'boolean') ||
       (config.dynamicKeys !== undefined && (!Array.isArray(config.dynamicKeys) || config.dynamicKeys.some(key => typeof key !== 'string' || !/^[^:]+:[^:]+$/.test(key)))))
     throw new TypeError('Automatic includeKeys needs nonempty from paths and optional namespace:messageId dynamicKeys.');
   return Object.freeze({ from: Object.freeze([...config.from]),
+    ...(config.astro === undefined ? {} : { astro: config.astro }),
     ...(config.dynamicKeys ? { dynamicKeys: Object.freeze([...config.dynamicKeys]) } : {}) });
 }
 
 /** Conservative source selection: matching literals may retain extra keys, never execute app code. */
 export async function findIncludedKeys(root: string, catalogs: readonly ParsedCatalog[], baseLocale: string, config: AutoIncludeKeys,
-  onSource: (file: string) => void = () => {}, resolveImport?: ImportResolver, observer?: KeyUsageObserver): Promise<readonly string[]> {
+  onSource: (file: string) => void = () => {}, resolveImport?: ImportResolver, observer?: KeyUsageObserver,
+  cache?: KeySourceCache): Promise<readonly string[]> {
   const available = baseCatalogKeys(catalogs, baseLocale);
   const selected = new Set(config.dynamicKeys ?? []);
   const paths = new Set<string>();
   const resolvedRoot = await realpath(root);
   const inside = (file: string) => { const relative = path.relative(resolvedRoot, file); return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep); };
-  async function scan(file: string) {
+  async function scan(file: string, astro: boolean) {
     if (!inside(file)) throw new Error(`[saylo:auto-keys] Source escapes Vite root: ${file}`);
     const info = await lstat(file);
     if (info.isSymbolicLink()) throw new Error(`[saylo:auto-keys] Source symlinks are not supported: ${file}`);
@@ -43,16 +49,25 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
     onSource(file);
     if (info.isDirectory()) {
       for (const entry of (await readdir(file, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (!ignored.has(entry.name) && !entry.name.startsWith('.')) await scan(path.join(file, entry.name));
+        if (!ignored.has(entry.name) && !entry.name.startsWith('.')) await scan(path.join(file, entry.name), astro);
       }
-    } else if (info.isFile() && /\.(?:[cm]?[jt]sx?|vue|svelte)$/.test(file) && !/\.d\.[cm]?ts$/.test(file)) paths.add(file);
+    } else if (info.isFile() && (/\.(?:[cm]?[jt]sx?|vue|svelte)$/.test(file) && !/\.d\.[cm]?ts$/.test(file) ||
+        astro && file.endsWith('.astro'))) paths.add(file);
   }
-  for (const entry of config.from) await scan(path.resolve(resolvedRoot, entry));
-  if (!paths.size) throw new Error('[saylo:auto-keys] No JavaScript, TypeScript, Vue or Svelte source files were found.');
+  for (const entry of config.from) await scan(path.resolve(resolvedRoot, entry), config.astro === true || entry.endsWith('.astro'));
+  if (!paths.size) throw new Error(config.astro
+    ? '[saylo:auto-keys] No JavaScript, TypeScript, Vue, Svelte or Astro source files were found.'
+    : '[saylo:auto-keys] No JavaScript, TypeScript, Vue or Svelte source files were found.');
+  const previous = cache?.snapshot();
   const scanned = await mapFileTasks([...paths], async file => {
-    const source = await readFile(file, 'utf8');
+    const cached = cache && previous ? await cache.read(file, previous) : undefined;
+    const source = cached?.source ?? await readFile(file, 'utf8');
     observer?.read(file, source);
-    try { return analyzeSource(source, file, available, observer !== undefined); }
+    try {
+      const facts = cached?.facts ?? analyzeSource(source, file);
+      if (cache && cached) cache.store(file, cached, facts);
+      return facts;
+    }
     catch (error) {
       if (!observer) throw error;
       observer.issue({ code: 'UNSUPPORTED_SOURCE', file, blocking: true, message: error instanceof Error ? error.message : String(error) });
@@ -74,16 +89,24 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
   }
   const matchedPatterns = new Map<string, readonly string[]>();
   const dynamic = new Set<string>();
-  const blockingDynamic = !config.dynamicKeys?.length;
+  const explicitDynamicKeys = !!config.dynamicKeys?.length;
+  let retainAll = false;
   for (const source of sources) {
     const file = source.file;
-    const markDynamic = (code: 'DYNAMIC_KEY' | 'TRANSLATOR_ESCAPE', offset: number) => {
-      dynamic.add(path.relative(root, file));
-      observer?.issue({ code, file, offset, blocking: blockingDynamic,
-        message: code === 'DYNAMIC_KEY' ? 'The translation key cannot be determined statically.' : 'The translator leaves the analyzed call graph.' });
+    const isAstro = file.endsWith('.astro');
+    const markDynamic = (code: 'DYNAMIC_KEY' | 'TRANSLATOR_ESCAPE', offset: number, message =
+      code === 'DYNAMIC_KEY' ? 'The translation key cannot be determined statically.' : 'The translator leaves the analyzed call graph.') => {
+      const keepAll = isAstro && !explicitDynamicKeys;
+      if (keepAll) retainAll = true;
+      else if (!explicitDynamicKeys) dynamic.add(path.relative(root, file));
+      observer?.issue({ code, file, offset, blocking: !isAstro && !explicitDynamicKeys,
+        message: keepAll ? `${message} Astro analysis retains all base keys in this scan.` : message });
     };
-    for (const key of source.literals) selected.add(key);
-    if (observer) for (const use of source.literalUses) observer.use({ ...use, file, kind: 'literal' });
+    for (const offset of source.opaqueScripts) markDynamic('DYNAMIC_KEY', offset, 'The Astro script source cannot be analyzed in this scan.');
+    for (const use of source.literalUses) if (available.has(use.key)) {
+      selected.add(use.key);
+      observer?.use({ ...use, file, kind: 'literal' });
+    }
     for (const { ref, offset } of source.escapes) if (isTranslator(ref, aliases)) {
       markDynamic('TRANSLATOR_ESCAPE', offset);
       if (!observer) break;
@@ -126,7 +149,8 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
         message: 'The translation key pattern did not match any base-catalog key.' });
     }
   }
-  if (!observer && dynamic.size && blockingDynamic) throw new Error(`[saylo:auto-keys] Dynamic translation keys in ${[...dynamic].join(', ')}. Supply includeKeys.dynamicKeys or use an explicit includeKeys list.`);
+  if (!observer && dynamic.size) throw new Error(`[saylo:auto-keys] Dynamic translation keys in ${[...dynamic].join(', ')}. Supply includeKeys.dynamicKeys or use an explicit includeKeys list.`);
+  if (retainAll) for (const key of available) selected.add(key);
   if (observer) for (const key of new Set(config.dynamicKeys)) if (!available.has(key))
     observer.issue({ code: 'UNKNOWN_KEY', key, blocking: true, message: 'A declared dynamic key is absent from the base catalogs.' });
   return Object.freeze([...selected].sort());
