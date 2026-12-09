@@ -1,0 +1,25 @@
+---
+import type { ArticleAds } from '../lib/advertising';
+
+interface Props { ads: ArticleAds }
+const { ads } = Astro.props;
+---
+
+<style is:inline>
+  #article-ad { inline-size: 250px; block-size: 250px; margin: 2rem auto 0; }
+  #article-ad > .adsbygoogle { display: block; width: 100%; height: 100%; }
+  @media (min-width: 600px) {
+    #article-ad { inline-size: 468px; block-size: 60px; }
+  }
+  @media (max-width: 299px) {
+    #article-ad { display: none; }
+  }
+</style>
+
+<div id="article-ad" data-saylo-ad-slot="after-article">
+  {ads.provider === 'adsense' && <>
+    <ins class="adsbygoogle" data-ad-client={ads.client} data-ad-slot={ads.slot}></ins>
+    <script is:inline>(window.adsbygoogle = window.adsbygoogle || []).push({});</script>
+  </>}
+  {/* Add custom provider markup inside this slot when the provider requires a placement element. */}
+</div>

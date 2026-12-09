@@ -1,0 +1,72 @@
+import { readFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { articleAds, siteOrigin } from './site-config.mjs';
+
+const domain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const variable = /^([a-z][a-z0-9_]*)\s*=\s*(\S.*)$/i;
+
+function checkContent(text, expectedPublisher, issues) {
+  const sellers = [];
+  let referrals = 0;
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+    const line = raw.split('#', 1)[0].trim();
+    if (!line) continue;
+    const setting = variable.exec(line);
+    if (setting) {
+      const key = setting[1].toUpperCase();
+      if (key === 'SUBDOMAIN' || key === 'INVENTORYPARTNERDOMAIN') {
+        if (domain.test(setting[2])) referrals++;
+        else issues.push({ code: 'invalid-referral', line: index + 1 });
+      }
+      continue;
+    }
+    const fields = line.split(',').map(value => value.trim());
+    const [system, account, relationship, authority] = fields;
+    if (fields.length < 3 || fields.length > 4 || !domain.test(system) || !account ||
+        !['DIRECT', 'RESELLER'].includes(relationship.toUpperCase()) || authority === '') {
+      issues.push({ code: 'invalid-seller-record', line: index + 1 });
+      continue;
+    }
+    sellers.push({ system: system.toLowerCase(), account, relationship: relationship.toUpperCase() });
+  }
+  if (!sellers.length && !referrals) issues.push({ code: 'no-sellers-or-referrals' });
+  if (expectedPublisher && !sellers.some(seller => seller.system === 'google.com' &&
+    seller.account === expectedPublisher && seller.relationship === 'DIRECT')) {
+    issues.push({ code: 'adsense-direct-record-missing', publisher: expectedPublisher });
+  }
+  return { sellers: sellers.length, referrals };
+}
+
+const { values } = parseArgs({ options: { live: { type: 'boolean' } } });
+const ads = articleAds(process.env);
+const publisher = ads?.provider === 'adsense' ? ads.client.slice(3) : undefined;
+const url = values.live ? new URL('/ads.txt', siteOrigin(process.env.SAYLO_SITE_URL)).href : undefined;
+const file = new URL('../public/ads.txt', import.meta.url);
+const issues = [];
+const report = { format: 'saylo-ads-check/v1', source: url ?? 'public/ads.txt', issues };
+let body;
+
+if (url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    report.finalUrl = response.url;
+    report.status = response.status;
+    if (response.status !== 200) issues.push({ code: 'http-status', status: response.status });
+    else if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/plain') {
+      issues.push({ code: 'expected-text-plain' });
+    } else body = await response.text();
+    if (body === undefined) await response.body?.cancel();
+  } catch (error) {
+    issues.push({ code: 'request-failed', message: error.message });
+  }
+} else {
+  try { body = await readFile(file, { encoding: 'utf8', flag: 'r' }); }
+  catch (error) {
+    issues.push({ code: error.code === 'ENOENT' ? 'file-missing' : 'file-unreadable' });
+  }
+}
+
+if (body !== undefined) Object.assign(report, checkContent(body, publisher, issues));
+report.passed = issues.length === 0;
+console.log(JSON.stringify(report, null, 2));
+if (!report.passed) process.exitCode = 1;

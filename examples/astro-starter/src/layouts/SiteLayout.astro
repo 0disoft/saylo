@@ -20,6 +20,7 @@ const { locale, title, description, seo } = Astro.props;
     <meta name="description" content={description} />
     <link rel="canonical" href={seo.url} />
     {seo.alternates.map(link => <link rel="alternate" hreflang={link.locale} href={link.url} />)}
+    <slot name="article-ad-head" />
   </head>
   <body>
     <main><slot /></main>

@@ -1,0 +1,11 @@
+---
+import type { ArticleAds } from '../lib/advertising';
+
+interface Props { ads: ArticleAds }
+const { ads } = Astro.props;
+---
+
+{ads.provider === 'adsense' &&
+  <script is:inline async crossorigin="anonymous"
+    src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${ads.client}`}></script>}
+{/* For a custom provider, add its supplied head snippet here under ads.provider === 'custom'. */}

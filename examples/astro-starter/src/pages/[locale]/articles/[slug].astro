@@ -1,8 +1,11 @@
 ---
 import type { GetStaticPaths, InferGetStaticPropsType } from 'astro';
 import { render } from 'astro:content';
+import ArticleAdHead from '../../../components/ArticleAdHead.astro';
+import ArticleAdSlot from '../../../components/ArticleAdSlot.astro';
 import LanguageLinks from '../../../components/LanguageLinks.astro';
 import SiteLayout from '../../../layouts/SiteLayout.astro';
+import { articleAds } from '../../../lib/advertising';
 import { getPublishedSite } from '../../../lib/articles';
 import { getLabels } from '../../../lib/labels';
 
@@ -19,9 +22,13 @@ const { article } = Astro.props;
 const { title, description, locale } = article.entry.data;
 const { Content } = await render(article.entry);
 const labels = await getLabels(locale);
+const ads = article.entry.data.ads === false ? null : articleAds;
 ---
 
 <SiteLayout {locale} {title} {description} seo={article.seo}>
+  <Fragment slot="article-ad-head">
+    {ads && <ArticleAdHead {ads} />}
+  </Fragment>
   <header>
     <a href={`/${locale}/`}>{labels.siteTitle}</a>
     <LanguageLinks label={labels.languageLabel} links={article.seo.alternates} current={locale} />
@@ -30,4 +37,5 @@ const labels = await getLabels(locale);
     <h1>{title}</h1>
     <Content />
   </article>
+  {ads && <ArticleAdSlot {ads} />}
 </SiteLayout>

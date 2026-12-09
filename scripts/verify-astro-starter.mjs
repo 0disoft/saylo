@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -13,12 +15,13 @@ assert.ok(npmCli, 'Run with npm run verify:starter:astro.');
 const directory = await mkdtemp(path.join(os.tmpdir(), 'saylo-astro-starter-'));
 const origin = 'https://journal.example.test';
 const env = Object.fromEntries(Object.entries(process.env)
-  .filter(([name]) => !['npm_config_allow_scripts', 'node_path'].includes(name.toLowerCase())));
+  .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_ad.*)$/i.test(name)));
 const exec = promisify(execFile);
-const npm = (args, site = origin) => exec(process.execPath, [npmCli, ...args], {
-  cwd: directory, env: { ...env, SAYLO_SITE_URL: site, ASTRO_TELEMETRY_DISABLED: '1' },
+const run = (args, site = origin, settings = {}) => exec(process.execPath, args, {
+  cwd: directory, env: { ...env, SAYLO_SITE_URL: site, ASTRO_TELEMETRY_DISABLED: '1', ...settings },
   windowsHide: true, timeout: 240000, maxBuffer: 4 * 1024 * 1024,
 });
+const npm = (args, site, settings) => run([npmCli, ...args], site, settings);
 
 const enArticle = '/en/articles/kyoto-morning/';
 const koArticle = '/ko/articles/교토-아침-산책/';
@@ -30,8 +33,13 @@ const url = relative => new URL(relative, origin).href;
 const urls = paths => Object.fromEntries(Object.entries(paths).map(([locale, relative]) => [locale, url(relative)]));
 const xhtml = 'http://www.w3.org/1999/xhtml';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const adSense = {
+  SAYLO_AD_PROVIDER: 'adsense',
+  SAYLO_ADSENSE_CLIENT: 'ca-pub-1234567890123456',
+  SAYLO_ADSENSE_SLOT: '0123456789',
+};
 
-async function verifyOutput(pages) {
+async function verifyOutput(pages, ads = new Map()) {
   const dist = path.join(directory, 'dist');
   const files = await readdir(dist, { withFileTypes: true, recursive: true });
   const actual = files.filter(file => file.isFile() && file.name === 'index.html')
@@ -52,6 +60,23 @@ async function verifyOutput(pages) {
       const html = new JSDOM(await readFile(file, 'utf8'), { url: url(relative) }).window;
       try {
         const document = html.document;
+        const provider = ads.get(relative);
+        const slots = [...document.querySelectorAll('[data-saylo-ad-slot]')];
+        const scripts = [...document.querySelectorAll('script')];
+        assert.equal(slots.length, provider ? 1 : 0, relative);
+        assert.equal(scripts.length, provider === 'adsense' ? 2 : 0, relative);
+        if (provider === 'adsense') {
+          assert.equal(document.head.querySelectorAll('script[src*="adsbygoogle.js"]').length, 1, relative);
+          assert.equal(scripts[0].src, 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + adSense.SAYLO_ADSENSE_CLIENT);
+          assert.ok(scripts[0].hasAttribute('async'));
+          assert.equal(slots[0].querySelector('ins.adsbygoogle')?.getAttribute('data-ad-slot'), adSense.SAYLO_ADSENSE_SLOT);
+          assert.match(scripts[1].textContent, /adsbygoogle.*\.push\(\{\}\)/);
+          const style = [...document.querySelectorAll('style')].find(style => style.textContent.includes('#article-ad'));
+          assert.ok(style);
+          assert.ok(style.compareDocumentPosition(scripts[1]) & html.Node.DOCUMENT_POSITION_FOLLOWING);
+          assert.match(style.textContent, /inline-size: 250px; block-size: 250px/);
+          assert.match(style.textContent, /inline-size: 468px; block-size: 60px/);
+        }
         assert.equal(document.documentElement.lang, locale, relative);
         const canonical = [...document.querySelectorAll('head link[rel="canonical"]')];
         assert.deepEqual(canonical.map(link => link.href), [url(relative)], relative);
@@ -86,10 +111,11 @@ function pagesFor(morningPaths) {
   ]);
 }
 
-const astroBuild = () => npm(['exec', '--offline', '--', 'astro', 'build']);
+const astroBuild = settings => npm(['exec', '--offline', '--', 'astro', 'build'], origin, settings);
 const publicationReport = async () => JSON.parse((await npm(['run', '--silent', 'publication:report'])).stdout);
 const strictBuild = () => npm(['run', 'build:strict']);
-const rejectStrict = message => assert.rejects(strictBuild(), error => message.test(error.stdout + error.stderr));
+const rejectStrict = message => assert.rejects(run(['scripts/publication.mjs', '--strict']),
+  error => message.test(error.stdout + error.stderr));
 const alternate = path.join(directory, 'src/content/articles/en/conflict.md');
 async function expectRejectedArticle(fields, message) {
   await writeFile(alternate, `---\narticleId: ${fields.articleId}\nlocale: ${fields.locale}\nslug: "${fields.slug}"\n`
@@ -184,6 +210,73 @@ async function verifyPublication() {
   console.log('[astro-starter] Scoped publication reports, editorial checkpoints, opt-in blocking and existing routes verified.');
 }
 
+async function verifyAdvertising() {
+  const seller = 'google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0';
+  const check = (site, settings, args = []) => npm(['run', '--silent', 'ads:check', '--', ...args], site, settings);
+  const adsFile = path.join(directory, 'public/ads.txt');
+  const deployedFile = path.join(directory, 'dist/ads.txt');
+  await assert.rejects(check(origin, adSense), error => JSON.parse(error.stdout).issues[0].code === 'file-missing');
+  await assert.rejects(lstat(deployedFile), { code: 'ENOENT' });
+  await mkdir(path.dirname(adsFile), { recursive: true });
+  const malformed = '# sellers\ngoogle.com, bad, OTHER\n';
+  await writeFile(adsFile, malformed);
+  await assert.rejects(check(origin, adSense), error => {
+    assert.deepEqual(JSON.parse(error.stdout).issues.map(issue => issue.code),
+      ['invalid-seller-record', 'no-sellers-or-referrals', 'adsense-direct-record-missing']);
+    return true;
+  });
+  assert.equal(await readFile(adsFile, 'utf8'), malformed);
+  const supplied = `# Operator-supplied file\nOWNERDOMAIN=example.test\n${seller}\n`;
+  await writeFile(adsFile, supplied);
+  assert.equal(JSON.parse((await check(origin, adSense)).stdout).sellers, 1);
+
+  const excluded = path.join(directory, 'src/content/articles/ja/kyoto-rain.md');
+  const source = await readFile(excluded, 'utf8');
+  await writeFile(excluded, source.replace('draft: false', 'draft: false\nads: false'));
+  const liveArticles = [enArticle, koArticle];
+  try {
+    await assert.rejects(astroBuild({ ...adSense, SAYLO_ADSENSE_CLIENT: 'invalid' }),
+      error => /Set SAYLO_ADSENSE_CLIENT and SAYLO_ADSENSE_SLOT/.test(error.stdout + error.stderr));
+    await astroBuild(adSense);
+    await verifyOutput(pagesFor(morning), new Map(liveArticles.map(page => [page, 'adsense'])));
+    assert.equal(await readFile(deployedFile, 'utf8'), supplied);
+    assert.equal(await readFile(adsFile, 'utf8'), supplied);
+    await astroBuild({ SAYLO_AD_PROVIDER: 'custom' });
+    await verifyOutput(pagesFor(morning), new Map(liveArticles.map(page => [page, 'custom'])));
+    await astroBuild({ ...adSense, SAYLO_AD_PROVIDER: 'off' });
+    await verifyOutput(pagesFor(morning));
+  } finally {
+    await writeFile(excluded, source);
+  }
+
+  let htmlFallback = false;
+  const server = createServer((request, response) => {
+    if (request.url === '/ads.txt') {
+      response.writeHead(302, { location: '/managed/ads.txt' }).end();
+    } else if (request.url === '/managed/ads.txt' && !htmlFallback) {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(supplied);
+    } else {
+      response.writeHead(200, { 'content-type': 'text/html' }).end('<html>Fallback</html>');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const site = `http://127.0.0.1:${server.address().port}`;
+    const live = JSON.parse((await check(site, adSense, ['--live'])).stdout);
+    assert.equal(live.source, `${site}/ads.txt`);
+    assert.equal(live.finalUrl, `${site}/managed/ads.txt`);
+    assert.equal(live.status, 200);
+    assert.equal(live.passed, true);
+    htmlFallback = true;
+    await assert.rejects(check(site, adSense, ['--live']),
+      error => JSON.parse(error.stdout).issues[0].code === 'expected-text-plain');
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+  console.log('[astro-starter] Opt-in article ads, responsive slots and read-only root ads.txt checks verified.');
+}
+
 try {
   const manifest = await prepareLocalStarter('astro', directory);
   assert.deepEqual(manifest.packages.map(pack => pack.name).sort(),
@@ -216,6 +309,7 @@ try {
   await astroBuild();
   await verifyOutput(pagesFor(morning));
   console.log('[astro-starter] Generated HTML, language links and the sitemap follow the same published URLs.');
+  await verifyAdvertising();
   await verifyPublication();
 
   await expectRejectedArticle({ articleId: 'different', locale: 'en', slug: 'Kyoto-Morning' }, /Duplicate article URL/);

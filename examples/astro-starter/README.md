@@ -54,4 +54,20 @@ npm exec -- saylo approve --reviews reviews.json --file ui-work.json --apply
 
 Run `npm run build:strict` in publishing CI to fail the build for unresolved published article or required UI reviews. The regular `npm run build` keeps using the existing draft and catalog rules.
 
+## Add ads to published articles
+
+The starter ships with ads off. Set `SAYLO_AD_PROVIDER=adsense` and supply `SAYLO_ADSENSE_CLIENT` and `SAYLO_ADSENSE_SLOT` from your AdSense unit before building. Each eligible article emits one async loader and one unit after the body. The slot reserves 250 × 250 px on smaller screens and 468 × 60 px from 600 px up. Add `ads: false` to an article's frontmatter to disable ads on that page. [AdSense responsive unit sizing](https://support.google.com/adsense/answer/9183363/how-to-modify-your-responsive-ad-code)
+
+To use a partner's own script, set `SAYLO_AD_PROVIDER=custom` and put its supplied head markup in `src/components/ArticleAdHead.astro` under the `custom` branch. Keep the supplied attributes and use Astro's `is:inline` on scripts that should pass through unchanged. Put placement markup in `ArticleAdSlot.astro` if the partner requires a placement element. For automatic placements you can omit the slot component for that provider.
+
+- **Raptive** supplies the head tag and its managed ads.txt location. Its self-install process can require the tag on every page, so confirm coverage with Raptive before using the article-only hook or moving the tag into the shared layout. [Raptive non-WordPress installation](https://help.raptive.com/hc/en-us/articles/44700192266651-Self-Install-Overview-Non-WordPress-sites)
+- **Mediavine** supplies a script wrapper for pages where ads should appear and an ads.txt download in the dashboard. [Mediavine custom-site wrapper](https://help.mediavine.com/installing-the-mediavine-script-wrapper-on-a-custom-built-site) · [Mediavine ads.txt](https://help.mediavine.com/setting-up-your-ads-txt-file)
+- **Ezoic** supplies the integration and, for managed ads.txt, the redirect destination. Configure the redirect at the host or CDN for the domain root. [Ezoic setup guide](https://support.ezoic.com/kb/article/ezoicads-getting-started-guide) · [Ezoic ads.txt](https://support.ezoic.com/kb/article/everything-you-need-to-know-about-adstxt)
+
+Set up the provider's consent flow or a certified CMP where the provider requires it. Configure consent and ad requests through that integration. The article locale controls content and navigation. [AdSense CMP guidance](https://support.google.com/adsense/answer/13554116?hl=en)
+
+### Check ads.txt
+
+Place a provider-supplied file at `public/ads.txt` to copy it to the domain root when building. Use `npm run --silent ads:check` to check the file for seller records and supported referrals. When AdSense is enabled the check also looks for the configured publisher's Google `DIRECT` record. With `SAYLO_SITE_URL` set to the deployed origin, run `npm run --silent ads:check -- --live` to fetch the root `/ads.txt`, follow host redirects and check the final plain-text response. The commands report issues in JSON and exit with a nonzero status for a failed check. They leave the operator's file intact. [IAB ads.txt format](https://github.com/InteractiveAdvertisingBureau/Supply-Chain-Validation/blob/main/ads.txt%20v1.1.md) · [AdSense ads.txt setup](https://support.google.com/adsense/answer/12171612)
+
 Run `npm run verify:starter:astro` from the Saylo checkout to check the exported starter in an independent installation.

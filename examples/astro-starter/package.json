@@ -9,6 +9,7 @@
     "build": "npm run check && astro build",
     "build:strict": "npm run check && node scripts/publication.mjs --strict",
     "publication:report": "node scripts/publication.mjs",
+    "ads:check": "node scripts/check-ads.mjs",
     "preview": "astro preview"
   },
   "dependencies": {
