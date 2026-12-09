@@ -8,7 +8,7 @@ import { checkRelease, packageIds, releaseInput, repository } from './release-ch
 import { readVerifiedTarballs } from './pack-tarballs.mjs';
 import { assertReleaseVerification } from './release-artifacts.mjs';
 
-const input = releaseInput(undefined, { allowNuxt: true });
+const input = releaseInput(undefined, { allowNuxt: true, allowAstro: true });
 await checkRelease(input);
 const artifacts = path.join(repository, '.release/npm');
 const { packs, manifest, files } = await readVerifiedTarballs(artifacts, input.version);

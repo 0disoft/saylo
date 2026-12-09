@@ -5,7 +5,7 @@ import path from 'node:path';
 import { releaseInput, repository } from './release-check.mjs';
 import { verifyReleaseArtifacts } from './release-artifacts.mjs';
 
-const input = releaseInput(undefined, { allowNuxt: true });
+const input = releaseInput(undefined, { allowNuxt: true, allowAstro: true });
 assert.equal(input.publish, false, 'Artifact verification never publishes.');
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, 'Run with npm run release:verify-artifacts.');

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { packageIds } from '../release-check.mjs';
 import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
-import { assertReleaseVerification, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
+import { assertReleaseVerification, astroVerificationFile, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-tarballs-'));
@@ -96,6 +96,41 @@ test('standard revalidation removes an earlier Nuxt proof', async t => {
   const standard = await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
   await assertReleaseVerification(f.root, input, standard.manifest);
   await assert.rejects(readFile(path.join(f.root, nuxtVerificationFile)), { code: 'ENOENT' });
+});
+
+test('Astro uses the frozen manifest and can be required together with Nuxt', async t => {
+  const f = await fixture(t);
+  const input = { version: f.packs[0].version, tag: 'alpha', nuxt: true, astro: true };
+  const calls = [];
+  const result = await verifyReleaseArtifacts({ directory: f.root, input,
+    async check(name, args, runner) { calls.push([name, args, runner]); } });
+  const digest = createHash('sha256').update(result.manifest).digest('hex');
+  assert.deepEqual(calls.map(([name]) => name), ['pack', 'pack-sveltekit', 'pack-nuxt', 'pack-astro', 'publish-plan']);
+  assert.deepEqual(calls[3], ['pack-astro', ['scripts/verify-astro-starter.mjs', '--tarballs-dir', f.root,
+    '--manifest-sha256', digest], 'node']);
+  assert.deepEqual(calls[4][1].slice(-2), ['--nuxt', '--astro']);
+  assert.equal(await readFile(path.join(f.root, astroVerificationFile), 'utf8'), result.astroRecord);
+  await assertReleaseVerification(f.root, input, result.manifest);
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, async check(name) {
+    if (name === 'pack-astro') throw new Error('Astro rejected release');
+  } }), /Astro rejected release/);
+  for (const filename of [releaseVerificationFile, nuxtVerificationFile, astroVerificationFile])
+    await assert.rejects(readFile(path.join(f.root, filename)), { code: 'ENOENT' });
+});
+
+test('selecting Astro packages checks the complete manifest before copying only the selected files', async t => {
+  const f = await fixture(t);
+  const names = ['core', 'vite', 'typegen'].map(id => `@0disoft/saylo-${id}`);
+  const selected = f.packs.filter(pack => names.includes(pack.name));
+  const vue = f.packs.find(pack => pack.name === '@0disoft/saylo-vue');
+  const file = path.join(f.root, vue.filename);
+  const bytes = await readFile(file);
+  await writeFile(file, 'changed');
+  await assert.rejects(copyVerifiedTarballs(f.root, f.destination, undefined, names), /integrity differs/);
+  assert.deepEqual(await readdir(f.destination), []);
+  await writeFile(file, bytes);
+  assert.deepEqual(await copyVerifiedTarballs(f.root, f.destination, undefined, names), selected);
+  assert.deepEqual((await readdir(f.destination)).sort(), selected.map(pack => pack.filename).sort());
 });
 
 test('rejects corrupted artifacts before copying any packages', async t => {

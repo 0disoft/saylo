@@ -24,6 +24,11 @@ on:
         required: true
         default: false
         type: boolean
+      verify_astro:
+        description: Require Astro site audit and Chromium validation for the same artifacts
+        required: true
+        default: false
+        type: boolean
       verify_oidc:
         description: Verify all Trusted Publishers before validation or publication
         required: true
@@ -50,6 +55,7 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TAG: ${{ inputs.dist_tag }}
       VERIFY_NUXT: ${{ inputs.verify_nuxt }}
+      VERIFY_ASTRO: ${{ inputs.verify_astro }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,6 +85,7 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome)"
           args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG")
           if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
           npm run release:verify-artifacts -- "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
@@ -95,4 +102,5 @@ jobs:
         run: |
           args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --publish)
           if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
           npm run release:publish -- "${args[@]}"

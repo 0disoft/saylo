@@ -10,6 +10,7 @@
     "build:strict": "npm run check && node scripts/publication.mjs --strict",
     "publication:report": "node scripts/publication.mjs",
     "ads:check": "node scripts/check-ads.mjs",
+    "site:audit": "node scripts/audit-site.mjs",
     "preview": "astro preview"
   },
   "dependencies": {
@@ -21,6 +22,8 @@
     "@0disoft/saylo-vite": "file:./vendor/saylo-vite.tgz",
     "@astrojs/check": "^0.9",
     "@types/node": "24",
+    "parse5": "8",
+    "saxes": "6.0.0",
     "typescript": "6"
   },
   "engines": {

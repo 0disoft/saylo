@@ -12,6 +12,7 @@
     "bench:http-catalog:staging": "node benchmarks/http-catalog-staging.mjs",
     "verify:pack": "npm run build && node scripts/pack-smoke.mjs",
     "verify:pack:nuxt": "node scripts/pack-nuxt.mjs",
+    "verify:pack:astro": "node scripts/verify-astro-starter.mjs --browser-check",
     "verify:pack:vue": "npm run build --workspace=@0disoft/saylo-core && npm run build --workspace=@0disoft/saylo-vue && node scripts/verify-vue-pack.mjs",
     "verify:registry": "node scripts/pack-smoke.mjs --registry --registry-version 0.1.0-alpha.1",
     "verify:registry:stable": "node scripts/pack-smoke.mjs --registry --registry-version 1.5.0",

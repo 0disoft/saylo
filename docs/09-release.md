@@ -111,6 +111,17 @@ npm run release:verify-artifacts -- --version "$RELEASE_VERSION" --tag "$RELEASE
 
 In GitHub Actions, set `verify_nuxt` on the release workflow to use this profile for verification and publication. The publisher requires a Nuxt record with the same version, dist-tag and manifest digest when the profile is selected. A new verification clears earlier records before running checks. The standard profile keeps its existing checks and record format.
 
+### Astro consumer profile
+
+Add `--astro` to validate the exported Astro starter from the same verified core, Vite and typegen tarballs. The profile audits the static output and a local HTTP deployment, then runs a delayed mock ad and language switch in Chromium on mobile and desktop. A successful run writes `release-astro-verification.json` with the release manifest digest.
+
+```sh
+npm run release:candidate:verify -- --candidate "$CANDIDATE_DIR" --astro
+npm run release:verify-artifacts -- --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --astro
+```
+
+Set `verify_astro` on the GitHub Actions release workflow to require the Astro record for publication. The Astro and Nuxt profiles can be selected together.
+
 ## Trusted Publisher
 
 Register one for each package. Use the same registration values for every package. The original four packages and Svelte are all registered. Svelte's save and retrieval results on 2026-10-09 are in the registration record below, and on the same day CI verified actual OIDC exchange for all five packages.

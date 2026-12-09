@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url';
 
 export const repository = fileURLToPath(new URL('..', import.meta.url));
 export const packageIds = ['core', 'react', 'svelte', 'vue', 'typegen', 'vite'];
-export function releaseInput(args = process.argv.slice(2), { allowNuxt = false } = {}) {
-  let version, tag, publish = false, nuxt = false;
+export function releaseInput(args = process.argv.slice(2), { allowNuxt = false, allowAstro = false } = {}) {
+  let version, tag, publish = false, nuxt = false, astro = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--version') version = args[++i];
     else if (args[i] === '--tag') tag = args[++i];
     else if (args[i] === '--publish') publish = true;
     else if (allowNuxt && args[i] === '--nuxt') nuxt = true;
+    else if (allowAstro && args[i] === '--astro') astro = true;
     else throw new Error(`Unknown argument: ${args[i]}`);
   }
   assert.match(version ?? '', /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:alpha|beta|rc)\.(0|[1-9]\d*))?$/, 'Supply an exact release version.');
@@ -18,7 +19,7 @@ export function releaseInput(args = process.argv.slice(2), { allowNuxt = false }
   assert.ok(['alpha', 'next', 'latest'].includes(tag), 'Unsupported dist-tag.');
   assert.ok(!version.includes('-') || tag !== 'latest', 'Prereleases cannot use latest.');
   assert.ok(version.includes('-') || tag !== 'alpha', 'Stable releases cannot use alpha.');
-  return { version, tag, publish, ...(nuxt ? { nuxt } : {}) };
+  return { version, tag, publish, ...(nuxt ? { nuxt } : {}), ...(astro ? { astro } : {}) };
 }
 export async function checkRelease({ version }) {
   assert.equal(JSON.parse(await readFile(new URL('../package.json', import.meta.url))).private, true);

@@ -6,9 +6,22 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { JSDOM } from 'jsdom';
 import { prepareLocalStarter } from './prepare-local-starter.mjs';
+import { verifyAstroBrowser, withAstroOutput } from './astro-browser.mjs';
+
+const { values } = parseArgs({ options: {
+  'tarballs-dir': { type: 'string' }, 'manifest-sha256': { type: 'string' }, 'browser-check': { type: 'boolean' },
+  browser: { type: 'string' }, 'max-layout-shift': { type: 'string', default: '0.01' },
+  'max-catalog-bytes': { type: 'string', default: '0' },
+} });
+assert.ok(!values['manifest-sha256'] || values['tarballs-dir'], '--manifest-sha256 requires --tarballs-dir.');
+const browserCheck = values['browser-check'] || values.browser || values['tarballs-dir'];
+const maxShift = Number(values['max-layout-shift']);
+const maxCatalogBytes = Number(values['max-catalog-bytes']);
+assert.ok(values['max-layout-shift'].trim() && Number.isFinite(maxShift) && maxShift >= 0, 'Invalid --max-layout-shift.');
+assert.ok(values['max-catalog-bytes'].trim() && Number.isSafeInteger(maxCatalogBytes) && maxCatalogBytes >= 0, 'Invalid --max-catalog-bytes.');
 
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, 'Run with npm run verify:starter:astro.');
@@ -111,7 +124,7 @@ function pagesFor(morningPaths) {
   ]);
 }
 
-const astroBuild = settings => npm(['exec', '--offline', '--', 'astro', 'build'], origin, settings);
+const astroBuild = (settings, site = origin) => npm(['exec', '--offline', '--', 'astro', 'build'], site, settings);
 const publicationReport = async () => JSON.parse((await npm(['run', '--silent', 'publication:report'])).stdout);
 const strictBuild = () => npm(['run', 'build:strict']);
 const rejectStrict = message => assert.rejects(run(['scripts/publication.mjs', '--strict']),
@@ -241,6 +254,7 @@ async function verifyAdvertising() {
     await verifyOutput(pagesFor(morning), new Map(liveArticles.map(page => [page, 'adsense'])));
     assert.equal(await readFile(deployedFile, 'utf8'), supplied);
     assert.equal(await readFile(adsFile, 'utf8'), supplied);
+    await verifyDeploymentAudit();
     await astroBuild({ SAYLO_AD_PROVIDER: 'custom' });
     await verifyOutput(pagesFor(morning), new Map(liveArticles.map(page => [page, 'custom'])));
     await astroBuild({ ...adSense, SAYLO_AD_PROVIDER: 'off' });
@@ -277,8 +291,58 @@ async function verifyAdvertising() {
   console.log('[astro-starter] Opt-in article ads, responsive slots and read-only root ads.txt checks verified.');
 }
 
+async function verifyDeploymentAudit() {
+  const audit = (site, args) => run(['scripts/audit-site.mjs', '--ads', ...args], site, adSense);
+  const local = JSON.parse((await audit(origin, ['--strict'])).stdout);
+  assert.equal(local.passed, true);
+  assert.equal(local.auditedPages, pagesFor(morning).size);
+  assert.equal(local.ads.passed, true);
+
+  const koPage = path.join(directory, 'dist', koArticle.slice(1), 'index.html');
+  const html = await readFile(koPage, 'utf8');
+  const dom = new JSDOM(html);
+  try {
+    dom.window.document.querySelector('head link[hreflang=en]').remove();
+    const broken = dom.serialize();
+    await writeFile(koPage, broken);
+    const reported = JSON.parse((await audit(origin, [])).stdout);
+    assert.equal(reported.passed, false);
+    assert.ok(reported.issues.some(issue => issue.code === 'missing-reciprocal-hreflang'));
+    assert.ok(reported.issues.some(issue => issue.code === 'sitemap-hreflang-mismatch'));
+    await assert.rejects(audit(origin, ['--strict']), error => error.code === 1 && !JSON.parse(error.stdout).passed);
+    assert.equal(await readFile(koPage, 'utf8'), broken);
+  } finally {
+    dom.window.close();
+    await writeFile(koPage, html);
+  }
+
+  await withAstroOutput(directory, async site => {
+    await astroBuild(adSense, site);
+    const options = ['--live', '--strict'];
+    const live = JSON.parse((await audit(site, options)).stdout);
+    assert.equal(live.passed, true);
+    assert.equal(live.auditedPages, local.auditedPages);
+    assert.equal(live.ads.finalUrl, site + '/ads.txt');
+    if (browserCheck) await verifyAstroBrowser({ directory, origin: site, enArticle, koArticle,
+      browser: values.browser, maxShift, maxCatalogBytes });
+
+    await rm(koPage);
+    await assert.rejects(audit(site, options), error => {
+      const report = JSON.parse(error.stdout);
+      return report.issues.some(issue => issue.code === 'http-status' && issue.status === 404) &&
+        report.issues.some(issue => issue.code === 'unavailable-alternate');
+    });
+    await rm(path.join(directory, 'dist/ads.txt'));
+    await assert.rejects(audit(site, options), error => JSON.parse(error.stdout).ads.status === 404);
+  });
+  console.log('[astro-starter] Read-only local/HTTP audit and strict failures for broken links and missing deployed files verified.');
+}
+
 try {
-  const manifest = await prepareLocalStarter('astro', directory);
+  const manifest = await prepareLocalStarter('astro', directory, {
+    tarballsDirectory: values['tarballs-dir'] && path.resolve(values['tarballs-dir']),
+    manifestSha256: values['manifest-sha256'],
+  });
   assert.deepEqual(manifest.packages.map(pack => pack.name).sort(),
     ['@0disoft/saylo-core', '@0disoft/saylo-typegen', '@0disoft/saylo-vite']);
   assert.equal(new Set(manifest.packages.map(pack => pack.version)).size, 1);
@@ -287,6 +351,12 @@ try {
     assert.equal('sha512-' + createHash('sha512').update(bytes).digest('base64'), pack.integrity);
   }
   await assert.rejects(prepareLocalStarter('astro', directory), /Destination must be empty/);
+  if (browserCheck) {
+    const file = path.join(directory, 'package.json');
+    const manifest = JSON.parse(await readFile(file, 'utf8'));
+    manifest.devDependencies['playwright-core'] = '1.65.2';
+    await writeFile(file, JSON.stringify(manifest, null, 2) + '\n');
+  }
   await npm(['install', '--workspaces=false', '--ignore-scripts', '--no-audit', '--no-fund']);
   const lock = JSON.parse(await readFile(path.join(directory, 'package-lock.json'), 'utf8'));
   for (const pack of manifest.packages) {
