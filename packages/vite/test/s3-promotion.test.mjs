@@ -50,6 +50,36 @@ function releases() {
 const releaseObjects = release => [...release.sharedBlobs, ...[...release.blobs].map(([name, body]) =>
   [`releases/${release.releaseId}/${name}`, body])];
 
+test('S3 pointer reads bound the response with no dependency on Content-Length', async () => {
+  const { a } = releases();
+  let mode = 'valid', reads = 0, cancelled = false;
+  const store = createS3CatalogPromotionStore({
+    baseUrl: 'https://s3.example.test/pointers/',
+    maxPointerBytes: 256,
+    async fetch(url, init) {
+      assert.equal(url.pathname, '/pointers/current.json');
+      assert.equal(init.redirect, 'error');
+      if (mode === 'valid') return Response.json({ manifest: 'releases/' + a.releaseId + '/manifest.json',
+        operationId: 'test-operation' }, { headers: { etag: '"pointer"' } });
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (reads++ === 4) controller.close();
+          else controller.enqueue(new Uint8Array(128));
+        },
+        cancel() { cancelled = true; },
+      }), { headers: { etag: '"pointer"' } });
+    },
+  });
+  const active = await store.readPointer();
+  assert.equal(active.revision, '"pointer"');
+  mode = 'oversized';
+  await assert.rejects(store.readPointer(), { code: 'CATALOG_POINTER_LIMIT' });
+  assert.ok(cancelled);
+  assert.ok(reads < 5);
+  mode = 'valid';
+  assert.deepEqual(await store.readPointer(), active);
+});
+
 test('promotion cancels an oversized storage stream and reports the failing object without writing the pointer', async () => {
   const { contract, a } = releases();
   const base = new URL('https://s3.example.test/streaming/');

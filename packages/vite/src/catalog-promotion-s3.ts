@@ -3,6 +3,7 @@ import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest, samePointer, stalePointer } from './catalog-promotion-pointer.js';
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionStore } from './catalog-promotion.js';
+import { pointerBodyLimit, readHttpCatalogPointer } from './http-catalog-pointer-document.js';
 
 export interface S3CatalogPromotionStoreOptions {
   /** Absolute S3 data endpoint for the bucket and optional key prefix, with a trailing slash. */
@@ -11,6 +12,8 @@ export interface S3CatalogPromotionStoreOptions {
   readonly fetch: typeof globalThis.fetch;
   /** Per-request deadline including reading the body. Defaults to 10000 ms. */
   readonly timeoutMs?: number;
+  /** Maximum decoded bytes in the pointer response. Defaults to 64 KiB. */
+  readonly maxPointerBytes?: number;
 }
 
 const strongEtag = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
@@ -33,6 +36,7 @@ async function releaseResponse(response: Response) {
 export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOptions): CatalogPromotionStore {
   const base = new URL(options.baseUrl);
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const limit = pointerBodyLimit(options.maxPointerBytes);
   const fetch = options.fetch;
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash ||
       !base.pathname.endsWith('/')) throw new TypeError('S3 catalog baseUrl must be an HTTP(S) directory URL.');
@@ -43,12 +47,14 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
   function request(path: string, init?: RequestInit, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(timeoutMs);
-    return fetch(new URL(path, base), { ...init, cache: 'no-store', redirect: 'error', credentials: 'omit',
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+    const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    return { lifetime, response: fetch(new URL(path, base), { ...init, cache: 'no-store', redirect: 'error', credentials: 'omit',
+      signal: lifetime }) };
   }
 
   async function readS3Pointer(signal?: AbortSignal): Promise<{ pointer: CatalogPointer; operationId?: unknown }> {
-    const response = await request('current.json', undefined, signal);
+    const pending = request('current.json', undefined, signal);
+    const response = await pending.response;
     if (response.status === 404) {
       await releaseResponse(response);
       return { pointer: { manifest: null, revision: null } };
@@ -57,9 +63,10 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
       await releaseResponse(response);
       throw httpError('pointer read', response.status);
     }
-    const document = JSON.parse((await response.text()).replace(/^\uFEFF/, '')) as { manifest?: unknown; operationId?: unknown } | null;
-    assertPromotionManifest(document?.manifest);
-    return { pointer: { manifest: document.manifest, revision: revision(response) }, operationId: document.operationId };
+    const document = await readHttpCatalogPointer(response, limit, pending.lifetime);
+    const value = document !== null && typeof document === 'object' && 'manifest' in document ? document : undefined;
+    assertPromotionManifest(value?.manifest);
+    return { pointer: { manifest: value.manifest, revision: revision(response) }, operationId: 'operationId' in value ? value.operationId : undefined };
   }
 
   async function confirmWrite(manifest: string, operationId: string, failure: unknown, conflict: boolean): Promise<CatalogPointer> {
@@ -79,7 +86,7 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
 
   async function artifactResponse(relativePath: string, signal?: AbortSignal) {
     assertPromotionArtifact(relativePath);
-    const response = await request(relativePath, undefined, signal);
+    const response = await request(relativePath, undefined, signal).response;
     if (response.ok) return response;
     await releaseResponse(response);
     if (response.status !== 404) throw httpError('artifact read', response.status);
@@ -109,7 +116,7 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
       try {
         response = await request('current.json', { method: 'PUT',
           headers: { ...conditional, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          body: JSON.stringify({ manifest, operationId }) + '\n' }, signal);
+          body: JSON.stringify({ manifest, operationId }) + '\n' }, signal).response;
       } catch (error) { return confirmWrite(manifest, operationId, error, false); }
       await releaseResponse(response);
       if (response.ok) {

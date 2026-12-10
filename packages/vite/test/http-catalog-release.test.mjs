@@ -1843,6 +1843,44 @@ test('promotion applies completeness to the same parsed pair reads in each plan 
   assert.equal(peak, 1);
 });
 
+test('server pointer bounds decoded response bytes before parsing or activating', async t => {
+  const f = await fixture(t);
+  const pointer = new URL('current.json', origin).href;
+  let reads = 0, cancelled = false, mode = 'valid';
+  const errors = [];
+  const manager = createHttpCatalogPointer(f.contract, pointer, {
+    onError: error => errors.push(error),
+    async fetch(url) {
+      if (url.href !== pointer) {
+        assert.equal(mode, 'valid', 'Rejected input must not start activation.');
+        return new Response(f.blobs.get(url.href));
+      }
+      if (mode === 'valid') return Response.json({ manifest: f.a });
+      if (mode === 'invalid') return new Response('invalid-json-fixture');
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (reads++ === 4) controller.close();
+          else controller.enqueue(new Uint8Array(32 * 1024));
+        },
+        cancel() { cancelled = true; },
+      }));
+    },
+  });
+  const active = await manager.select();
+  assert.equal(active.manifestUrl, f.a);
+  mode = 'oversized';
+  assert.equal(await manager.refresh(), active);
+  assert.equal(errors.at(-1).code, 'CATALOG_POINTER_LIMIT');
+  assert.ok(cancelled);
+  assert.ok(reads < 5);
+  mode = 'invalid';
+  assert.equal(await manager.refresh(), active);
+  assert.equal(errors.at(-1).code, 'CATALOG_POINTER_FORMAT');
+  assert.doesNotMatch(errors.at(-1).message, /invalid-json-fixture/);
+  mode = 'valid';
+  assert.equal(await manager.refresh(), active);
+});
+
 test('server pointer coalesces checks, reuses verified ETags and pins last-good state across failures and rollback', async t => {
   const f = await fixture(t);
   await f.save('en', 'demo', { headline: 'B English {name}' });

@@ -2,7 +2,7 @@ import { CatalogLoadError } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogDeployment } from './http-catalog-source.js';
 import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
 import { timeoutDuration } from './scheduling.js';
-import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
+import { pointerBodyLimit, readHttpCatalogPointer, resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 
 export type { HttpCatalogActivationMetrics } from './http-catalog-source.js';
 
@@ -23,6 +23,8 @@ export interface HttpCatalogPointerRefreshEvent {
 export interface HttpCatalogPointerOptions extends Omit<HttpCatalogDeploymentOptions, 'onActivationMetrics'> {
   /** Deadline for reading the pointer, including its body. Defaults to 5000 ms. */
   readonly pointerTimeoutMs?: number;
+  /** Maximum decoded bytes in the pointer response. Defaults to 64 KiB. */
+  readonly maxPointerBytes?: number;
   /** Reuse the last selection until this interval has elapsed. Defaults to 0 (check on every selection). */
   readonly refreshIntervalMs?: number;
   /** Send the ETag of the last successfully activated pointer. Defaults to false. */
@@ -47,9 +49,10 @@ const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/;
 /** Manage one trusted deployment pointer. Create one instance per pointer URL and app contract. */
 export function createHttpCatalogPointer(contract: CatalogReleaseContract, pointerUrl: string | URL,
   options: HttpCatalogPointerOptions = {}) {
-  const { pointerTimeoutMs, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh,
+  const { pointerTimeoutMs, maxPointerBytes, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh,
     activationMetrics = false, ...releaseOptions } = options;
   const timeout = pointerTimeoutMs === undefined ? 5000 : timeoutDuration(pointerTimeoutMs);
+  const limit = pointerBodyLimit(maxPointerBytes);
   const interval = refreshIntervalMs === 0 ? 0 : timeoutDuration(refreshIntervalMs);
   const address = String(pointerUrl);
   const request = releaseOptions.fetch ?? globalThis.fetch.bind(globalThis);
@@ -102,7 +105,7 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
         try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
         throw new CatalogLoadError('CATALOG_POINTER_STATUS', `Catalog release pointer returned HTTP ${response.status}.`);
       }
-      const document: unknown = await response.json();
+      const document = await readHttpCatalogPointer(response, limit, signal);
       signal.throwIfAborted();
       const manifest = resolveHttpCatalogPointerManifest(document, pointer);
       const previous = deployment.readActive();

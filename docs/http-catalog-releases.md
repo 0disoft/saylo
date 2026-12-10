@@ -318,6 +318,8 @@ const deployment = createHttpCatalogDeployment(contract, {
 
 On excess, Saylo cancels the read and aborts sibling verification work. The deployment keeps its last verified release, and a retry gets a fresh budget. Use `CATALOG_ARTIFACT_LIMIT` or `CATALOG_ACTIVATION_LIMIT` for alerts. With metrics enabled, `readLimitExceeded` identifies the limit and `receivedBytes` includes the detected excess chunk. The pointer body, browser lazy reads, promotion and cache retention have their own paths. Process RSS also includes buffers, decoded catalogs and the runtime.
 
+The HTTP pointer manager and S3 promotion store have a separate 64 KiB limit for the decoded pointer response. Both accept a positive `maxPointerBytes` option. An oversized pointer stops being read before JSON parsing and produces `CATALOG_POINTER_LIMIT`. Invalid pointer JSON produces `CATALOG_POINTER_FORMAT` without including the response body in the error.
+
 ### Conditional revalidation for v2 blobs
 
 For server-side deployment or pointer refresh, set `conditionalBlobCache: {}` to retain up to 64 verified v2 blob bodies and 4 MiB of their encoded bytes from the last successful activation. Adjust the limits with `maxEntries` or `maxEncodedBytes`. The default is `false`, and either limit set to zero disables the cache. The active and staged caches can each reach the configured limits during a switch. The limit measures retained artifact bytes and excludes decoded catalogs and request working memory.
