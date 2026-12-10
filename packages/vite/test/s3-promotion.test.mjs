@@ -102,6 +102,27 @@ test('promotion cancels the pending S3 pointer request and skips pre-aborted rea
   assert.equal(reads, 1);
 });
 
+test('S3 read deadlines cover an unresponsive signed fetch and an unresponsive artifact body', { timeout: 3_000 }, async t => {
+  const { a } = releases();
+  const late = defer(), discarded = defer(), bodyCancelled = defer();
+  const keepAlive = setTimeout(() => {}, 3_000);
+  t.after(() => clearTimeout(keepAlive));
+  const store = createS3CatalogPromotionStore({
+    baseUrl: 'https://s3.example.test/pointers/',
+    timeoutMs: 30,
+    async fetch(url) {
+      if (url.pathname.endsWith('/current.json')) return late.promise;
+      return new Response(new ReadableStream({ cancel(reason) { bodyCancelled.resolve(reason); } }));
+    },
+  });
+
+  await assert.rejects(store.readPointer(), { name: 'TimeoutError' });
+  late.resolve(new Response(new ReadableStream({ cancel() { discarded.resolve(); } })));
+  await discarded.promise;
+  await assert.rejects(store.readArtifact(a.manifestPath), { name: 'TimeoutError' });
+  assert.equal((await bodyCancelled.promise).name, 'TimeoutError');
+});
+
 test('apply stops waiting for a legacy pointer adapter without ever invoking compare-and-swap', { timeout: 3_000 }, async () => {
   const { contract, a } = releases();
   const objects = new Map(releaseObjects(a));
@@ -361,7 +382,7 @@ for (const backend of backends) test(`conditional S3 promotion on ${backend.name
   await assert.rejects(planCatalogRollback(options, receipt), { code: 'CATALOG_POINTER_CHANGED' });
 });
 
-test('S3 promotion reconciles a committed PUT after the apply signal aborts', async () => {
+test('S3 promotion reconciles a committed PUT even if the signed fetch stays pending after abort', { timeout: 3_000 }, async () => {
   const { contract, a } = releases();
   const base = new URL('https://s3.example.test/cancel-after-write/');
   const pointerUrl = new URL('current.json', base);
@@ -371,6 +392,7 @@ test('S3 promotion reconciles a committed PUT after the apply signal aborts', as
     assert.equal(uploaded.ok, true);
   }
   const controller = new AbortController();
+  const late = defer();
   const cancellation = new Error('Apply cancelled after the pointer was written');
   const confirmations = [];
   let writes = 0;
@@ -380,14 +402,14 @@ test('S3 promotion reconciles a committed PUT after the apply signal aborts', as
       const committed = await storage(url, init);
       assert.equal(committed.status, 200);
       controller.abort(cancellation);
-      init.signal.throwIfAborted();
+      await late.promise;
       return committed;
     }
     if (writes && url.href === pointerUrl.href) confirmations.push(init.signal.aborted);
     return storage(url, init);
   } });
   const plan = await planCatalogPromotion({ store, contract }, a.manifestPath);
-  const receipt = await applyCatalogPromotion({ store, contract, signal: controller.signal }, plan);
+  const receipt = await applyCatalogPromotion({ store, contract, signal: controller.signal }, plan).finally(late.resolve);
   assert.equal(controller.signal.reason, cancellation);
   assert.equal(writes, 1);
   assert.deepEqual(confirmations, [false]);

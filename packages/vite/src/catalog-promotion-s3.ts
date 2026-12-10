@@ -3,6 +3,8 @@ import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest, samePointer, stalePointer } from './catalog-promotion-pointer.js';
 import type { CatalogPointer, CatalogPromotionStore } from './catalog-promotion-pointer.js';
 import { pointerBodyLimit, readHttpCatalogPointer } from './http-catalog-pointer-document.js';
+import { createActivationReadBudget } from './http-catalog-read-budget.js';
+import { untilAborted } from './scheduling.js';
 
 export interface S3CatalogPromotionStoreOptions {
   /** Absolute S3 data endpoint for the bucket and optional key prefix, with a trailing slash. */
@@ -27,8 +29,8 @@ function revision(response: Response) {
 const httpError = (action: string, status: number) =>
   new CatalogLoadError('CATALOG_S3_STATUS', `S3 ${action} returned HTTP ${status}.`);
 
-async function releaseResponse(response: Response) {
-  try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
+function releaseResponse(response: Response) {
+  void response.body?.cancel().catch(() => {});
 }
 
 /** Keep versioned release objects immutable and only conditionally PUT the deployment pointer. */
@@ -47,19 +49,20 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(timeoutMs);
     const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    return { lifetime, response: fetch(new URL(path, base), { ...init, cache: 'no-store', redirect: 'error', credentials: 'omit',
-      signal: lifetime }) };
+    const pending = fetch(new URL(path, base), { ...init, cache: 'no-store', redirect: 'error', credentials: 'omit',
+      signal: lifetime });
+    return { lifetime, response: untilAborted(pending, lifetime, releaseResponse) };
   }
 
   async function readS3Pointer(signal?: AbortSignal): Promise<{ pointer: CatalogPointer; operationId?: unknown }> {
     const pending = request('current.json', undefined, signal);
     const response = await pending.response;
     if (response.status === 404) {
-      await releaseResponse(response);
+      releaseResponse(response);
       return { pointer: { manifest: null, revision: null } };
     }
     if (!response.ok) {
-      await releaseResponse(response);
+      releaseResponse(response);
       throw httpError('pointer read', response.status);
     }
     const document = await readHttpCatalogPointer(response, limit, pending.lifetime);
@@ -85,9 +88,10 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
 
   async function artifactResponse(relativePath: string, signal?: AbortSignal) {
     assertPromotionArtifact(relativePath);
-    const response = await request(relativePath, undefined, signal).response;
-    if (response.ok) return response;
-    await releaseResponse(response);
+    const pending = request(relativePath, undefined, signal);
+    const response = await pending.response;
+    if (response.ok) return { response, lifetime: pending.lifetime };
+    releaseResponse(response);
     if (response.status !== 404) throw httpError('artifact read', response.status);
   }
 
@@ -95,12 +99,15 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
     id: `s3:${base.href}`,
     async readPointer(signal) { return (await readS3Pointer(signal)).pointer; },
     async readArtifact(relativePath, signal) {
-      const response = await artifactResponse(relativePath, signal);
-      return response === undefined ? undefined : new Uint8Array(await response.arrayBuffer());
+      const artifact = await artifactResponse(relativePath, signal);
+      if (!artifact) return;
+      const bytes = await createActivationReadBudget({ maxArtifactBytes: undefined, maxTotalBytes: undefined })
+        .read(artifact.response, artifact.lifetime);
+      return new Uint8Array(bytes);
     },
     async openArtifact(relativePath, signal) {
-      const response = await artifactResponse(relativePath, signal);
-      if (response) return response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
+      const artifact = await artifactResponse(relativePath, signal);
+      if (artifact) return artifact.response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
     },
     async compareAndSwap(expected, manifest, signal) {
       assertPointer(expected);
@@ -117,7 +124,7 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
           headers: { ...conditional, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
           body: JSON.stringify({ manifest, operationId }) + '\n' }, signal).response;
       } catch (error) { return confirmWrite(manifest, operationId, error, false); }
-      await releaseResponse(response);
+      releaseResponse(response);
       if (response.ok) {
         try { return { manifest, revision: revision(response) }; }
         catch (error) { return confirmWrite(manifest, operationId, error, false); }
