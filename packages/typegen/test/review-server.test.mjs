@@ -346,6 +346,23 @@ test('the CLI resumes a partial Crowdin batch from the editor with the same plan
     await writeFile(file, before);
   }
 
+  const externalEdit = '{"title":"External {name}"}';
+  await writeFile(firstFile, externalEdit);
+  const blockedPreview = await f.runImport(1, '--resume', '--dry-run', '--plan-id');
+  assert.equal(blockedPreview.planId, null);
+  const blockedApply = await apply(1, preview.planId);
+  for (const blocked of [blockedPreview, blockedApply]) {
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.checkpointStatus, 'catalogs-changed');
+    assert.equal(blocked.diagnostics[0].code, 'BATCH_CHECKPOINT_UNAVAILABLE');
+    assert.deepEqual(blocked.writtenFiles, []);
+  }
+  assert.equal(await readFile(firstFile, 'utf8'), externalEdit);
+  assert.equal(await readFile(pendingFile, 'utf8'), '{}');
+  assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+  await writeFile(firstFile, saved);
+
   const applied = await apply(0, preview.planId);
   assert.deepEqual(applied.writtenFiles, ['ko/help.json']);
   assert.equal(applied.checkpointStatus, 'ready');
