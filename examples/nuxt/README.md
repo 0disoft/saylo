@@ -46,6 +46,8 @@ Save `.nuxt/dist/client/saylo-catalogs/contract.json` from the build. Generate u
 
 The server checks the pointer before choosing a release for each request and keeps the latest verified v3 release in memory. If the pointer is unavailable or leads to an incomplete or older-format release, the server serves its last verified v3 release. When a process has yet to verify one, it serves bundled catalogs. The HTML response uses `Cache-Control: no-store` in remote mode. The browser gets the selected manifest URL and the request's boot snapshot, so a promotion or rollback takes effect on a fresh SSR request while open pages continue to load their pinned revision.
 
+For deployment verification, start the Node server with `SAYLO_CATALOG_BOOT_AUDIT=1` and add `__saylo_audit=1` to the public page URLs in the endpoint list. For example, `/fr/about?__saylo_audit=1` responds with the same serialized boot and manifest URL used by SSR, as uncached JSON. Forward the query to Nitro when using a proxy. [Combined deployment verification](../astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
+
 ## Integrating in an existing app
 
 - Add the Vite plugin to [nuxt.config.mjs](nuxt.config.mjs). Declare shared and per-route catalog namespaces once. The server plugin and client route middleware use the same resolver in [app/saylo.mjs](app/saylo.mjs). Adapt the pathname and locale resolution to your app's routes and negotiation.

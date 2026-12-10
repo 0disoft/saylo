@@ -10,7 +10,7 @@ import { parseArgs, promisify } from 'node:util';
 import { decodeBootSnapshot, decodeRevisionBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
 import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
-  readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
+  readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const { values } = parseArgs({ options: {
@@ -126,6 +126,7 @@ try {
   });
   const cdnOrigin = await listen(cdn);
   process.env.SAYLO_CATALOG_RELEASE_POINTER = `${cdnOrigin}/current.json`;
+  process.env.SAYLO_CATALOG_BOOT_AUDIT = '1';
   if (values['background-refresh']) process.env.SAYLO_CATALOG_REFRESH_MODE = 'background';
   else delete process.env.SAYLO_CATALOG_REFRESH_MODE;
   let handler;
@@ -229,6 +230,13 @@ try {
     assert.equal(await check('/', 'en', 'A', a), aSession);
     const receipt = await applyCatalogPromotion(promotion, plan);
     assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
+    const audit = await verifyCatalogDeployment(receipt, { format: 'saylo-catalog-deployment-targets/v1', targets: [{
+      id: 'sveltekit', pointerUrl: process.env.SAYLO_CATALOG_RELEASE_POINTER, routes: [
+        { url: appOrigin + '/?locale=ko&__saylo_audit=1', locale: 'ko', namespaces: ['demo'] },
+        { url: appOrigin + '/about?locale=en&__saylo_audit=1', locale: 'en', namespaces: ['about', 'demo'] },
+      ],
+    }] });
+    assert.equal(audit.outcome, 'verified', JSON.stringify(audit));
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
     assert.equal(await check('/about', 'en', 'A', a), aSession);
     browserPromotion = await planCatalogPromotion(promotion, b.manifestPath);

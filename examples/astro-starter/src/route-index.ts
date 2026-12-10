@@ -2,9 +2,9 @@ import type { APIRoute } from 'astro';
 import { inspectArticleContent } from './lib/article-content';
 import { getPublishedSite } from './lib/articles';
 
-export const GET: APIRoute = async () => {
+export async function createRouteIndex() {
   const { home, localePages, articles } = await getPublishedSite();
-  return Response.json({
+  return {
     format: 'saylo-route-index/v1',
     origin: new URL(home.url).origin,
     pages: [
@@ -13,5 +13,7 @@ export const GET: APIRoute = async () => {
       ...articles.map(({ entry, seo }) => ({ kind: 'article', articleId: entry.data.articleId,
         ...seo, contentSha256: inspectArticleContent(entry).revision })),
     ],
-  });
-};
+  };
+}
+
+export const GET: APIRoute = async () => Response.json(await createRouteIndex());

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export class AuditLimitError extends Error {
   constructor(code) {
     super(code);
@@ -19,8 +21,9 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
     return new AuditLimitError(code);
   }
 
-  async function readBody(stream) {
-    if (!stream) return '';
+  async function readBody(stream, fingerprint) {
+    const digest = fingerprint ? createHash('sha256') : undefined;
+    if (!stream) return { body: '', ...(digest ? { sha256: digest.digest('hex') } : {}) };
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let body = '';
@@ -28,7 +31,7 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return body + decoder.decode();
+        if (done) return { body: body + decoder.decode(), ...(digest ? { sha256: digest.digest('hex') } : {}) };
         bytes += value.byteLength;
         responseBytes += value.byteLength;
         if (bytes > maxTotalBytes) {
@@ -37,6 +40,7 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
           throw error;
         }
         if (responseBytes > maxResponseBytes) throw new AuditLimitError('audit-response-byte-limit');
+        digest?.update(value);
         body += decoder.decode(value, { stream: true });
       }
     } catch (error) {
@@ -47,7 +51,7 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
     }
   }
 
-  async function read(url, accepts, { followRedirects = false } = {}) {
+  async function read(url, accepts, { followRedirects = false, fingerprint = false } = {}) {
     const signal = AbortSignal.any([deadline, byteLimit.signal, AbortSignal.timeout(10000)]);
     try {
       for (let hop = 0; ; hop++) {
@@ -57,11 +61,11 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
         const response = await request(url, { redirect: 'manual', signal });
         const contentType = response.headers.get('content-type');
         const location = response.headers.get('location');
-        const body = response.status === 200 && accepts(contentType)
-          ? await readBody(response.body) : undefined;
-        if (body === undefined) await response.body?.cancel();
+        const payload = response.status === 200 && accepts(contentType)
+          ? await readBody(response.body, fingerprint) : undefined;
+        if (payload === undefined) await response.body?.cancel();
         if (!followRedirects || !redirectStatuses.has(response.status) || !location) {
-          return { url: response.url || url, status: response.status, contentType, body, ...(location ? { location } : {}) };
+          return { url: response.url || url, status: response.status, contentType, body: undefined, ...payload, ...(location ? { location } : {}) };
         }
         if (hop >= 20) throw new Error('Too many ads.txt redirects.');
         url = new URL(location, url).href;

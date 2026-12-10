@@ -264,6 +264,8 @@ Save the receipt from `apply` or `transition-apply`. List the public HTTP endpoi
 
 Serve each route's boot as a JSON object with `manifestUrl` and `boot`. Use the same selected release, route scope and serialized boot that the app sends to its browser. For example, an SSR handler can expose that data from its existing `prepareRequestBoot` call.
 
+The SvelteKit and Nuxt examples expose this response on public page GET requests with `__saylo_audit=1` when the server runs with `SAYLO_CATALOG_BOOT_AUDIT=1`. The Astro starter can check these endpoints and the static site's build evidence in one CI step. [Combined verification](../examples/astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
+
 ```js
 return Response.json({
   manifestUrl: selectedRelease?.manifestUrl ?? null,

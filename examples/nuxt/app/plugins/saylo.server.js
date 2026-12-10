@@ -1,4 +1,4 @@
-import { defineNuxtPlugin, useRequestURL, useState } from '#app';
+import { defineNuxtPlugin, useRequestEvent, useRequestURL, useState } from '#app';
 import { useResponseHeader } from '#imports';
 import { prepareRequestI18n } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
@@ -16,6 +16,8 @@ export default defineNuxtPlugin({
   name: 'saylo',
   async setup(app) {
     const url = useRequestURL();
+    const audit = process.env.SAYLO_CATALOG_BOOT_AUDIT === '1' && url.searchParams.get('__saylo_audit') === '1'
+      ? useRequestEvent() : undefined;
     const boot = useState('saylo-boot', () => '');
     const revisionUrl = useState('saylo-revision-url', () => null);
     if (pointer) {
@@ -39,6 +41,7 @@ export default defineNuxtPlugin({
       app.hook('app:error', dispose);
       boot.value = serialized;
       if (release) revisionUrl.value = release.manifestUrl;
+      if (audit?.method === 'GET') audit.context.sayloAuditBoot = { manifestUrl: revisionUrl.value, boot: serialized };
       app.vueApp.use(createPlugin(instance));
       return { provide: { saylo: instance } };
     } catch (error) {

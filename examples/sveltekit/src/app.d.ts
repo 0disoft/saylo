@@ -3,7 +3,11 @@ import type { HttpCatalogRelease } from '@0disoft/saylo-vite/http';
 declare global {
   const __SAYLO_SUPPORT_ENV__: SupportEnvironment;
   namespace App {
-    interface Locals { locale: string; sayloRelease?: HttpCatalogRelease }
+    interface Locals {
+      locale: string;
+      sayloRelease?: HttpCatalogRelease;
+      sayloAuditBoot?: { manifestUrl: string | null; boot: string };
+    }
   }
 }
 export {};

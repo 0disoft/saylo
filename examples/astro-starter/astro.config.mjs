@@ -11,6 +11,7 @@ const routes = publicationRoutes(config);
 const indexes = [
   ['site-index', process.env.SAYLO_SITE_INDEX],
   ['route-index', process.env.SAYLO_ROUTE_INDEX],
+  ['deployment-build', process.env.SAYLO_DEPLOYMENT_EVIDENCE],
 ].filter(([, flag]) => flag === '1').map(([name]) => ({
   route: `__saylo-build-${name}.json`, entrypoint: new URL(`./src/${name}.ts`, import.meta.url), file: `${name}.json`,
 }));
@@ -24,11 +25,13 @@ export default defineConfig({
   integrations: [{
     name: 'saylo-publication-routes',
     hooks: {
-      'astro:config:setup': ({ command, injectRoute, updateConfig }) => {
+      'astro:config:setup': async ({ command, injectRoute, updateConfig }) => {
         updateConfig({ vite: { define: { 'import.meta.env.SAYLO_PRERENDER': JSON.stringify(command === 'build') } } });
         if (command === 'build') for (const { route, entrypoint } of indexes) {
           injectRoute({ pattern: `/${route}`, entrypoint, prerender: true });
         }
+        if (command === 'build' && process.env.SAYLO_DEPLOYMENT_EVIDENCE === '1')
+          await rm(new URL('deployment-build.json', privateDirectory), { force: true });
       },
       'astro:build:done': async ({ dir }) => {
         if (!indexes.length) return;
@@ -37,6 +40,7 @@ export default defineConfig({
           for (const { route, file } of indexes) {
             const staged = new URL(route, dir);
             if (file === 'route-index.json') await recordBuiltHtml(dir, staged, origin);
+            if (file === 'deployment-build.json') await recordBuiltHtml(dir, staged, origin, evidence => evidence.routeIndex);
             await rename(staged, new URL(file, privateDirectory));
           }
         } finally {

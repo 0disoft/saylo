@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.28.0 --tag latest
+npm run release:check -- --version 1.29.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.28.0` |
+| `version` | Exact committed version string. Default `1.29.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
@@ -129,6 +129,8 @@ In GitHub Actions, set `verify_nuxt` on the release workflow to use this profile
 ### Astro consumer profile
 
 Add `--astro` to validate the exported Astro starter from the same verified core, Vite and typegen tarballs. The profile audits the static output and a local HTTP deployment, then runs a delayed mock ad and language switch in Chromium on mobile and desktop. A successful run writes `release-astro-verification.json` with the release manifest digest.
+
+The profile also exercises the combined deployment gate against local HTTP fixtures. It verifies the approved build and catalog receipt, then checks that stale HTML and a different catalog pointer each fail independently. [Deployment gate](../examples/astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
 
 ```sh
 npm run release:candidate:verify -- --candidate "$CANDIDATE_DIR" --astro

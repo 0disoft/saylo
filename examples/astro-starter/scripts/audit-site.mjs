@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse } from 'parse5';
 import { SaxesParser } from 'saxes';
@@ -8,6 +9,7 @@ import { AuditLimitError, createAuditReader } from './audit-http.mjs';
 import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
 import { changedAuditScope } from './audit-scope.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
+import { readRouteIndex } from './route-plan.mjs';
 import { articleAds, siteOrigin } from './site-config.mjs';
 
 const sitemapNs = 'http://www.sitemaps.org/schemas/sitemap/0.9';
@@ -65,227 +67,259 @@ const numericOptions = {
   'max-response-bytes': [8 * 1024 * 1024, Number.MAX_SAFE_INTEGER],
   'max-total-bytes': [256 * 1024 * 1024, Number.MAX_SAFE_INTEGER],
 };
-const { values } = parseArgs({ options: { live: { type: 'boolean' }, strict: { type: 'boolean' }, ads: { type: 'boolean' },
+const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolean' }, ads: { type: 'boolean' },
   'site-index': { type: 'string' }, 'changed-from': { type: 'string' }, 'route-index': { type: 'string' }, redirects: { type: 'string' },
-  ...Object.fromEntries(Object.keys(numericOptions).map(name => [name, { type: 'string' }])) } });
-function budgetOption(name) {
-  const [fallback, maximum] = numericOptions[name];
-  if (values[name] === undefined) return fallback;
-  const value = Number(values[name]);
-  if (!values.live || !/^\d+$/.test(values[name]) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    throw new Error(`--${name} requires --live and an integer between 1 and ${maximum}.`);
-  }
-  return value;
-}
-const concurrency = budgetOption('concurrency');
-const maxRequests = budgetOption('max-requests');
-const maxDurationMs = budgetOption('max-duration-ms');
-const maxResponseBytes = budgetOption('max-response-bytes');
-const maxTotalBytes = budgetOption('max-total-bytes');
-const origin = siteOrigin(process.env.SAYLO_SITE_URL);
-const outDir = fileURLToPath(new URL('../dist/', import.meta.url));
-const issues = [];
-const issue = (code, details = {}) => issues.push({ code, ...details });
-const sharedLimits = new Set(['audit-request-limit', 'audit-time-limit', 'audit-total-byte-limit']);
-const changed = values['changed-from'] !== undefined || values['route-index'] !== undefined || values.redirects !== undefined;
-if (changed && (!values.live || !values['changed-from'] || !values['route-index'] || values['site-index'] !== undefined)) {
-  throw new Error('Changed audit requires --live, --changed-from and --route-index. Use --site-index for the full audit.');
-}
+  'build-evidence': { type: 'string' },
+  ...Object.fromEntries(Object.keys(numericOptions).map(name => [name, { type: 'string' }])) };
 
-function pageUrl(value) {
-  const url = typeof value === 'string' ? URL.parse(value) : undefined;
-  return url?.origin === origin && !url.username && !url.password && !url.search && !url.hash ? url.href : undefined;
-}
-
-let expected, scope;
-if (changed) {
-  const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
-  try {
-    const [before, after, redirects] = await Promise.all([readJson(values['changed-from']), readJson(values['route-index']),
-      values.redirects === undefined ? undefined : readJson(values.redirects)]);
-    scope = changedAuditScope(before, after, origin, redirects);
-    expected = scope.expected;
-  } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
-} else if (values['site-index'] !== undefined) {
-  try { expected = await readSiteIndex(values['site-index'], origin, pageUrl); }
-  catch (error) { issue('invalid-site-index', { message: error.message }); }
-}
-const inputValid = changed ? scope !== undefined : values['site-index'] === undefined || expected !== undefined;
-const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
-const indexReport = !changed && values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
-
-async function readOutput(url, file, type, reportIssue) {
-  try {
-    if (!values.live) return await readFile(file, 'utf8');
-    const response = await http.read(url, contentType => type.test(contentType ?? ''));
-    if (response.body !== undefined) return response.body;
-    reportIssue(response.status === 200 ? 'unexpected-content-type' : 'http-status', { url, status: response.status });
-  } catch (error) {
-    if (error instanceof AuditLimitError) reportIssue(error.code, { url });
-    else reportIssue('output-unreadable', { url, message: error.code ?? error.message });
-  }
-}
-
-function alternates(links, url, source, reportIssue = issue) {
-  const byLocale = new Map();
-  for (const [tag, raw] of links) {
-    const locale = languageTag(tag, true);
-    const target = pageUrl(raw);
-    if (!locale || !target) reportIssue('invalid-alternate', { url, source, locale: locale ?? tag?.trim().toLowerCase(), target: raw });
-    else if (byLocale.has(locale)) reportIssue('duplicate-hreflang', { url, source, locale });
-    else byLocale.set(locale, target);
-  }
-  return byLocale;
-}
-
-const sitemapUrl = new URL('/sitemap.xml', origin).href;
-const sitemap = inputValid ? await readOutput(sitemapUrl, path.join(outDir, 'sitemap.xml'), /^(?:text|application)\/xml(?:\s*;|$)/i, issue) : undefined;
-const listed = new Map();
-let sitemapChecked = false;
-if (sitemap !== undefined) {
-  try {
-    for (const { locations, links } of sitemapRows(sitemap)) {
-      const url = pageUrl(locations[0]);
-      if (locations.length !== 1 || !url) issue('invalid-sitemap-url', { locations });
-      else if (listed.has(url)) issue('duplicate-sitemap-url', { url });
-      else listed.set(url, alternates(links, url, 'sitemap'));
+export async function auditSite(values, env = process.env) {
+  function budgetOption(name) {
+    const [fallback, maximum] = numericOptions[name];
+    if (values[name] === undefined) return fallback;
+    const value = Number(values[name]);
+    if (!values.live || !/^\d+$/.test(values[name]) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
+      throw new Error(`--${name} requires --live and an integer between 1 and ${maximum}.`);
     }
-    if (!listed.size) issue('empty-sitemap', { url: sitemapUrl });
-    sitemapChecked = true;
-  } catch (error) { issue('invalid-sitemap', { url: sitemapUrl, message: error.message }); }
-}
-
-const files = new Map();
-if (!values.live && inputValid) {
-  try {
-    const entries = await readdir(outDir, { withFileTypes: true, recursive: true });
-    for (const entry of entries.filter(entry => entry.isFile() && entry.name === 'index.html')) {
-      const route = path.relative(outDir, entry.parentPath).split(path.sep).filter(Boolean).map(encodeURIComponent);
-      const url = new URL(route.length ? '/' + route.join('/') + '/' : '/', origin).href;
-      files.set(url, path.join(entry.parentPath, entry.name));
-    }
-  } catch (error) { issue('output-directory-unreadable', { message: error.code ?? error.message }); }
-  for (const url of [...files.keys()].sort())
-    if (!listed.has(url)) issue('page-missing-from-sitemap', { url });
-}
-
-const pages = new Map();
-const htmlType = /^text\/html(?:\s*;|$)/i;
-if (expected && (!changed || sitemapChecked)) {
-  for (const [url, page] of expected) {
-    if (!listed.has(url)) issue('expected-page-missing-from-sitemap', { url });
-    else if (!linksMatch(listed.get(url), page.links)) issue('index-hreflang-mismatch', { url, source: 'sitemap' });
+    return value;
   }
-  for (const url of listed.keys()) {
-    if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
+  const concurrency = budgetOption('concurrency');
+  const maxRequests = budgetOption('max-requests');
+  const maxDurationMs = budgetOption('max-duration-ms');
+  const maxResponseBytes = budgetOption('max-response-bytes');
+  const maxTotalBytes = budgetOption('max-total-bytes');
+  const origin = siteOrigin(env.SAYLO_SITE_URL);
+  const outDir = fileURLToPath(new URL('../dist/', import.meta.url));
+  const issues = [];
+  const issue = (code, details = {}) => issues.push({ code, ...details });
+  const sharedLimits = new Set(['audit-request-limit', 'audit-time-limit', 'audit-total-byte-limit']);
+  const changed = values['changed-from'] !== undefined || values['route-index'] !== undefined || values.redirects !== undefined;
+  const exactBuild = values['build-evidence'] !== undefined;
+  if (exactBuild && (!values.live || changed || values['site-index'] !== undefined))
+    throw new Error('--build-evidence requires --live and a full audit.');
+  if (changed && (!values.live || !values['changed-from'] || !values['route-index'] || values['site-index'] !== undefined)) {
+    throw new Error('Changed audit requires --live, --changed-from and --route-index. Use --site-index for the full audit.');
   }
-}
-const urls = scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
-const scopedUrls = scope && new Set(urls);
 
-async function auditPage(url) {
-  const findings = [];
-  const reportIssue = (code, details = {}) => findings.push({ code, ...details });
-  if (!values.live && !files.has(url)) {
-    reportIssue(listed.has(url) ? 'sitemap-page-missing' : 'expected-page-missing', { url });
-    return { findings };
+  function pageUrl(value) {
+    const url = typeof value === 'string' ? URL.parse(value) : undefined;
+    return url?.origin === origin && !url.username && !url.password && !url.search && !url.hash ? url.href : undefined;
   }
-  const source = await readOutput(url, files.get(url), htmlType, reportIssue);
-  if (source === undefined) return { findings };
-  const page = htmlPage(source);
-  if (page.canonical.length !== 1 || pageUrl(page.canonical[0]) !== url)
-    reportIssue('invalid-canonical', { url, found: page.canonical });
-  if (!page.locale) reportIssue('missing-html-lang', { url });
-  const links = alternates(page.links, url, 'html', reportIssue);
-  const sitemapLinks = listed.get(url);
-  if (sitemapLinks && !linksMatch(links, sitemapLinks)) reportIssue('sitemap-hreflang-mismatch', { url });
-  if (links.size && links.get(page.locale) !== url) reportIssue('missing-self-hreflang', { url, locale: page.locale });
-  const builtPage = expected?.get(url);
-  if (builtPage) {
-    if (page.locale !== builtPage.locale) reportIssue('index-language-mismatch', { url, expected: builtPage.locale, found: page.locale });
-    if (!linksMatch(links, builtPage.links)) reportIssue('index-hreflang-mismatch', { url, source: 'html' });
-  }
-  return { findings, page: { locale: page.locale, links } };
-}
 
-async function auditTargets(targets, audit) {
-  const results = [];
-  let next = 0;
-  async function auditBatch() {
-    while (!http?.stopped && next < targets.length) {
-      const index = next++;
-      results[index] = await audit(targets[index]);
+  let expected, scope, buildSha256, htmlByPath;
+  if (exactBuild) {
+    try {
+      const bytes = await readFile(values['build-evidence']);
+      buildSha256 = createHash('sha256').update(bytes).digest('hex');
+      const evidence = JSON.parse(bytes.toString('utf8'));
+      if (evidence?.format !== 'saylo-deployment-build/v1' ||
+          evidence.publication?.format !== 'saylo-publication-report/v1' || evidence.publication.blocked !== false ||
+          evidence.publication.uiApprovals?.passed !== true || !Array.isArray(evidence.publication.articles) ||
+          evidence.publication.articles.some(article => !article.draft && article.issues?.length !== 0))
+        throw new Error('Expected deployment build evidence from a passing publication check.');
+      const index = readRouteIndex(evidence.routeIndex, origin);
+      if (index.htmlByPath.size !== index.pages.size) throw new Error('Build evidence needs an HTML fingerprint for every page.');
+      expected = index.seo;
+      htmlByPath = index.htmlByPath;
+    } catch (error) { issue('invalid-build-evidence', { message: error.message }); }
+  } else if (changed) {
+    const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
+    try {
+      const [before, after, redirects] = await Promise.all([readJson(values['changed-from']), readJson(values['route-index']),
+        values.redirects === undefined ? undefined : readJson(values.redirects)]);
+      scope = changedAuditScope(before, after, origin, redirects);
+      expected = scope.expected;
+    } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
+  } else if (values['site-index'] !== undefined) {
+    try { expected = await readSiteIndex(values['site-index'], origin, pageUrl); }
+    catch (error) { issue('invalid-site-index', { message: error.message }); }
+  }
+  const inputValid = changed ? scope !== undefined : (!exactBuild && values['site-index'] === undefined) || expected !== undefined;
+  const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
+  const indexReport = !changed && values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
+
+  async function readOutput(url, file, type, reportIssue, fingerprint = false) {
+    try {
+      if (!values.live) return { body: await readFile(file, 'utf8') };
+      const response = await http.read(url, contentType => type.test(contentType ?? ''), { fingerprint });
+      if (response.body !== undefined) return response;
+      reportIssue(response.status === 200 ? 'unexpected-content-type' : 'http-status', { url, status: response.status });
+    } catch (error) {
+      if (error instanceof AuditLimitError) reportIssue(error.code, { url });
+      else reportIssue('output-unreadable', { url, message: error.code ?? error.message });
     }
   }
-  await Promise.all(Array.from({ length: Math.min(targets.length, http ? concurrency : 1) }, auditBatch));
-  return results;
-}
-const results = await auditTargets(urls, auditPage);
-for (const [index, { findings, page }] of results.entries()) {
-  for (const finding of findings) issues.push(finding);
-  if (page) pages.set(urls[index], page);
-}
 
-for (const [url, page] of pages) {
-  for (const [locale, target] of page.links) {
-    const linked = pages.get(target);
-    if (!linked && !http?.stopped && (!scopedUrls || scopedUrls.has(target) || !expected.has(target)))
-      issue('unavailable-alternate', { url, locale, target });
-    else if (linked) {
-      if (locale !== 'x-default' && linked.locale !== locale) issue('alternate-language-mismatch', { url, locale, target });
-      if (linked.links.get(page.locale) !== url) issue('missing-reciprocal-hreflang', { url, locale, target });
+  function alternates(links, url, source, reportIssue = issue) {
+    const byLocale = new Map();
+    for (const [tag, raw] of links) {
+      const locale = languageTag(tag, true);
+      const target = pageUrl(raw);
+      if (!locale || !target) reportIssue('invalid-alternate', { url, source, locale: locale ?? tag?.trim().toLowerCase(), target: raw });
+      else if (byLocale.has(locale)) reportIssue('duplicate-hreflang', { url, source, locale });
+      else byLocale.set(locale, target);
     }
+    return byLocale;
   }
-}
 
-async function auditRedirect({ from, to, status }) {
-  try {
-    const response = await http.read(from, () => false);
-    const target = typeof response.location === 'string' ? pageUrl(URL.parse(response.location, from)?.href) : undefined;
-    if ((status === undefined ? ![301, 308].includes(response.status) : response.status !== status) || target !== to) {
-      return { checked: true, issue: { code: 'unexpected-route-redirect', url: from, status: response.status,
-        expectedUrl: to, expectedStatus: status ?? [301, 308], ...(target === undefined ? {} : { foundUrl: target }) } };
-    }
-    return { checked: true };
-  } catch (error) {
-    const code = error instanceof AuditLimitError ? error.code : 'redirect-unreadable';
-    return { checked: false, issue: { code, url: from } };
-  }
-}
-const redirectResults = scope ? await auditTargets(scope.redirects, auditRedirect) : [];
-for (const result of redirectResults) if (result.issue) issues.push(result.issue);
-const checkedRedirects = redirectResults.filter(result => result.checked).length;
-
-let ads;
-if (values.ads && inputValid) {
-  ads = await inspectAdsTxt({
-    origin: values.live ? origin : undefined,
-    label: 'dist/ads.txt',
-    file: path.join(outDir, 'ads.txt'),
-    ads: articleAds(process.env),
-    readHttp: http && (async (url, accepts, options) => {
-      try { return await http.read(url, accepts, options); }
-      catch (error) {
-        if (error instanceof AuditLimitError) issue(error.code, { url });
-        throw error;
+  const sitemapUrl = new URL('/sitemap.xml', origin).href;
+  const sitemap = inputValid ? (await readOutput(sitemapUrl, path.join(outDir, 'sitemap.xml'), /^(?:text|application)\/xml(?:\s*;|$)/i, issue))?.body : undefined;
+  const listed = new Map();
+  let sitemapChecked = false;
+  if (sitemap !== undefined) {
+    try {
+      for (const { locations, links } of sitemapRows(sitemap)) {
+        const url = pageUrl(locations[0]);
+        if (locations.length !== 1 || !url) issue('invalid-sitemap-url', { locations });
+        else if (listed.has(url)) issue('duplicate-sitemap-url', { url });
+        else listed.set(url, alternates(links, url, 'sitemap'));
       }
-    }),
+      if (!listed.size) issue('empty-sitemap', { url: sitemapUrl });
+      sitemapChecked = true;
+    } catch (error) { issue('invalid-sitemap', { url: sitemapUrl, message: error.message }); }
+  }
+
+  const files = new Map();
+  if (!values.live && inputValid) {
+    try {
+      const entries = await readdir(outDir, { withFileTypes: true, recursive: true });
+      for (const entry of entries.filter(entry => entry.isFile() && entry.name === 'index.html')) {
+        const route = path.relative(outDir, entry.parentPath).split(path.sep).filter(Boolean).map(encodeURIComponent);
+        const url = new URL(route.length ? '/' + route.join('/') + '/' : '/', origin).href;
+        files.set(url, path.join(entry.parentPath, entry.name));
+      }
+    } catch (error) { issue('output-directory-unreadable', { message: error.code ?? error.message }); }
+    for (const url of [...files.keys()].sort())
+      if (!listed.has(url)) issue('page-missing-from-sitemap', { url });
+  }
+
+  const pages = new Map();
+  const htmlType = /^text\/html(?:\s*;|$)/i;
+  if (expected && (!changed || sitemapChecked)) {
+    for (const [url, page] of expected) {
+      if (!listed.has(url)) issue('expected-page-missing-from-sitemap', { url });
+      else if (!linksMatch(listed.get(url), page.links)) issue('index-hreflang-mismatch', { url, source: 'sitemap' });
+    }
+    for (const url of listed.keys()) {
+      if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
+    }
+  }
+  const urls = scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
+  const scopedUrls = scope && new Set(urls);
+
+  async function auditPage(url) {
+    const findings = [];
+    const reportIssue = (code, details = {}) => findings.push({ code, ...details });
+    if (!values.live && !files.has(url)) {
+      reportIssue(listed.has(url) ? 'sitemap-page-missing' : 'expected-page-missing', { url });
+      return { findings };
+    }
+    const output = await readOutput(url, files.get(url), htmlType, reportIssue, exactBuild);
+    if (output === undefined) return { findings };
+    const expectedSha256 = htmlByPath?.get(new URL(url).pathname);
+    if (expectedSha256 && output.sha256 !== expectedSha256)
+      reportIssue('build-html-mismatch', { url, expectedSha256, foundSha256: output.sha256 });
+    const page = htmlPage(output.body);
+    if (page.canonical.length !== 1 || pageUrl(page.canonical[0]) !== url)
+      reportIssue('invalid-canonical', { url, found: page.canonical });
+    if (!page.locale) reportIssue('missing-html-lang', { url });
+    const links = alternates(page.links, url, 'html', reportIssue);
+    const sitemapLinks = listed.get(url);
+    if (sitemapLinks && !linksMatch(links, sitemapLinks)) reportIssue('sitemap-hreflang-mismatch', { url });
+    if (links.size && links.get(page.locale) !== url) reportIssue('missing-self-hreflang', { url, locale: page.locale });
+    const builtPage = expected?.get(url);
+    if (builtPage) {
+      if (page.locale !== builtPage.locale) reportIssue('index-language-mismatch', { url, expected: builtPage.locale, found: page.locale });
+      if (!linksMatch(links, builtPage.links)) reportIssue('index-hreflang-mismatch', { url, source: 'html' });
+    }
+    return { findings, page: { locale: page.locale, links } };
+  }
+
+  async function auditTargets(targets, audit) {
+    const results = [];
+    let next = 0;
+    async function auditBatch() {
+      while (!http?.stopped && next < targets.length) {
+        const index = next++;
+        results[index] = await audit(targets[index]);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(targets.length, http ? concurrency : 1) }, auditBatch));
+    return results;
+  }
+  const results = await auditTargets(urls, auditPage);
+  for (const [index, { findings, page }] of results.entries()) {
+    for (const finding of findings) issues.push(finding);
+    if (page) pages.set(urls[index], page);
+  }
+
+  for (const [url, page] of pages) {
+    for (const [locale, target] of page.links) {
+      const linked = pages.get(target);
+      if (!linked && !http?.stopped && (!scopedUrls || scopedUrls.has(target) || !expected.has(target)))
+        issue('unavailable-alternate', { url, locale, target });
+      else if (linked) {
+        if (locale !== 'x-default' && linked.locale !== locale) issue('alternate-language-mismatch', { url, locale, target });
+        if (linked.links.get(page.locale) !== url) issue('missing-reciprocal-hreflang', { url, locale, target });
+      }
+    }
+  }
+
+  async function auditRedirect({ from, to, status }) {
+    try {
+      const response = await http.read(from, () => false);
+      const target = typeof response.location === 'string' ? pageUrl(URL.parse(response.location, from)?.href) : undefined;
+      if ((status === undefined ? ![301, 308].includes(response.status) : response.status !== status) || target !== to) {
+        return { checked: true, issue: { code: 'unexpected-route-redirect', url: from, status: response.status,
+          expectedUrl: to, expectedStatus: status ?? [301, 308], ...(target === undefined ? {} : { foundUrl: target }) } };
+      }
+      return { checked: true };
+    } catch (error) {
+      const code = error instanceof AuditLimitError ? error.code : 'redirect-unreadable';
+      return { checked: false, issue: { code, url: from } };
+    }
+  }
+  const redirectResults = scope ? await auditTargets(scope.redirects, auditRedirect) : [];
+  for (const result of redirectResults) if (result.issue) issues.push(result.issue);
+  const checkedRedirects = redirectResults.filter(result => result.checked).length;
+
+  let ads;
+  if (values.ads && inputValid) {
+    ads = await inspectAdsTxt({
+      origin: values.live ? origin : undefined,
+      label: 'dist/ads.txt',
+      file: path.join(outDir, 'ads.txt'),
+      ads: articleAds(env),
+      readHttp: http && (async (url, accepts, options) => {
+        try { return await http.read(url, accepts, options); }
+        catch (error) {
+          if (error instanceof AuditLimitError) issue(error.code, { url });
+          throw error;
+        }
+      }),
+    });
+    if (!ads.passed) issue('ads-txt-check-failed', { url: new URL('/ads.txt', origin).href });
+  }
+  const passed = issues.length === 0;
+  const coverage = changed ? { mode: scope?.mode ?? 'unverified', ...(scope?.reason ? { reason: scope.reason } : {}), sitemapChecked,
+    html: { selected: urls.length, checked: pages.size, unverified: urls.length - pages.size, skipped: (expected?.size ?? 0) - urls.length },
+    redirects: { selected: scope?.redirects.length ?? 0, checked: checkedRedirects, unverified: (scope?.redirects.length ?? 0) - checkedRedirects },
+    requests: http?.requests ?? 0, responseBytes: http?.bytes ?? 0 } : undefined;
+  const seenLimits = new Set();
+  const findings = issues.filter(({ code }) => {
+    if (!sharedLimits.has(code)) return true;
+    if (seenLimits.has(code)) return false;
+    seenLimits.add(code);
+    return true;
   });
-  if (!ads.passed) issue('ads-txt-check-failed', { url: new URL('/ads.txt', origin).href });
+  return { format: 'saylo-site-audit/v1', origin, input: values.live ? 'http' : 'dist',
+    sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(coverage ? { coverage } : {}),
+    ...(exactBuild ? { build: { sha256: buildSha256, expectedPages: expected?.size ?? 0, publicationApproved: inputValid } } : {}),
+    ...(ads ? { ads } : {}), passed, issues: findings };
 }
-const passed = issues.length === 0;
-const coverage = changed ? { mode: scope?.mode ?? 'unverified', ...(scope?.reason ? { reason: scope.reason } : {}), sitemapChecked,
-  html: { selected: urls.length, checked: pages.size, unverified: urls.length - pages.size, skipped: (expected?.size ?? 0) - urls.length },
-  redirects: { selected: scope?.redirects.length ?? 0, checked: checkedRedirects, unverified: (scope?.redirects.length ?? 0) - checkedRedirects },
-  requests: http?.requests ?? 0, responseBytes: http?.bytes ?? 0 } : undefined;
-const seenLimits = new Set();
-const findings = issues.filter(({ code }) => {
-  if (!sharedLimits.has(code)) return true;
-  if (seenLimits.has(code)) return false;
-  seenLimits.add(code);
-  return true;
-});
-console.log(JSON.stringify({ format: 'saylo-site-audit/v1', origin, input: values.live ? 'http' : 'dist',
-  sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(coverage ? { coverage } : {}),
-  ...(ads ? { ads } : {}), passed, issues: findings }, null, 2));
-if (values.strict && !passed) process.exitCode = 1;
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { values } = parseArgs({ options: auditOptions });
+  const report = await auditSite(values);
+  console.log(JSON.stringify(report, null, 2));
+  if (values.strict && !report.passed) process.exitCode = 1;
+}

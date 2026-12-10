@@ -13,5 +13,10 @@ export const handle: Handle = async ({ event, resolve }) => {
     acceptLanguage: event.request.headers.get('accept-language'),
   });
   event.locals.locale = locale;
-  return resolve(event, { transformPageChunk: ({ html }) => html.replace('%saylo.lang%', locale) });
+  const response = await resolve(event, { transformPageChunk: ({ html }) => html.replace('%saylo.lang%', locale) });
+  if (event.locals.sayloAuditBoot && response.ok && response.headers.get('content-type')?.startsWith('text/html')) {
+    void response.body?.cancel().catch(() => {});
+    return Response.json(event.locals.sayloAuditBoot, { headers: { 'cache-control': 'no-store' } });
+  }
+  return response;
 };

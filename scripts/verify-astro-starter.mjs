@@ -10,6 +10,7 @@ import { parseArgs, promisify } from 'node:util';
 import { JSDOM } from 'jsdom';
 import { prepareLocalStarter } from './prepare-local-starter.mjs';
 import { verifyAstroBrowser, withAstroOutput } from './astro-browser.mjs';
+import { verifyAstroDeployment } from './pack-fixtures/astro-deployment.mjs';
 
 const { values } = parseArgs({ options: {
   'tarballs-dir': { type: 'string' }, 'manifest-sha256': { type: 'string' }, 'browser-check': { type: 'boolean' },
@@ -28,7 +29,7 @@ assert.ok(npmCli, 'Run with npm run verify:starter:astro.');
 const directory = await mkdtemp(path.join(os.tmpdir(), 'saylo-astro-starter-'));
 const origin = 'https://journal.example.test';
 const env = Object.fromEntries(Object.entries(process.env)
-  .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_ad.*|saylo_(site|route)_index)$/i.test(name)));
+  .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_ad.*|saylo_(site|route)_index|saylo_deployment_evidence)$/i.test(name)));
 const exec = promisify(execFile);
 const run = (args, site = origin, settings = {}) => exec(process.execPath, args, {
   cwd: directory, env: { ...env, SAYLO_SITE_URL: site, ASTRO_TELEMETRY_DISABLED: '1', ...settings },
@@ -272,6 +273,8 @@ async function verifyPublication() {
   await strictBuild();
   await verifyOutput(pagesFor(morning));
   await assert.rejects(lstat(privateReport), { code: 'ENOENT' });
+  await verifyAstroDeployment({ directory, run,
+    build: site => npm(['run', 'build:strict'], site, { SAYLO_DEPLOYMENT_EVIDENCE: '1' }) });
 
   await writeFile(enFile, base + '\nAdditional source paragraph.\n');
   const edited = await publicationReport();
@@ -279,6 +282,9 @@ async function verifyPublication() {
   assert.notEqual(article(edited, 'ko').sourceRevision, article(ready, 'ko').sourceRevision);
   assert.deepEqual(article(edited, 'ko').issues, ['article-review-stale']);
   await rejectStrict(/kyoto-morning\/ko article-review-stale/);
+  await assert.rejects(run(['scripts/publication.mjs', '--strict'], origin, { SAYLO_DEPLOYMENT_EVIDENCE: '1' }),
+    error => /Saylo publication check failed/.test(error.stdout + error.stderr));
+  await assert.rejects(lstat(path.join(directory, '.saylo/deployment-build.json')), { code: 'ENOENT' });
 
   await writeFile(enFile, base);
   await writeFile(koFile, checkpointed + '\n번역 문단을 추가했습니다.\n');

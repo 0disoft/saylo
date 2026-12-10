@@ -15,6 +15,8 @@ export const load: LayoutServerLoad = async ({ locals, url, route, request, setH
   const prepared = await prepareRequestBoot<AppSchema>({ ...scope, ...(revision ? { revision } : {
     createServer: ({ catalogSource, ...options }) => createRequestI18n<AppSchema>(options, catalogSource),
   }) });
+  if (process.env.SAYLO_CATALOG_BOOT_AUDIT === '1' && request.method === 'GET' && url.searchParams.get('__saylo_audit') === '1')
+    locals.sayloAuditBoot = { manifestUrl: release?.manifestUrl ?? null, boot: prepared.boot };
   const data = { sayloBoot: prepared.boot, sayloLocale: prepared.locale, sayloRoute: route.id };
   if (prepared.format === 'revision' && release)
     return { ...data, sayloBootFormat: 'revision' as const, sayloManifestUrl: release.manifestUrl };

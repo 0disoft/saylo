@@ -8,7 +8,7 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
   const vite = path.join(modules, '@0disoft/saylo-vite/dist');
   const { writeCatalogRelease } = await import(pathToFileURL(path.join(vite, 'index.js')));
   const { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
-    readCatalogReleaseInventory } = await import(pathToFileURL(path.join(vite, 'catalog-promotion.js')));
+    readCatalogReleaseInventory, verifyCatalogDeployment } = await import(pathToFileURL(path.join(vite, 'catalog-promotion.js')));
   const contract = JSON.parse(await readFile(path.join(app, '.nuxt/dist/client/saylo-catalogs/contract.json'), 'utf8'));
   const outDir = path.join(root, 'cdn');
   await cp(path.join(app, 'locales'), path.join(root, 'locales'), { recursive: true });
@@ -64,7 +64,8 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
 
   try {
     const cdnOrigin = `http://127.0.0.1:${cdn.address().port}`;
-    const origin = await startNuxt(cdnOrigin + '/current.json');
+    const pointerUrl = cdnOrigin + '/current.json';
+    const origin = await startNuxt(pointerUrl);
     const headers = await verifySSR(origin, '/?lang=fr', /<h1>Bonjour depuis Nuxt<\/h1>/, 'common');
     assert.equal(headers.get('cache-control'), 'no-store');
     const verifyLocales = (release, label) => Promise.all([
@@ -114,6 +115,15 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
     assert.ok(reads.includes(a.manifestPath));
     const aPaths = new Set(aInventory.artifacts.map(item => item.path));
     assert.ok(reads.every(file => aPaths.has(file)), 'A browser session must only fetch its own immutable release artifacts.');
+
+    const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [{
+      id: 'nuxt', pointerUrl, routes: [
+        { url: origin + '/?lang=en&__saylo_audit=1', locale: 'en', namespaces: ['common'] },
+        { url: origin + '/fr/about?lang=en&__saylo_audit=1', locale: 'fr', namespaces: ['about', 'common'] },
+      ],
+    }] };
+    const audit = await verifyCatalogDeployment(receipt, endpoints);
+    assert.equal(audit.outcome, 'verified', JSON.stringify(audit));
 
     const before = await store.readPointer();
     await assert.rejects(planCatalogPromotion(promotion, partial.manifestPath), { code: 'CATALOG_HTTP_STATUS' });

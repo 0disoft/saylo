@@ -67,6 +67,8 @@ Open `/?locale=ko&prefetch=1` to try catalog prefetch on the About link. Once hy
 
 The production adapter optionally reads `SAYLO_CATALOG_RELEASE_POINTER`. Serve a JSON object such as `{ "manifest": "releases/<sha256>/manifest.json" }` at that URL and host the release files on the same origin. The adapter verifies the whole candidate before adopting it, and each translated route request chooses one verified release. The browser loads from that same release for the lifetime of the mounted layout. Run `npm --prefix examples/sveltekit run verify:http-catalogs` after the production build to check partial uploads, timeout, promotion, rollback, and pinned hydration and lazy loading in Chromium. [HTTP catalog releases](../../docs/http-catalog-releases.md)
 
+For deployment verification, launch the Node adapter with `SAYLO_CATALOG_BOOT_AUDIT=1`. A public localized URL such as `/about?locale=en&__saylo_audit=1` responds with the same serialized boot and manifest URL used by SSR, as uncached JSON. Forward the query to the adapter when using a proxy. [Combined deployment verification](../astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
+
 ## Verification commands
 
 ```sh

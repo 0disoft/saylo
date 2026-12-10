@@ -160,6 +160,27 @@ The audit checks moved URLs with one request and verifies a direct 301 or 308 to
 
 `coverage` reports HTML selected, checked, skipped, and unverified, plus redirect counts and HTTP request and response-byte totals. A passing changed audit covers the selected HTML, redirects, and the full sitemap. Run the full audit to check all live HTML, including pages whose built HTML did not change. `--site-index` belongs to the full audit. The changed audit uses `--route-index` and `--changed-from` together.
 
+### Verify the site and SSR catalog together
+
+Enable deployment evidence for a release build. The build checks publication approval and records it with the route index and the SHA-256 of every generated page in `.saylo/deployment-build.json`. Save that private artifact from the successful build job and publish `dist/`.
+
+```sh
+export SAYLO_SITE_URL=https://www.example.com
+SAYLO_DEPLOYMENT_EVIDENCE=1 npm run build:strict
+```
+
+Save the applied catalog receipt and the endpoint list for the same deployment. After both deployments are reachable, run this read-only CI step from the Astro starter. Trust the saved CI artifacts and the endpoint list as deployment inputs.
+
+```sh
+npm run --silent deployment:verify -- \
+  --build .saylo/deployment-build.json \
+  --receipt applied.json --endpoints deployment-targets.json > deployment-verification.json
+```
+
+The step exits successfully only when both audits pass. The site check compares the full live sitemap and each expected page with the build evidence. Disable any CDN feature that rewrites the HTML body if you want this exact byte comparison to pass. The catalog check compares the live pointers and route boot data with the receipt. The report includes both results and SHA-256 digests of the input artifacts. Add `--ads` to include the existing ads.txt checks.
+
+To reproduce the site check by itself, run `npm run --silent site:audit -- --live --build-evidence .saylo/deployment-build.json --strict`. To reproduce the SSR check, run `npx --no-install saylo-catalog-release verify-deployment --receipt applied.json --endpoints deployment-targets.json`. Save the combined report on failure as well as success. Each audit observes its configured endpoints during the run. Your deployment system still controls cutover and rollback. [Catalog receipt and endpoint format](../../docs/http-catalog-releases.md#verify-deployed-pointers-and-route-boot-after-applying-a-receipt)
+
 ### Bound live checks
 
 Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, URL redirects, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.

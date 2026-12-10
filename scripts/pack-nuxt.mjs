@@ -58,7 +58,8 @@ async function startNuxt(pointerUrl = '') {
   await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
   const origin = 'http://127.0.0.1:' + port;
   server = spawn(process.execPath, ['.output/server/index.mjs'], { cwd: app, windowsHide: true, env: { ...env,
-    NITRO_HOST: '127.0.0.1', NITRO_PORT: String(port), SAYLO_CATALOG_RELEASE_POINTER: pointerUrl } });
+    NITRO_HOST: '127.0.0.1', NITRO_PORT: String(port), SAYLO_CATALOG_RELEASE_POINTER: pointerUrl,
+    SAYLO_CATALOG_BOOT_AUDIT: pointerUrl ? '1' : '' } });
   finished = new Promise(resolve => {
     server.once('exit', resolve);
     server.once('error', error => { serverLog += error.message; resolve(); });
@@ -88,7 +89,7 @@ try {
   await mkdir(packsDir);
   const packs = await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packsDir, values['manifest-sha256']);
   await mkdir(app);
-  for (const file of ['app', 'locales', 'nuxt.config.mjs', 'package.json'])
+  for (const file of ['app', 'server', 'locales', 'nuxt.config.mjs', 'package.json'])
     await cp(path.join(repository, 'examples/nuxt', file), path.join(app, file), { recursive: true });
   const pkg = path.join(app, 'package.json');
   const manifest = JSON.parse(await readFile(pkg, 'utf8'));
@@ -133,6 +134,7 @@ export default defineNuxtPlugin({
   }
   console.log((await runNpm('run', 'build')).trim());
   const origin = await startNuxt();
+  await verifySSR(origin, '/?lang=en&__saylo_audit=1', /<h1>Hello from Nuxt<\/h1>/, 'common');
   await Promise.all(Array.from({ length: 4 }, () => Promise.all([
     verifySSR(origin, '/?lang=en', /<h1>Hello from Nuxt<\/h1>/, 'common'),
     verifySSR(origin, '/about?lang=fr', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
