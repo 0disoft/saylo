@@ -11,6 +11,7 @@
     "publication:report": "node scripts/publication.mjs",
     "ads:check": "node scripts/check-ads.mjs",
     "site:audit": "node scripts/audit-site.mjs",
+    "site:routes": "node scripts/site-routes.mjs",
     "preview": "astro preview"
   },
   "dependencies": {

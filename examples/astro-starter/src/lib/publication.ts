@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import type { CollectionEntry } from 'astro:content';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import { inspectSelectedTranslationApprovals } from '@0disoft/saylo-typegen/review-check';
 import { siteUiKeys } from './labels';
 import { locales } from './locales';
+import { contentHash, inspectArticleContent } from './article-content';
 
 type Article = CollectionEntry<'articles'>;
 type ArticleIssue = 'body-missing' | 'source-ambiguous' | 'source-missing' | 'source-draft'
@@ -14,16 +14,6 @@ const requiredUi = Object.values(siteUiKeys).map(key => {
   const separator = key.indexOf(':');
   return { namespace: key.slice(0, separator), id: key.slice(separator + 1) };
 });
-
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-function inspectContent(entry: Article) {
-  const body = (entry.body ?? '').replace(/\r\n?/g, '\n').trim();
-  return {
-    entry,
-    present: body.replace(/<!--[\s\S]*?-->/g, '').trim().length > 0,
-    revision: hash([entry.data.title, entry.data.description, body]),
-  };
-}
 
 function inspectArticles(entries: readonly Article[], baseLocale: string) {
   const groups = new Map<string, Article[]>();
@@ -40,7 +30,7 @@ function inspectArticles(entries: readonly Article[], baseLocale: string) {
     const base = group.find(entry => entry.data.locale === baseLocale);
     const defaultSource = declarations.size > 1 ? undefined : [...declarations][0] ?? base?.data.locale ??
       (published.length === 1 ? published[0].data.locale : group.length === 1 ? group[0].data.locale : undefined);
-    const content = new Map(group.map(entry => [entry.data.locale, inspectContent(entry)]));
+    const content = new Map(group.map(entry => [entry.data.locale, inspectArticleContent(entry)]));
 
     return group.map(entry => {
       const { locale, draft, reviewedRevision } = entry.data;
@@ -58,7 +48,7 @@ function inspectArticles(entries: readonly Article[], baseLocale: string) {
         if (sourceContent.entry.data.draft && !draft) issues.push('source-draft');
         if (!sourceContent.present) issues.push('source-body-missing');
         if (current.present && sourceContent.present) {
-          reviewRevision = hash(['saylo-article-review/v1', articleId, sourceLocale, sourceRevision, locale, current.revision]);
+          reviewRevision = contentHash(['saylo-article-review/v1', articleId, sourceLocale, sourceRevision, locale, current.revision]);
           if (reviewedRevision === undefined) issues.push('article-review-required');
           else if (reviewedRevision !== reviewRevision) issues.push('article-review-stale');
         }

@@ -28,7 +28,7 @@ assert.ok(npmCli, 'Run with npm run verify:starter:astro.');
 const directory = await mkdtemp(path.join(os.tmpdir(), 'saylo-astro-starter-'));
 const origin = 'https://journal.example.test';
 const env = Object.fromEntries(Object.entries(process.env)
-  .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_ad.*)$/i.test(name)));
+  .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_ad.*|saylo_(site|route)_index)$/i.test(name)));
 const exec = promisify(execFile);
 const run = (args, site = origin, settings = {}) => exec(process.execPath, args, {
   cwd: directory, env: { ...env, SAYLO_SITE_URL: site, ASTRO_TELEMETRY_DISABLED: '1', ...settings },
@@ -42,6 +42,8 @@ const jaArticle = '/ja/articles/雨の日の京都/';
 const translatedArticle = '/ja/articles/kyoto-morning/';
 const localePaths = { en: '/en/', ko: '/ko/', ja: '/ja/' };
 const morning = { en: enArticle, ko: koArticle };
+const routeIndex = path.join(directory, '.saylo/route-index.json');
+const previousRouteIndex = path.join(directory, '.saylo/previous-route-index.json');
 const url = relative => new URL(relative, origin).href;
 const urls = paths => Object.fromEntries(Object.entries(paths).map(([locale, relative]) => [locale, url(relative)]));
 const xhtml = 'http://www.w3.org/1999/xhtml';
@@ -158,7 +160,7 @@ async function verifyConfiguredRoutes() {
         const { pages } = await index;
         return Response.json({ shared: index === getPublishedSite(), frozen: Object.isFrozen(pages) });
       }`);
-    await npm(['run', 'build']);
+    await npm(['run', 'build'], origin, { SAYLO_ROUTE_INDEX: '1' });
     await verifyOutput(new Map([
       ['/', { locale: 'pt-BR', paths: {} }],
       ...Object.entries(customIndexes).map(([locale, relative]) => [relative, { locale, paths: customIndexes }]),
@@ -169,6 +171,21 @@ async function verifyConfiguredRoutes() {
       { shared: true, frozen: true });
     assert.match(await readFile(path.join(directory, 'dist/index.html'), 'utf8'), /<title>Caderno de viagens<\/title>/);
     assert.equal(JSON.parse((await npm(['run', '--silent', 'site:audit', '--', '--strict'])).stdout).passed, true);
+    const routeArgs = ['run', '--silent', 'site:routes', '--', '--before', previousRouteIndex, '--after', routeIndex, '--status', '308'];
+    const plan = JSON.parse((await npm(routeArgs)).stdout);
+    assert.equal(plan.blocked, false);
+    assert.deepEqual(plan.redirects, [
+      { from: enArticle, to: customMorning.en, status: 308 },
+      { from: new URL(jaArticle, origin).pathname, to: new URL(customJapan, origin).pathname, status: 308 },
+      { from: localePaths.ko, to: customIndexes.ko, status: 308 },
+      { from: new URL(koArticle, origin).pathname, to: new URL(customMorning.ko, origin).pathname, status: 308 },
+    ]);
+    assert.ok(plan.changes.some(row => row.articleId === 'kyoto-morning' && row.locale === 'pt-BR' && row.action === 'added'));
+    const approved = JSON.parse((await npm([...routeArgs, '--approve-plan', plan.planId])).stdout);
+    assert.equal(approved.format, 'saylo-route-redirects/v1');
+    assert.deepEqual(approved.redirects, plan.redirects);
+    await assert.rejects(npm([...routeArgs, '--approve-plan', 'stale']), error => /differs from the reviewed plan/.test(error.stderr));
+    console.log('[astro-starter] Previous and current builds produced a reviewed URL migration plan for the configured prefix and section.');
     for (const [overrides, issue] of [
       [`localePrefixes: { ko: 'en' }`, /Duplicate locale URL prefix/],
       [`localePrefixes: { fr: 'fr' }`, /undeclared locale/],
@@ -382,15 +399,24 @@ async function verifyDeploymentAudit() {
   }
 
   await withAstroOutput(directory, async site => {
-    await astroBuild({ ...adSense, SAYLO_SITE_INDEX: '1' }, site);
+    await astroBuild({ ...adSense, SAYLO_SITE_INDEX: '1', SAYLO_ROUTE_INDEX: '1' }, site);
     const options = ['--live', '--strict'];
     const indexFile = path.join(directory, '.saylo/site-index.json');
     const savedIndex = await readFile(indexFile, 'utf8');
     assert.equal(JSON.parse(savedIndex).origin, site);
     assert.equal(JSON.parse(savedIndex).format, 'saylo-site-index/v1');
+    const savedRoutes = await readFile(routeIndex, 'utf8');
+    const routes = JSON.parse(savedRoutes);
+    assert.equal(routes.format, 'saylo-route-index/v1');
+    assert.equal(routes.origin, site);
+    assert.deepEqual(routes.pages.map(({ locale, url, alternates }) => ({ locale, url, alternates })), JSON.parse(savedIndex).pages);
+    assert.equal(routes.pages.some(page => page.articleId === 'kyoto-morning' && page.locale === 'ja'), false);
+    assert.ok(routes.pages.filter(page => page.kind === 'article').every(page => /^[a-f0-9]{64}$/.test(page.contentSha256)));
     await assert.rejects(lstat(path.join(directory, 'dist/__saylo-build-site-index.json')), { code: 'ENOENT' });
-    await npm(['run', '--silent', 'publication:report'], origin, { SAYLO_SITE_INDEX: '1' });
+    await assert.rejects(lstat(path.join(directory, 'dist/__saylo-build-route-index.json')), { code: 'ENOENT' });
+    await npm(['run', '--silent', 'publication:report'], origin, { SAYLO_SITE_INDEX: '1', SAYLO_ROUTE_INDEX: '1' });
     assert.equal(await readFile(indexFile, 'utf8'), savedIndex);
+    assert.equal(await readFile(routeIndex, 'utf8'), savedRoutes);
     const live = JSON.parse((await audit(site, options)).stdout);
     assert.equal(live.passed, true);
     assert.equal(live.auditedPages, local.auditedPages);
@@ -541,6 +567,7 @@ try {
 
   console.log((await npm(['run', 'build'])).stdout.trim());
   await verifyOutput(pagesFor(morning));
+  await assert.rejects(lstat(routeIndex), { code: 'ENOENT' });
   const draft = path.join(directory, 'src/content/articles/ja/kyoto-morning.md');
   const draftSource = await readFile(draft, 'utf8');
   // Published translations can share a slug on different locale paths.
@@ -548,8 +575,9 @@ try {
   await astroBuild();
   await verifyOutput(pagesFor({ ...morning, ja: translatedArticle }));
   await writeFile(draft, draftSource);
-  await astroBuild();
+  await astroBuild({ SAYLO_ROUTE_INDEX: '1' });
   await verifyOutput(pagesFor(morning));
+  await writeFile(previousRouteIndex, await readFile(routeIndex));
   console.log('[astro-starter] Generated HTML, language links and the sitemap follow the same published URLs.');
   await verifyAdvertising();
   await verifyPublication();

@@ -10,6 +10,7 @@ if (process.argv[2] === '--strict') {
 } else {
   // The report builds in a temporary directory and leaves the deployment index alone.
   delete process.env.SAYLO_SITE_INDEX;
+  delete process.env.SAYLO_ROUTE_INDEX;
   const directory = await mkdtemp(join(tmpdir(), 'saylo-publication-'));
   const filename = '__saylo-publication-report.json';
   try {

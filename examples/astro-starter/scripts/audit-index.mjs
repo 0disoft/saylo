@@ -13,11 +13,19 @@ export function linksMatch(actual, expected) {
 
 export async function readSiteIndex(file, origin, pageUrl) {
   const index = JSON.parse(await readFile(file, 'utf8'));
+  return parseSiteIndex(index, origin, pageUrl);
+}
+
+export function parseSiteIndex(index, origin, pageUrl) {
   if (index?.format !== 'saylo-site-index/v1' || index.origin !== origin || !Array.isArray(index.pages) || !index.pages.length) {
     throw new Error('Expected a nonempty saylo-site-index/v1 for SAYLO_SITE_URL.');
   }
+  return parseSitePages(index.pages, pageUrl);
+}
+
+export function parseSitePages(pages, pageUrl) {
   const expected = new Map();
-  for (const row of index.pages) {
+  for (const row of pages) {
     const url = pageUrl(row?.url);
     const locale = languageTag(row?.locale);
     if (!url || url !== row.url || !locale || expected.has(url) || !Array.isArray(row.alternates)) {

@@ -1,4 +1,4 @@
-import { mkdir, rename } from 'node:fs/promises';
+import { mkdir, rename, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
@@ -7,9 +7,13 @@ import { articleAds, publicationRoutes, siteOrigin } from './scripts/site-config
 const configFile = fileURLToPath(new URL('./saylo.config.json', import.meta.url));
 const config = loadProjectConfig(configFile);
 const routes = publicationRoutes(config);
-const exportSiteIndex = process.env.SAYLO_SITE_INDEX === '1';
-const siteIndexRoute = '__saylo-build-site-index.json';
-const siteIndexDirectory = new URL('./.saylo/', import.meta.url);
+const indexes = [
+  ['site-index', process.env.SAYLO_SITE_INDEX],
+  ['route-index', process.env.SAYLO_ROUTE_INDEX],
+].filter(([, flag]) => flag === '1').map(([name]) => ({
+  route: `__saylo-build-${name}.json`, entrypoint: new URL(`./src/${name}.ts`, import.meta.url), file: `${name}.json`,
+}));
+const privateDirectory = new URL('./.saylo/', import.meta.url);
 
 export default defineConfig({
   site: siteOrigin(process.env.SAYLO_SITE_URL),
@@ -20,16 +24,18 @@ export default defineConfig({
     hooks: {
       'astro:config:setup': ({ command, injectRoute, updateConfig }) => {
         updateConfig({ vite: { define: { 'import.meta.env.SAYLO_PRERENDER': JSON.stringify(command === 'build') } } });
-        if (command === 'build' && exportSiteIndex) injectRoute({
-          pattern: `/${siteIndexRoute}`,
-          entrypoint: new URL('./src/site-index.ts', import.meta.url),
-          prerender: true,
-        });
+        if (command === 'build') for (const { route, entrypoint } of indexes) {
+          injectRoute({ pattern: `/${route}`, entrypoint, prerender: true });
+        }
       },
       'astro:build:done': async ({ dir }) => {
-        if (!exportSiteIndex) return;
-        await mkdir(siteIndexDirectory, { recursive: true });
-        await rename(new URL(siteIndexRoute, dir), new URL('site-index.json', siteIndexDirectory));
+        if (!indexes.length) return;
+        try {
+          await mkdir(privateDirectory, { recursive: true });
+          for (const { route, file } of indexes) await rename(new URL(route, dir), new URL(file, privateDirectory));
+        } finally {
+          await Promise.all(indexes.map(({ route }) => rm(new URL(route, dir), { force: true })));
+        }
       },
     },
   }],

@@ -33,6 +33,25 @@ const routes = publicationRoutes(config, {
 
 This example places a Portuguese article at `/br/guias/<slug>/`. Prefixes must be unique across the declared locales. Each prefix and article section takes one lowercase segment made of letters, numbers and hyphens. The root stays at `/`, and a locale index is published once that locale has at least one published article. Keep the defaults for existing `/en/`, `/ko/`, `/ja/`, and `/<locale>/articles/<slug>/` URLs. Set up host redirects before changing existing public URLs.
 
+### Preview changes to public URLs
+
+Build with `SAYLO_ROUTE_INDEX=1` and keep `.saylo/route-index.json` from the version you deploy. Save that copy before building the next release with the same option and site origin. The private `saylo-route-index/v1` records published article IDs, locales, canonical URLs, alternate links, and a fingerprint of each article's title, description, and normalized body. It also records the home and locale index pages. Builds without the option follow the usual route and sitemap configuration. You can enable `SAYLO_SITE_INDEX=1` in the same build to keep the v1 deployment audit index as well.
+
+```sh
+SAYLO_SITE_URL=https://www.example.com SAYLO_ROUTE_INDEX=1 npm run build
+npm run --silent site:routes -- --before deployed-route-index.json --after .saylo/route-index.json
+```
+
+The preview lists added, removed, moved, and updated routes. A move suggests a direct redirect to the current canonical URL for the same article and locale. A removed translation has no automatic redirect. Conflicting targets, reused canonical paths and redirect chains block export. Use `--status 308` on both commands for 308 redirects. The default is 301.
+
+Review the preview, then run the same comparison with `--approve-plan` and its `planId`. The command emits `saylo-route-redirects/v1` JSON to stdout. Apply those same-origin paths through your host's redirect configuration. The command itself reads local files and makes no changes to routes, redirects or site files.
+
+```sh
+npm run --silent site:routes -- --before deployed-route-index.json --after .saylo/route-index.json --approve-plan "$PLAN_ID"
+```
+
+If the deployed build only has `.saylo/site-index.json`, supply `--aliases aliases.json` with an array of `{"from":"/ko/articles/old/","to":"/ko/articles/new/"}` objects you have reviewed. The old path must be in the previous index, and the target must be a current canonical URL with the same locale and route kind. The v1 index has no article IDs, so Saylo can validate those paths but cannot verify the article identity. For later releases, use the route index as the baseline. Keep previously deployed redirect rules under review when making successive moves so that each historical path points directly to a current canonical page.
+
 ## Inspect translation keys in Astro
 
 Run the read-only key report from the exported starter:
