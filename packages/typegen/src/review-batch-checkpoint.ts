@@ -4,9 +4,11 @@ import path from 'node:path';
 import { openLocalReviewRecord } from './review-record.js';
 import { workIdentity } from './catalog-work-selection.js';
 import { planTranslationImportBatch } from './catalog-import.js';
+import { assertCurrent } from './catalog-io.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
-import type { ImportGuard, TranslationImportPlan } from './catalog-import.js';
+import type { ImportGuard, TranslationImportPlan, TranslationImportReport } from './catalog-import.js';
+import type { TranslationApplyOptions } from './catalog-apply.js';
 import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
 import type { SayloProjectConfig } from './config.js';
 import type { ReviewWriteOptions } from './review-write.js';
@@ -76,13 +78,27 @@ function decode(source: string, scope: string): BatchCheckpoint {
   return { planId: data.planId, fingerprint: data.fingerprint, entries: data.entries, guards: values };
 }
 
-export function prepareBatchCheckpoint(plan: TranslationImportPlan, planId: string, fingerprint: string, work: TranslationWorkfile): BatchCheckpoint {
+function prepareBatchCheckpoint(plan: TranslationImportPlan, planId: string, fingerprint: string, work: TranslationWorkfile): BatchCheckpoint {
   const writes = new Map(plan.files.map(file => [file.file, sha256(file.nextSource)]));
   const guards = plan.guards.map(guard => {
     const before = sourceHash(guard.source);
     return { pathHash: pathHash(plan.root, guard.file), before, after: writes.get(guard.file) ?? before };
   });
   return { planId, fingerprint, entries: work.entries.map(entryHash), guards };
+}
+
+export function workForBatchApproval(workfiles: readonly NamedTranslationWorkfile[], report: TranslationImportReport,
+  baseLocale: string): TranslationWorkfile {
+  const changed = new Map(report.changes.map(change => [workIdentity(change), change.translation]));
+  const entries: TranslationWorkEntry[] = [];
+  for (const { work } of workfiles) for (const { context, ...entry } of work.entries) {
+    const key = workIdentity(entry);
+    if (changed.get(key) !== entry.translation) continue;
+    entries.push(entry);
+    changed.delete(key);
+  }
+  if (changed.size) throw new Error('Cannot match the applied translations to the batch workfiles.');
+  return { format: 'saylo-translation-work/v1', baseLocale, entries };
 }
 
 export function recoverBatchCheckpoint(checkpoint: BatchCheckpoint, fingerprint: string | undefined,
@@ -161,4 +177,24 @@ export async function openReviewBatchCheckpoint(file: string, config: { localesD
       return { source, checkpoint };
     },
   };
+}
+
+export function checkpointedBatchWriteOptions(plan: TranslationImportPlan, planId: string,
+  options: { persistence: Awaited<ReturnType<typeof openReviewBatchCheckpoint>>; previous: ReviewBatchCheckpointSnapshot;
+    inputs: { fingerprint: string; inputDigests: readonly BatchInputDigest[] };
+    work?: TranslationWorkfile | undefined; resume?: ResumableBatch | undefined;
+    signal: AbortSignal; assertRegistry?: (() => void) | undefined }): TranslationApplyOptions {
+  const { persistence, previous, inputs, work, resume, signal, assertRegistry } = options;
+  const next = work ? prepareBatchCheckpoint(plan, planId, inputs.fingerprint, work) : undefined;
+  let active = previous;
+  const pendingFiles = new Set(resume ? plan.files.map(file => file.file) : []);
+  const unchangedGuards = resume?.guards.filter(guard => !pendingFiles.has(guard.file));
+  return { signal, ...(next ? { async beforeCommit() {
+    active = await persistence.write(previous, next, inputs.inputDigests, { signal });
+  } } : {}), assertInputs() {
+    persistence.assertCurrent(active.source, signal);
+    persistence.assertInputs(inputs.inputDigests, signal);
+    assertRegistry?.();
+    if (unchangedGuards) assertCurrent(plan.root, unchangedGuards, signal);
+  } };
 }

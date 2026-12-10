@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { request as httpRequest } from 'node:http';
 import { startReviewServer } from '../dist/review-server.js';
 import { inspectCatalogs } from '../dist/catalog-files.js';
@@ -17,6 +20,9 @@ import { replaceGenerated } from '../dist/replace.js';
 import { serializeTranslationPo } from '../dist/catalog-po.js';
 
 import { serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
+
+const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
+const exec = promisify(execFile);
 
 async function connectReview(server) {
   const html = await (await fetch(server.url)).text();
@@ -267,9 +273,90 @@ async function batchCheckpointFixture(t, { crowdin = false } = {}) {
     return session.post('batch-apply', { revision, planId });
   };
   const approve = async session => session.post('batch-approve', { revision: (await session.state()).revision, reviewer: 'Second operator' });
-  return { ...f, preview, apply, approve, checkpoint: path.join(f.root, 'approval-checkpoint.json'),
+  const runImport = async (status, ...args) => {
+    const result = await exec(process.execPath, [cli, 'import', '--locales-dir', 'locales', '--base-locale', 'en', '--locales', 'ko',
+      '--batch-manifest', 'batch.json', '--selection', 'selection.json', '--batch-checkpoint', 'approval-checkpoint.json',
+      '--json', ...args], { cwd: f.root, windowsHide: true, timeout: 20000 }).catch(error => error);
+    assert.equal(result.code ?? 0, status, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  return { ...f, preview, apply, approve, runImport, checkpoint: path.join(f.root, 'approval-checkpoint.json'),
     ledger: path.join(f.root, '.saylo-reviews.json') };
 }
+
+test('a JSON batch checkpoint written by the CLI can be approved by the editor', async t => {
+  const f = await batchCheckpointFixture(t);
+  const preview = await f.runImport(0, '--dry-run', '--plan-id', '--diff');
+  const ui = await f.preview(f);
+  assert.equal(preview.planId, ui.planId);
+  assert.equal(preview.diff, ui.diff);
+  assert.equal(preview.checkpointStatus, 'missing');
+  await assert.rejects(readFile(f.checkpoint), { code: 'ENOENT' });
+  assert.equal((await f.runImport(1, '--dry-run', '--resume', '--plan-id')).planId, null);
+  assert.match((await f.runImport(2, '--apply')).error.message, /--expect-plan/);
+
+  const applied = await f.runImport(0, '--apply', '--expect-plan', preview.planId);
+  assert.deepEqual(applied.writtenFiles, ['ko/common.json', 'ko/help.json']);
+  assert.equal(applied.checkpointStatus, 'ready');
+  const record = await readFile(f.checkpoint, 'utf8');
+  assert.equal(JSON.parse(record).planId, preview.planId);
+  assert.equal((await f.runImport(1, '--apply', '--expect-plan', preview.planId)).checkpointStatus, 'ready');
+  assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+
+  assert.equal((await f.state()).batchApprovalCount, 2);
+  const approved = await f.approve(f);
+  assert.equal(approved.status, 200);
+  assert.deepEqual((await approved.json()).changes.map(({ id }) => id), ['title', 'label']);
+});
+
+test('the CLI resumes a partial Crowdin batch from the editor with the same plan and guards', async t => {
+  const f = await batchCheckpointFixture(t, { crowdin: true });
+  let replacements = 0;
+  const interrupted = await f.open({ replaceBatchImport(...args) {
+    if (++replacements === 2) throw new Error('Interrupted after one catalog');
+    return replaceGenerated(...args);
+  } });
+  const original = await f.preview(interrupted);
+  const partial = await interrupted.post('batch-apply', { revision: original.revision, planId: original.planId });
+  assert.equal(partial.status, 400);
+  assert.deepEqual((await partial.json()).writtenFiles, ['ko/common.json']);
+  await interrupted.server.close();
+  const firstFile = path.join(f.localesDir, 'ko/common.json');
+  const saved = await readFile(firstFile, 'utf8');
+  const record = await readFile(f.checkpoint, 'utf8');
+  const pendingFile = path.join(f.localesDir, 'ko/help.json');
+
+  const preview = await f.runImport(0, '--resume', '--dry-run', '--plan-id', '--diff');
+  const ui = await f.preview(f, true);
+  assert.equal(preview.checkpointStatus, 'partially-applied');
+  assert.equal(preview.planId, ui.planId);
+  assert.equal(preview.diff, ui.diff);
+  assert.deepEqual(preview.changes.map(({ id }) => id), ['label']);
+  const apply = (status, planId) => f.runImport(status, '--resume', '--apply', '--expect-plan', planId);
+  assert.equal((await apply(1, original.planId)).diagnostics[0].code, 'IMPORT_PLAN_CHANGED');
+  for (const input of ['selection.json', 'work.xliff', 'work.checkpoint.json']) {
+    const file = path.join(f.root, input);
+    const before = await readFile(file, 'utf8');
+    await writeFile(file, before + '\n');
+    const blocked = await apply(1, preview.planId);
+    assert.equal(blocked.checkpointStatus, 'inputs-changed');
+    assert.deepEqual(blocked.writtenFiles, []);
+    assert.equal(await readFile(pendingFile, 'utf8'), '{}');
+    await writeFile(file, before);
+  }
+
+  const applied = await apply(0, preview.planId);
+  assert.deepEqual(applied.writtenFiles, ['ko/help.json']);
+  assert.equal(applied.checkpointStatus, 'ready');
+  assert.equal(await readFile(firstFile, 'utf8'), saved);
+  assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+  assert.equal((await f.state()).batchApprovalCount, 2);
+  const approved = await f.approve(f);
+  assert.equal(approved.status, 200);
+  assert.deepEqual((await approved.json()).changes.map(({ id }) => id), ['title', 'label']);
+});
 
 test('batch checkpoints recover exact applied work after restart and keep approval separate and idempotent', async t => {
   const f = await batchCheckpointFixture(t);

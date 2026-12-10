@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { catalogHelp, CatalogUsageError, parseCatalogArguments } from './catalog-cli-options.js';
 import { loadProjectConfig, resolveProjectConfig } from './config.js';
 import { inspectProject } from './catalog-audit.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import { compareReviewBaseline, createReviewBaseline, encodeManagedBaseline, readReviewBaseline } from './catalog-review.js';
 import { isBlockingIssue, planCatalogSync } from './catalog-sync.js';
-import { readTranslationWorkfile, readTranslationWorkfiles, renderTranslationWorkfile } from './catalog-workfile.js';
-import { readTranslationBatch } from './catalog-work-batch.js';
+import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-workfile.js';
+import { prepareTranslationImportInputs } from './catalog-import-inputs.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { encodeManagedSelection, readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
 import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
+import { canResumeBatch, checkpointedBatchWriteOptions, openReviewBatchCheckpoint, planBatchResume,
+  recoverBatchCheckpoint, workForBatchApproval } from './review-batch-checkpoint.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval, ReviewApprovalWriteError } from './review-write.js';
@@ -22,8 +25,7 @@ import { CatalogOutputError, writeCatalogOutput, writeCatalogTextOutput, writeXl
 import { InitApplyError } from './init-error.js';
 import { readTranslationMetadata } from './translation-metadata.js';
 import { serializeTranslationPo } from './catalog-po.js';
-import { catalogMessageKeys, managedWorkfile, readMessageRegistry,
-  resolveManagedWorkfile, resolveManagedWorkfiles, sha256 } from './message-registry.js';
+import { catalogMessageKeys, managedWorkfile, readMessageRegistry, resolveManagedWorkfile } from './message-registry.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
 
 let json = process.argv.includes('--json');
@@ -72,7 +74,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       ? await readReviewApprovals(config.reviews, config.baseLocale, ['export', 'approve', 'refresh'].includes(command), registry) : undefined;
     const report = approvals && command !== 'approve' ? applyReviewApprovals(inspected.inspection, compared, approvals.approvals, index) : compared;
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
-    const selection = values.selection === undefined || command === 'review-report' ? undefined
+    const selection = values.selection === undefined || command === 'review-report' || command === 'import' ? undefined
       : await readTranslationSelection(values.selection, config.baseLocale, command === 'export' ? report.locales : undefined, registry);
     const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined,
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
@@ -153,24 +155,42 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         : `${result.diagnostics.map(issue => `${issue.code}: ${issue.message}`).join('\n')}\n[saylo:approve] ${result.blocked ? 'blocked' : result.dryRun ? 'dry-run' : 'approved'}; ${result.changes.length} approval(s); ${result.writtenFiles.length} ledger file(s) written.`);
       process.exitCode = result.blocked ? 1 : 0;
     } else if (command === 'import') {
-      const batch = values['batch-manifest'] === undefined ? undefined
-        : await readTranslationBatch(values['batch-manifest'], config.baseLocale, cancellation?.signal);
-      const inputs = batch?.workfiles ?? (xliffCheckpoint === undefined
-        ? await readTranslationWorkfiles(invocation.files, config.baseLocale, cancellation?.signal)
-        : [{ file: values.file!, work: await readWork(values.file!) }]);
+      const manifest = values['batch-manifest'], checkpointFile = values['batch-checkpoint'];
+      const signal = cancellation?.signal;
+      const { workfiles, relocations, selection, fingerprint, checkpoint } = await prepareTranslationImportInputs({
+        baseLocale: config.baseLocale, files: invocation.files, manifest, selectionFile: values.selection,
+        xliffCheckpoint, xliffProfile, registry, signal, mode: checkpointFile === undefined ? 'cli' : 'checkpoint',
+      });
       cancellation?.throwIfCancelled();
-      const { workfiles: work, relocations } = resolveManagedWorkfiles(inputs, registry);
-      const fingerprint = registry ? sha256(JSON.stringify([registry.guard.source, batch?.fingerprint ?? null,
-        inputs.map(input => [input.file, input.work])])) : batch?.fingerprint;
-      const plan = batch === undefined && work.length === 1 && !registry
-        ? planTranslationImport(inspected.inspection, report, config, work[0]!.work, selection)
-        : planTranslationImportBatch(inspected.inspection, report, config, work, selection, fingerprint);
+      const persistence = checkpointFile === undefined ? undefined
+        : await openReviewBatchCheckpoint(checkpointFile, config, manifest!, [filename, config.baseline, config.messageRegistry,
+          config.reviews ?? path.join(path.dirname(config.localesDir), '.saylo-reviews.json'),
+          ...checkpoint!.inputDigests.map(input => input.file)]);
+      const previous = await persistence?.read(signal);
+      const recovery = previous?.checkpoint && recoverBatchCheckpoint(previous.checkpoint, checkpoint?.fingerprint,
+        inspected.inspection, workfiles, config.baseLocale);
+      let checkpointStatus = persistence && (recovery?.status ?? 'missing');
+      const resume = values.resume && canResumeBatch(recovery) ? recovery : undefined;
+      const blockedCheckpoint = values.resume && !resume ? 'The batch checkpoint cannot be resumed.'
+        : previous?.checkpoint && !values.resume ? 'A batch checkpoint already exists. Resume it or choose a new checkpoint file.' : undefined;
+      let plan = resume ? planBatchResume(resume, previous!.source!, workfiles, inspected.inspection, report, config, selection)
+        : manifest === undefined && workfiles.length === 1 && !registry
+          ? planTranslationImport(inspected.inspection, report, config, workfiles[0]!.work, selection)
+          : planTranslationImportBatch(inspected.inspection, report, config, workfiles, selection, fingerprint);
+      if (blockedCheckpoint) plan = { ...plan, files: [], report: { ...plan.report, blocked: true, changes: [],
+        diagnostics: [{ code: 'BATCH_CHECKPOINT_UNAVAILABLE', message: `${blockedCheckpoint} Status: ${checkpointStatus}.` }] } };
       let result = plan.report;
       if (values.apply && !result.blocked) {
         try {
-          result = await applyTranslationImport(plan, { signal: cancellation!.signal,
-            ...(registry ? { assertInputs: () => registry.assertCurrent(cancellation?.signal) } : {}),
+          const assertRegistry = registry ? () => registry.assertCurrent(signal) : undefined;
+          const writeOptions = persistence && plan.files.length
+            ? checkpointedBatchWriteOptions(plan, values['expect-plan']!, { persistence, previous: previous!, inputs: checkpoint!,
+              resume, work: resume ? undefined : workForBatchApproval(workfiles, plan.report, config.baseLocale),
+              signal: signal!, assertRegistry })
+            : { signal: signal!, ...(assertRegistry ? { assertInputs: assertRegistry } : {}) };
+          result = await applyTranslationImport(plan, { ...writeOptions,
             ...(values['expect-plan'] === undefined ? {} : { expectPlan: values['expect-plan'], ...(selection ? { selection } : {}) }) });
+          if (persistence && result.writtenFiles.length) checkpointStatus = 'ready';
         } catch (error) {
           if (!(error instanceof TranslationImportPlanChangedError)) throw error;
           result = { ...result, blocked: true, diagnostics: [{ code: 'IMPORT_PLAN_CHANGED', message: error.message }] };
@@ -179,6 +199,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       cancellation?.throwIfCancelled(result.writtenFiles);
       const diff = values.diff ? createImportDiff(plan) : undefined;
       if (json) console.log(JSON.stringify({ ...result, ...(relocations.length ? { relocations } : {}), ...(values.diff ? { diff } : {}),
+        ...(checkpointStatus === undefined ? {} : { checkpointStatus }),
         ...(values['plan-id'] ? { planId: translationImportPlanId(plan, selection) } : {}) }));
       else if (typeof diff === 'string') process.stdout.write(diff);
       else console.log([...relocations.map(move => `${move.locale} ${move.from} -> ${move.to}`),

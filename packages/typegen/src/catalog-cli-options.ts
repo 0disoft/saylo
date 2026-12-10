@@ -31,6 +31,8 @@ Options:
   --apply                   Apply init/import (atomic per file) or atomically update approval JSON.
   --file <workfile>          Translation workfile input; repeat with import to plan a batch.
   --batch-manifest <file.json> Import an explicit batch of workfiles and optional XLIFF checkpoints.
+  --batch-checkpoint <file.json> Record a manifest import for recovery and separate review approval.
+  --resume                  Preview or apply only remaining changes from a batch checkpoint.
   --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
   --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
   --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
@@ -63,7 +65,8 @@ export function parseCatalogArguments(args: readonly string[]) {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     locales: { type: 'string' }, json: { type: 'boolean' }, diff: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     baseline: { type: 'string' }, reviews: { type: 'string' }, 'dry-run': { type: 'boolean' },
-    file: { type: 'string', multiple: true }, 'batch-manifest': { type: 'string' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
+    file: { type: 'string', multiple: true }, 'batch-manifest': { type: 'string' }, 'batch-checkpoint': { type: 'string' },
+    resume: { type: 'boolean' }, apply: { type: 'boolean' }, 'with-context': { type: 'boolean' }, 'out-file': { type: 'string' },
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'xliff-profile': { type: 'string' }, 'key-usage': { type: 'string' },
@@ -128,6 +131,11 @@ export function parseCatalogArguments(args: readonly string[]) {
     : !values['out-file'].endsWith(values.format === 'po' ? '.po' : '.json')))
     throw new CatalogUsageError('--out-file must name a new .json, .po or .xlf/.xliff file matching the output format.');
   const batchManifest = values['batch-manifest'];
+  const batchCheckpoint = values['batch-checkpoint'];
+  if (batchCheckpoint !== undefined && (!batchCheckpoint.trim() || command !== 'import' || batchManifest === undefined))
+    throw new CatalogUsageError('--batch-checkpoint requires a file path and import --batch-manifest.');
+  if (values.resume && batchCheckpoint === undefined)
+    throw new CatalogUsageError('--resume requires --batch-checkpoint.');
   if (batchManifest !== undefined) {
     if (command !== 'import' || files.length > 0 || values['xliff-checkpoint'] !== undefined || !batchManifest.trim())
       throw new CatalogUsageError('--batch-manifest requires a file path and import without --file or --xliff-checkpoint.');

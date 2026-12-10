@@ -51,3 +51,14 @@ Once all expected writes match, **Approve applied translations** covers the whol
 If Saylo reports an import lock after a process crash, confirm that the recorded process has stopped before removing `.saylo-import.lock` from the locales directory. Then preview the remaining changes again.
 
 A session started without `--batch-checkpoint` keeps approval for the latest successful apply in memory. After an interruption in that mode, refresh and preview the remaining edits. Already-written messages can be approved individually in the translation queue.
+
+### Start or resume a checkpointed batch from the CLI
+
+Use the same project configuration, manifest, selection and checkpoint path in both the CLI and editor. To start a batch, pass an unused checkpoint path and omit `--resume` from both commands. The dry run shows the diff and plan ID. Paste that ID into the apply command.
+
+```sh
+saylo import --batch-manifest exchange/batch.json --selection assigned.json --batch-checkpoint review-batch.json --resume --dry-run --diff --plan-id --json
+saylo import --batch-manifest exchange/batch.json --selection assigned.json --batch-checkpoint review-batch.json --resume --apply --expect-plan "$PLAN_ID"
+```
+
+The CLI reports the observed `checkpointStatus` in JSON. `not-applied` and `partially-applied` can be resumed. A changed input or catalog blocks recovery. A successful resume preserves the original checkpoint, so the editor can approve the whole batch in one explicit action. The approval ledger is written by that action.
