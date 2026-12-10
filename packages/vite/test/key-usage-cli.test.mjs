@@ -134,3 +134,90 @@ test('registration rejects overwrites, non-calls, and invalid ICU before any wri
   assert.deepEqual(JSON.parse(refused.stdout).writtenFiles, []);
   assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'locales/en/common.json'), 'utf8')), f.messages);
 });
+
+test('source declarations produce a reusable add-only registration draft without evaluating JavaScript or TypeScript', async t => {
+  const f = await fixture(t);
+  const greeting = 'Hello {name}';
+  const items = '{count, plural, one {# item} other {# items}}';
+  await f.write('src/messages.js', `throw new Error('Source files must never run');
+export const sayloMessages = { 'common:greeting': '${greeting}' };`);
+  await f.write('src/view.ts', [
+    "import { tr } from '@app/translate';",
+    "tr('common:items');",
+    "tr('common:greeting');",
+    "tr('common:missingCopy');",
+    'tr(runtimeKey);',
+    'export const sayloMessages = {',
+    `  ['common:items']: \`${items}\`,`,
+    `  'common:greeting': "${greeting}",`,
+    "  'common:title': 'Title',",
+    "  'common:unused': 'Still requires a call',",
+    '} as const;',
+  ].join('\r\n'));
+  const target = path.join(f.root, 'locales/en/common.json');
+  const args = ['--from', 'src', '--alias', '@app=src'];
+  const result = f.run([...args, '--draft-registration']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    { key: 'common:greeting', source: greeting }, { key: 'common:items', source: items },
+  ]);
+  const report = JSON.parse(result.stderr);
+  assert.equal(report.blocked, false);
+  assert.deepEqual(report.diagnostics.map(issue => [issue.code, issue.key, issue.location.line]), [
+    ['NO_STATIC_CALL', 'common:unused', 10],
+    ['UNKNOWN_KEY', 'common:missingCopy', 4],
+    ['DYNAMIC_KEY', undefined, 5],
+  ]);
+  assert.equal(await readFile(target, 'utf8'), JSON.stringify(f.messages));
+  assert.equal(f.run([...args, '--draft-registration', '--register', 'draft.json']).status, 2);
+  assert.equal(f.run([...args, '--draft-registration', '--apply']).status, 2);
+
+  await f.write('draft.json', result.stdout);
+  const register = [...args, '--register', 'draft.json'];
+  const preview = f.run(register);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  const { planId } = JSON.parse(preview.stdout);
+  assert.equal(await readFile(target, 'utf8'), JSON.stringify(f.messages));
+  const applied = f.run([...register, '--apply', '--expect-plan', planId]);
+  assert.equal(applied.status, 0, applied.stderr || applied.stdout);
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), { ...f.messages, greeting, items });
+  assert.deepEqual(JSON.parse(f.run([...args, '--draft-registration']).stdout), []);
+});
+
+test('a draft is withheld for source conflicts, computed values and invalid catalog entries', async t => {
+  const f = await fixture(t);
+  await f.write('src/messages.js', "export const sayloMessages = { 'common:conflict': 'Different', 'common:ready': 'Ready' };");
+  await f.write('src/view.ts', [
+    "t('common:conflict'); t('common:bad'); t('new:label'); t('common:ready');",
+    'export const sayloMessages = {',
+    "  'common:conflict': 'Original',",
+    "  'common:title': 'Would overwrite',",
+    "  'common:bad': '{count, plural, one {One}}',",
+    "  'new:label': 'Missing namespace',",
+    "  'common:computed': `Hello ${name}`,",
+    "  [runtimeKey]: 'Dynamic key',",
+    '  ...other,',
+    "  badKey: 'A key without a namespace',",
+    '};',
+  ].join('\n'));
+  const args = ['--from', 'src'];
+  const result = f.run([...args, '--draft-registration']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.stdout, '');
+  const { blocked, diagnostics } = JSON.parse(result.stderr);
+  assert.equal(blocked, true);
+  assert.deepEqual(new Set(diagnostics.map(issue => issue.code)),
+    new Set(['DECLARATION_CONFLICT', 'KEY_EXISTS', 'INVALID_ICU', 'NO_BASE_CATALOG', 'DYNAMIC_DECLARATION', 'INVALID_DECLARATION_KEY']));
+  assert.deepEqual(diagnostics.filter(issue => issue.code === 'DYNAMIC_DECLARATION').map(issue => issue.location.line), [7, 8, 9]);
+  const conflict = diagnostics.find(issue => issue.code === 'DECLARATION_CONFLICT');
+  assert.deepEqual(conflict.location, { file: 'src/view.ts', line: 3, column: 3 });
+  assert.match(conflict.message, /src\/messages\.js:1:/);
+  assert.equal(diagnostics.find(issue => issue.code === 'INVALID_ICU').location.line, 5);
+  assert.equal(await readFile(path.join(f.root, 'locales/en/common.json'), 'utf8'), JSON.stringify(f.messages));
+
+  const previous = f.run(args);
+  const usage = JSON.parse(previous.stdout);
+  assert.equal(usage.format, 'saylo-key-usage/v1');
+  assert.ok(usage.diagnostics.every(issue => issue.code === 'UNKNOWN_KEY'));
+  assert.equal(previous.stderr, '');
+});

@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { validateStoreCatalogs } from '@0disoft/saylo-core';
 import { findIncludedKeys, readAutoKeys } from './auto-keys.js';
 import { KeySourceCache } from './auto-key-cache.js';
+import type { SourceRegistrationDeclaration } from './auto-key-analysis.js';
 import type { AutoIncludeKeys } from './auto-keys.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { baseCatalogKeys } from './build-keys.js';
@@ -55,7 +56,10 @@ export interface KeyUsageObserver {
   read(file: string, source: string): void;
   use(use: Pick<KeyUsage, 'file' | 'key' | 'kind'> & { offset: number }): void;
   issue(issue: Omit<KeyUsageDiagnostic, 'location'> & { file?: string; offset?: number }): void;
+  declaration?(file: string, declaration: SourceRegistrationDeclaration): void;
 }
+
+type LocatedDeclaration = SourceRegistrationDeclaration & { readonly location: KeyUsageLocation };
 
 function lineLocator(source: string) {
   const starts = [0, ...Array.from(source.matchAll(/\r\n|[\n\r\u2028\u2029]/g), match => match.index + match[0].length)];
@@ -80,7 +84,8 @@ export async function inspectKeyUsage(options: KeyUsageOptions): Promise<KeyUsag
   return (await scanKeyUsage(options)).report;
 }
 
-export async function scanKeyUsage(options: KeyUsageOptions, onRead?: KeyUsageObserver['read']) {
+export async function scanKeyUsage(options: KeyUsageOptions,
+  { onRead, collectDeclarations = false }: { onRead?: KeyUsageObserver['read']; collectDeclarations?: boolean } = {}) {
   const config = readAutoKeys(options.includeKeys);
   if (!config) throw new TypeError('inspectKeyUsage requires automatic includeKeys options.');
   const root = await realpath(options.root ?? process.cwd());
@@ -97,6 +102,7 @@ export async function scanKeyUsage(options: KeyUsageOptions, onRead?: KeyUsageOb
     ...(offset === undefined ? {} : locators.get(file)?.(offset)) });
   const usages = new Map<string, KeyUsage>();
   const diagnostics = new Map<string, KeyUsageDiagnostic>();
+  const declarations: LocatedDeclaration[] = [];
   const observer: KeyUsageObserver = {
     read(file, source) { locators.set(file, lineLocator(source)); onRead?.(file, source); },
     use({ file, offset, key, kind }) {
@@ -109,9 +115,12 @@ export async function scanKeyUsage(options: KeyUsageOptions, onRead?: KeyUsageOb
       diagnostics.set(JSON.stringify(issue), issue);
     },
   };
+  if (collectDeclarations) observer.declaration = (file, declaration) => {
+    declarations.push({ ...declaration, location: location(file, declaration.offset) });
+  };
   // Registration needs fresh reads for the exact preview/apply guards.
   const selectedKeys = await findIncludedKeys(root, catalogs, baseLocale, config, undefined, options.resolveImport, observer,
-    onRead ? undefined : keySourceCache);
+    onRead || collectDeclarations ? undefined : keySourceCache);
   const blocked = [...diagnostics.values()].some(issue => issue.blocking);
   const selected = new Set(selectedKeys);
   const report: KeyUsageReport = { format: 'saylo-key-usage/v1', baseLocale, files: [...locators.keys()].map(relative).sort(), selectedKeys,
@@ -120,5 +129,5 @@ export async function scanKeyUsage(options: KeyUsageOptions, onRead?: KeyUsageOb
     diagnostics: [...diagnostics.values()].sort((a, b) => compareLocation(a.location, b.location) ||
       compare(a.code, b.code) || compare(a.key ?? '', b.key ?? '') || compare(a.message, b.message)),
     unreferencedCandidates: blocked ? [] : [...baseCatalogKeys(catalogs, baseLocale)].filter(key => !selected.has(key)).sort() };
-  return { root, input, report };
+  return { root, input, report, declarations: declarations.sort((a, b) => compareLocation(a.location, b.location)) };
 }

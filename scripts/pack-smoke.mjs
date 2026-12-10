@@ -256,11 +256,16 @@ const app = createAppI18n(); document.body.textContent = app.store.getSnapshot()
       assert.equal(review.changes[0].sourceChange, 'changed');
       assert.equal(review.changes[0].usages[0].location.file, 'src/cart.ts');
       console.log('[pack] Installed XLIFF export and import preview, and review report with Vite key usage passed.');
-      await writeFile(path.join(initialized, 'src/register.ts'), 'const tr = store.t; tr("common:notice");');
-      await writeFile(path.join(initialized, 'registrations.json'), '[{"key":"common:notice","source":"Hello {name}"}]');
-      const register = async (...args) => JSON.parse(await npm(['exec', '--offline', '--yes=false', '--', 'saylo-key-usage',
-        '--root', initialized, '--locales-dir', 'review-locales', '--base-locale', 'en', '--from', 'src/register.ts',
-        '--register', 'registrations.json', ...args], app));
+      await writeFile(path.join(initialized, 'src/register.ts'), [
+        'export const sayloMessages = { "common:notice": "Hello {name}" } as const;',
+        'const tr = store.t; tr("common:notice");',
+      ].join('\n'));
+      const runKeyUsage = (...args) => npm(['exec', '--offline', '--yes=false', '--', 'saylo-key-usage',
+        '--root', initialized, '--locales-dir', 'review-locales', '--base-locale', 'en', '--from', 'src/register.ts', ...args], app);
+      const draft = await runKeyUsage('--draft-registration');
+      assert.deepEqual(JSON.parse(draft), [{ key: 'common:notice', source: 'Hello {name}' }]);
+      await writeFile(path.join(initialized, 'registrations.json'), draft);
+      const register = async (...args) => JSON.parse(await runKeyUsage('--register', 'registrations.json', ...args));
       const registration = await register();
       assert.equal(registration.dryRun, true);
       assert.deepEqual(registration.changes.map(entry => entry.key), ['common:notice']);
@@ -268,7 +273,7 @@ const app = createAppI18n(); document.body.textContent = app.store.getSnapshot()
       assert.deepEqual((await register('--apply', '--expect-plan', registration.planId)).writtenFiles, ['en/common.json']);
       const work = await runWorkflow('export', '--locales', 'fr');
       assert.ok(work.entries.some(entry => entry.id === 'notice' && entry.source === 'Hello {name}' && entry.translation === null));
-      console.log('[pack] Installed key registration preview/apply and translation workfile handoff passed.');
+      console.log('[pack] Installed source registration draft, reviewed apply and translation workfile handoff passed.');
       await exec(process.execPath, ['--input-type=module', '-e', `import assert from 'node:assert/strict';
 import { createS3CatalogPromotionStore } from '@0disoft/saylo-vite/catalog-promotion';
 const store = createS3CatalogPromotionStore({

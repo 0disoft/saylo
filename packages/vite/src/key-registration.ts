@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { applyBaseCatalogRegistration, CatalogRegistrationWriteError, planBaseCatalogRegistration } from '@0disoft/saylo-typegen/catalog-registration';
 import type { BaseCatalogAddition } from '@0disoft/saylo-typegen/catalog-registration';
+import type { CatalogFile } from './catalog-files.js';
 import { scanKeyUsage } from './key-usage.js';
-import type { KeyUsageLocation, KeyUsageOptions } from './key-usage.js';
+import type { KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';
 
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const sha256 = (source: string) => createHash('sha256').update(source).digest('hex');
@@ -36,16 +37,7 @@ interface RegistrationDiagnostic {
   readonly location?: KeyUsageLocation;
 }
 
-/** Discover the plan again on apply and require the exact preview identity. */
-export async function registerKeys(options: KeyUsageOptions, file: string, configGuard: readonly [string, string | null],
-  expectedPlan?: string) {
-  const definitions = readFileSync(file, 'utf8');
-  const requested = readAdditions(definitions);
-  const guards = new Map<string, string | null>([configGuard, [file, definitions]]);
-  const { root, input, report } = await scanKeyUsage(options, (filename, source) => {
-    if (guards.has(filename) && guards.get(filename) !== source) throw new Error(`Registration input changed: ${filename}`);
-    guards.set(filename, source);
-  });
+function registrationEvidence(files: readonly CatalogFile[], report: KeyUsageReport) {
   const unknown = new Map<string, KeyUsageLocation[]>();
   for (const issue of report.diagnostics) {
     if (issue.code !== 'UNKNOWN_KEY' || !issue.key || !issue.location) continue;
@@ -53,8 +45,75 @@ export async function registerKeys(options: KeyUsageOptions, file: string, confi
     locations.push(issue.location);
     unknown.set(issue.key, locations);
   }
-  const existing = new Set(input.files.filter(item => item.catalog.locale === report.baseLocale)
-    .flatMap(({ catalog }) => Object.keys(catalog.messages).map(id => `${catalog.namespace}:${id}`)));
+  const existing = new Map<string, string>(files.filter(item => item.catalog.locale === report.baseLocale)
+    .flatMap(({ catalog }) => Object.entries(catalog.messages)
+      .map(([id, message]) => [`${catalog.namespace}:${id}`, message.source] as const)));
+  return { existing, unknown };
+}
+
+function registrationIssues(report: KeyUsageReport, plannedKeys: ReadonlySet<string>): RegistrationDiagnostic[] {
+  return report.diagnostics
+    .filter(issue => issue.code !== 'UNKNOWN_KEY' || !issue.key || !issue.location || !plannedKeys.has(issue.key))
+    // Dynamic and missing-source diagnostics are advisory for explicitly selected static calls.
+    .map(issue => ({ ...issue, blocking: issue.code === 'UNRESOLVED_IMPORT' || issue.code === 'UNSUPPORTED_SOURCE' }));
+}
+
+/** Read explicit source declarations into the same JSON array used by --register. */
+export async function draftKeyRegistration(options: KeyUsageOptions) {
+  const { input, report, declarations } = await scanKeyUsage(options, { collectDeclarations: true });
+  const { existing, unknown } = registrationEvidence(input.files, report);
+  const definitions = new Map<string, BaseCatalogAddition & { location: KeyUsageLocation }>();
+  const diagnostics: RegistrationDiagnostic[] = [];
+  for (const declaration of declarations) {
+    const { location } = declaration;
+    if ('code' in declaration) {
+      diagnostics.push({ code: declaration.code, message: declaration.message, location, blocking: true });
+      continue;
+    }
+    const { key, source } = declaration;
+    const prior = definitions.get(key);
+    if (prior === undefined) definitions.set(key, { key, source, location });
+    else if (prior.source !== source) {
+      const first = prior.location;
+      diagnostics.push({ code: 'DECLARATION_CONFLICT', key, location, blocking: true,
+        message: `This source differs from the declaration at ${first.file}:${first.line}:${first.column}.` });
+    }
+  }
+  const entries: BaseCatalogAddition[] = [];
+  for (const { key, source, location } of definitions.values()) {
+    const current = existing.get(key);
+    if (current !== undefined) {
+      if (current !== source) diagnostics.push({ code: 'KEY_EXISTS', key, location, blocking: true,
+        message: 'The existing base catalog contains a different source for this key.' });
+    } else if (!unknown.has(key)) {
+      diagnostics.push({ code: 'NO_STATIC_CALL', key, location, blocking: false,
+        message: 'Add a statically resolved translation call for this key before registering it.' });
+    } else entries.push({ key, source });
+  }
+  entries.sort((a, b) => compare(a.key, b.key));
+  const plan = planBaseCatalogRegistration(input, { baseLocale: report.baseLocale,
+    ...(options.richText ? { richText: options.richText } : {}) }, entries);
+  diagnostics.push(...registrationIssues(report, new Set(entries.map(entry => entry.key))));
+  for (const issue of plan.diagnostics) {
+    const location = issue.key === undefined ? undefined : definitions.get(issue.key)?.location;
+    diagnostics.push({ ...issue, blocking: true, ...(location ? { location } : {}) });
+  }
+  return { entries, diagnostics, blocked: diagnostics.some(issue => issue.blocking) };
+}
+
+/** Discover the plan again on apply and require the exact preview identity. */
+export async function registerKeys(options: KeyUsageOptions, file: string, configGuard: readonly [string, string | null],
+  expectedPlan?: string) {
+  const definitions = readFileSync(file, 'utf8');
+  const requested = readAdditions(definitions);
+  const guards = new Map<string, string | null>([configGuard, [file, definitions]]);
+  const { root, input, report } = await scanKeyUsage(options, {
+    onRead(filename, source) {
+      if (guards.has(filename) && guards.get(filename) !== source) throw new Error(`Registration input changed: ${filename}`);
+      guards.set(filename, source);
+    },
+  });
+  const { existing, unknown } = registrationEvidence(input.files, report);
   const issues: RegistrationDiagnostic[] = [];
   const changes = requested.flatMap(entry => {
     const locations = unknown.get(entry.key);
@@ -63,12 +122,7 @@ export async function registerKeys(options: KeyUsageOptions, file: string, confi
       message: existing.has(entry.key) ? 'Registration can only add new base keys.' : 'No statically resolved missing call uses this key.' });
     return [];
   });
-  const plannedKeys = new Set(changes.map(entry => entry.key));
-  for (const issue of report.diagnostics) {
-    if (issue.code === 'UNKNOWN_KEY' && issue.key && issue.location && plannedKeys.has(issue.key)) continue;
-    // Dynamic and missing-source diagnostics are advisory for explicitly selected static calls.
-    issues.push({ ...issue, blocking: issue.code === 'UNRESOLVED_IMPORT' || issue.code === 'UNSUPPORTED_SOURCE' });
-  }
+  issues.push(...registrationIssues(report, new Set(changes.map(entry => entry.key))));
   const plan = planBaseCatalogRegistration(input, { baseLocale: report.baseLocale,
     ...(options.richText ? { richText: options.richText } : {}) }, changes);
   issues.push(...plan.diagnostics.map(issue => ({ ...issue, blocking: true })));

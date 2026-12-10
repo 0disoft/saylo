@@ -8,7 +8,7 @@ import { moduleCandidates } from './auto-key-modules.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
 import type { KeyUsageOptions } from './key-usage.js';
-import { readRegistrationInput, registerKeys } from './key-registration.js';
+import { draftKeyRegistration, readRegistrationInput, registerKeys } from './key-registration.js';
 
 const help = `Usage: saylo-key-usage --from <path> [options]
 
@@ -20,12 +20,14 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
+  --draft-registration      Generate a registration JSON array from JS/TS export const sayloMessages declarations.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
   --apply                   Apply a registration preview. Requires --register and --expect-plan.
   --expect-plan <sha256>     The plan ID printed by a registration preview.
   --help, -h                Show this help.
 
 Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
+With --draft-registration, stdout contains the additions array and stderr contains any diagnostics.
 Exit codes: 0 complete report, 1 partial report with blocking diagnostics, 2 command or input error.`;
 
 function inside(root: string, filename: string): boolean {
@@ -70,7 +72,7 @@ async function run() {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     astro: { type: 'boolean' },
-    register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
+    'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
@@ -78,6 +80,8 @@ async function run() {
     return;
   }
   if (!values.from?.length) throw new TypeError('Supply at least one --from <path>.');
+  if (values['draft-registration'] && (values.register !== undefined || values.apply || values['expect-plan'] !== undefined))
+    throw new TypeError('--draft-registration is separate from --register, --apply and --expect-plan.');
   if (values.register !== undefined && !values.register.trim()) throw new TypeError('--register must name a source file.');
   if (values.apply && (!values.register || !/^[a-f0-9]{64}$/.test(values['expect-plan'] ?? '')))
     throw new TypeError('--apply requires --register and a valid --expect-plan from the preview.');
@@ -99,6 +103,13 @@ async function run() {
       ...(values['dynamic-key'] ? { dynamicKeys: values['dynamic-key'] } : {}) },
     ...(values.alias ? { resolveImport: aliasResolver(root, values.alias) } : {}),
   };
+  if (values['draft-registration']) {
+    const { entries, diagnostics, blocked } = await draftKeyRegistration(options);
+    if (diagnostics.length) console.error(JSON.stringify({ format: 'saylo-key-registration-draft/v1', blocked, diagnostics }));
+    if (!blocked) console.log(JSON.stringify(entries, null, 2));
+    process.exitCode = blocked ? 1 : 0;
+    return;
+  }
   const report = values.register
     ? await registerKeys(options, path.resolve(root, values.register), [configPath, configGuard], values['expect-plan'])
     : await inspectKeyUsage(options);

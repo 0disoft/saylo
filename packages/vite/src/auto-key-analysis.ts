@@ -1,10 +1,14 @@
 import { node, sourceTrees, visit } from './auto-key-sources.js';
-import type { SourceNode } from './auto-key-sources.js';
+import type { SourceNode, SourceTree } from './auto-key-sources.js';
 import { namespaceId, memberId, moduleId, localId, linkNamespaceImports } from './auto-key-modules.js';
 import type { UnresolvedImport } from './auto-key-modules.js';
 
 type Reference = string | true | undefined;
 interface Call { callee: Reference; arguments: Reference[]; key: string | undefined; pieces: (string | null)[] | undefined; offset: number }
+export type SourceRegistrationDeclaration = { readonly offset: number } & (
+  { readonly key: string; readonly source: string } |
+  { readonly code: 'DYNAMIC_DECLARATION' | 'INVALID_DECLARATION_KEY'; readonly message: string }
+);
 export interface SourceFacts {
   readonly file: string;
   readonly edges: [string, string][];
@@ -18,6 +22,7 @@ export interface SourceFacts {
   readonly exports: [string, Reference][];
   readonly namedImports: { specifier: string; imported: string; local: string }[];
   readonly starExports: string[];
+  readonly registrationDeclarations: SourceRegistrationDeclaration[];
 }
 const wrappers = new Set(['TSAsExpression', 'TSTypeAssertion', 'TSNonNullExpression', 'TSSatisfiesExpression',
   'TSInstantiationExpression', 'TypeCastExpression', 'ParenthesizedExpression', 'ChainExpression']);
@@ -54,15 +59,42 @@ const reference = (value: unknown, namespaces: ReadonlyMap<string, string>): Ref
   return property(callee) === 'bind' ? reference(callee?.object, namespaces) : undefined;
 };
 
+function collectRegistrationDeclarations(statement: SourceNode, tree: SourceTree, out: SourceRegistrationDeclaration[]) {
+  const declaration = node(statement.declaration);
+  if (statement.type !== 'ExportNamedDeclaration' || declaration?.type !== 'VariableDeclaration') return;
+  const offset = (item: SourceNode) => tree.offsetAt(typeof item.start === 'number' ? item.start : 0);
+  for (const binding of declaration.declarations as SourceNode[]) {
+    if (identifier(binding.id) !== 'sayloMessages') continue;
+    const object = expression(binding.init);
+    if (declaration.kind !== 'const' || object?.type !== 'ObjectExpression') {
+      out.push({ offset: offset(binding), code: 'DYNAMIC_DECLARATION', message: 'Declare sayloMessages as an exported const object literal.' });
+      continue;
+    }
+    for (const item of object.properties as SourceNode[]) {
+      const key = literal(item.key) ?? (item.computed ? undefined : identifier(item.key));
+      const source = literal(item.value);
+      if (item.type !== 'ObjectProperty' || key === undefined || source === undefined) {
+        out.push({ offset: offset(item), code: 'DYNAMIC_DECLARATION', message: 'Declare each message with a literal key and ICU source string.' });
+      } else if (!/^[^:]+:[^:]+$/.test(key)) {
+        out.push({ offset: offset(item), code: 'INVALID_DECLARATION_KEY', message: 'A message declaration key must use namespace:id.' });
+      } else {
+        out.push({ offset: offset(item), key, source });
+      }
+    }
+  }
+}
+
 /** Extract only string relationships and key usage; no AST node escapes this file's analysis. */
-export function analyzeSource(source: string, file: string): SourceFacts {
+export function analyzeSource(source: string, file: string, collectRegistration = false): SourceFacts {
   const facts: SourceFacts = { file, edges: [], seeds: [], literalUses: [], opaqueScripts: [], importOffsets: new Map(), escapes: [], calls: [],
-    namespaceImports: [], exports: [], namedImports: [], starExports: [] };
+    namespaceImports: [], exports: [], namedImports: [], starExports: [], registrationDeclarations: [] };
   const bindings = new WeakSet<SourceNode>();
   const trees = sourceTrees(source, file), namespaces = new Map<string, string>();
+  const collect = collectRegistration && /\.[cm]?[jt]sx?$/.test(file);
   for (const tree of trees) for (const offset of tree.opaqueScripts ?? []) facts.opaqueScripts.push(offset);
   // Imports are hoisted: an earlier use must also recognize a later declaration.
-  for (const { root } of trees) for (const statement of (node(root.program)?.body as SourceNode[] | undefined) ?? []) {
+  for (const tree of trees) for (const statement of (node(tree.root.program)?.body as SourceNode[] | undefined) ?? []) {
+    if (collect) collectRegistrationDeclarations(statement, tree, facts.registrationDeclarations);
     if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type') for (const specifier of statement.specifiers as SourceNode[]) {
       const name = identifier(specifier.local);
       if (specifier.type === 'ImportNamespaceSpecifier' && name) {

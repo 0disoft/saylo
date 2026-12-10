@@ -64,7 +64,7 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
     const source = cached?.source ?? await readFile(file, 'utf8');
     observer?.read(file, source);
     try {
-      const facts = cached?.facts ?? analyzeSource(source, file);
+      const facts = cached?.facts ?? analyzeSource(source, file, observer?.declaration !== undefined);
       if (cache && cached) cache.store(file, cached, facts);
       return facts;
     }
@@ -93,6 +93,7 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
   let retainAll = false;
   for (const source of sources) {
     const file = source.file;
+    for (const declaration of source.registrationDeclarations) observer?.declaration?.(file, declaration);
     const isAstro = file.endsWith('.astro');
     const markDynamic = (code: 'DYNAMIC_KEY' | 'TRANSLATOR_ESCAPE', offset: number, message =
       code === 'DYNAMIC_KEY' ? 'The translation key cannot be determined statically.' : 'The translator leaves the analyzed call graph.') => {

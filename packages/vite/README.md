@@ -113,6 +113,27 @@ console.log(JSON.stringify(report, null, 2));
 if (report.blocked) process.exitCode = 1;
 ```
 
+### Draft base keys from source
+
+Declare keys and ICU source strings in a top-level `export const sayloMessages` object in any scanned JavaScript or TypeScript module. Use a statically resolved translation call for each key you want to register.
+
+```ts
+export const sayloMessages = {
+  'common:welcome': 'Welcome, {name}!',
+  'common:items': '{count, plural, one {# item} other {# items}}',
+} as const;
+```
+
+Generate a draft to a new file, review the additions and preview the registration. Use the same source paths and alias options for both commands.
+
+```sh
+npx --no-install saylo-key-usage --from src --draft-registration > additions.json
+npx --no-install saylo-key-usage --from src --register additions.json
+npx --no-install saylo-key-usage --from src --register additions.json --apply --expect-plan "$PLAN_ID"
+```
+
+Set `PLAN_ID` to the ID from the reviewed registration preview. The draft is a JSON array of `{ key, source }` entries for missing keys with static calls and existing base catalog namespaces. Existing keys with the same source are skipped. A conflicting declaration, a different source for an existing key, a dynamic declaration, or invalid ICU blocks draft output. Diagnostics go to stderr with source locations when available. Generating the draft and previewing the registration leave the catalogs untouched.
+
 ## Route catalog scopes & prefetch
 
 ```js
