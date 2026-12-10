@@ -43,6 +43,29 @@ function mount(t, html, fetch, clock) {
   return { window, element, input, protectedDraft };
 }
 
+test('the batch panel previews and confirms a checkpoint resume explicitly', async t => {
+  const calls = [];
+  let completed = false;
+  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+    if (options.method === 'GET') return response({ ...state(completed ? 'after' : 'interrupted'), batchAvailable: true,
+      batchCheckpointStatus: completed ? 'ready' : 'partially-applied', ...(completed ? { batchApprovalCount: 2 } : {}) });
+    calls.push([url, JSON.parse(options.body)]);
+    if (url === '/api/batch-preview') return response({ revision: 'interrupted', planId: 'remaining', changes: [{}], diff: '+Ready' });
+    completed = true;
+    return response({ changes: [{}], writtenFiles: ['ko/help.json'] });
+  });
+  await wait(() => f.element('batch-preview').textContent === 'Preview remaining changes');
+  f.element('batch-preview').click();
+  await wait(() => !f.element('batch-apply').disabled);
+  assert.equal(f.element('batch-apply').textContent, 'Apply remaining changes');
+  f.element('batch-apply').click();
+  await wait(() => !f.element('batch-approve').disabled);
+  assert.deepEqual(calls, [
+    ['/api/batch-preview', { revision: 'interrupted', resume: true }],
+    ['/api/batch-apply', { revision: 'interrupted', planId: 'remaining', resume: true }],
+  ]);
+});
+
 test('the batch panel renders a text diff and applies only that preview without discarding a draft', async t => {
   const calls = [];
   let revision = 'before', blocked = true;

@@ -20,6 +20,8 @@ export interface TranslationApplyOptions {
   readonly signal?: AbortSignal;
   readonly replace?: typeof replaceGenerated;
   readonly assertInputs?: () => void;
+  /** Persist the reviewed batch while holding the root lock and before committing its first file. */
+  readonly beforeCommit?: () => Promise<void>;
 }
 
 export async function applyTranslationImport(plan: TranslationImportPlan,
@@ -71,6 +73,7 @@ export async function writeCatalogEdits(plan: Pick<TranslationImportPlan, 'root'
     }
     options.assertInputs?.();
     assertCurrent(plan.root, plan.guards, options.signal);
+    if (options.beforeCommit) await options.beforeCommit();
     for (const { temp, index } of staged) {
       const file = plan.files[index]!;
       const current = () => {

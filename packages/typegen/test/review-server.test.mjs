@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -247,8 +248,8 @@ async function batchCheckpointFixture(t) {
     return { batchManifest: path.join(root, 'batch.json'), batchSelectionFile: path.join(root, 'selection.json'),
       batchCheckpointFile: path.join(root, 'approval-checkpoint.json') };
   });
-  const preview = async session => {
-    const response = await session.post('batch-preview', { revision: (await session.state()).revision });
+  const preview = async (session, resume = false) => {
+    const response = await session.post('batch-preview', { revision: (await session.state()).revision, ...(resume ? { resume } : {}) });
     assert.equal(response.status, 200);
     return response.json();
   };
@@ -325,6 +326,155 @@ test('an interrupted batch exposes partial changes but leaves approval unavailab
   const approved = await f.approve(resumed);
   assert.equal(approved.status, 200);
   assert.deepEqual((await approved.json()).changes.map(entry => entry.id), ['label']);
+});
+
+test('a guarded resume preserves the original checkpoint and makes the whole applied batch available for explicit approval', async t => {
+  const f = await batchCheckpointFixture(t);
+  await f.server.close();
+  let replacements = 0;
+  const interrupted = await f.open({ replaceBatchImport(...args) {
+    if (++replacements === 2) throw new Error('Interrupted after one catalog');
+    return replaceGenerated(...args);
+  } });
+  const original = await f.preview(interrupted);
+  assert.deepEqual((await (await interrupted.post('batch-apply', { revision: original.revision, planId: original.planId })).json()).writtenFiles,
+    ['ko/common.json']);
+  const record = await readFile(f.checkpoint, 'utf8');
+  await interrupted.server.close();
+
+  const firstFile = path.join(f.localesDir, 'ko/common.json');
+  const pendingFile = path.join(f.localesDir, 'ko/help.json');
+  const saved = await readFile(firstFile, 'utf8');
+  const targets = [];
+  let drift = false;
+  const resumed = await f.open({ async replaceBatchImport(...args) {
+    targets.push(args[1]);
+    if (drift) await writeFile(firstFile, '{"title":"External {name}"}');
+    return replaceGenerated(...args);
+  } });
+  const remaining = await f.preview(resumed, true);
+  assert.notEqual(remaining.planId, original.planId);
+  assert.deepEqual(remaining.changes.map(change => change.id), ['label']);
+  assert.match(remaining.diff, /ko\/help.json/);
+  assert.doesNotMatch(remaining.diff, /ko\/common.json/);
+  assert.equal((await f.approve(resumed)).status, 409);
+  const applyRemaining = (preview, planId = preview.planId) => resumed.post('batch-apply', { revision: preview.revision, planId, resume: true });
+  assert.equal((await applyRemaining(remaining, original.planId)).status, 409);
+
+  const changedRecord = JSON.parse(record);
+  const pendingHash = createHash('sha256').update('ko/help.json').digest('hex');
+  changedRecord.guards.find(guard => guard.pathHash === pendingHash).after = '0'.repeat(64);
+  await writeFile(f.checkpoint, JSON.stringify(changedRecord));
+  const blocked = await f.preview(resumed, true);
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.planId, null);
+  assert.equal(blocked.diagnostics[0].code, 'BATCH_CHECKPOINT_CHANGED');
+  await writeFile(f.checkpoint, record);
+
+  drift = true;
+  const conflict = await applyRemaining(remaining);
+  assert.equal(conflict.status, 400);
+  assert.deepEqual((await conflict.json()).writtenFiles, []);
+  assert.equal(await readFile(pendingFile, 'utf8'), '{}');
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'catalogs-changed');
+  await writeFile(firstFile, saved);
+  drift = false;
+  const applied = await applyRemaining(await f.preview(resumed, true));
+  assert.equal(applied.status, 200);
+  assert.deepEqual((await applied.json()).writtenFiles, ['ko/help.json']);
+  assert.deepEqual(targets, [pendingFile, pendingFile]);
+  assert.equal(await readFile(firstFile, 'utf8'), saved);
+  assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+  await resumed.server.close();
+  const completed = await f.open();
+  assert.equal((await completed.state()).batchApprovalCount, 2);
+  assert.deepEqual((await (await f.approve(completed)).json()).changes.map(({ id }) => id), ['title', 'label']);
+});
+
+test('a competing checkpointed batch leaves the active root-locked checkpoint in place', async t => {
+  const f = await batchCheckpointFixture(t);
+  await f.server.close();
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const active = await f.open({ async replaceBatchImport(...args) {
+    entered.resolve();
+    await release.promise;
+    return replaceGenerated(...args);
+  } });
+  const competingSelection = path.join(f.root, 'competing-selection.json');
+  await writeFile(competingSelection, (await readFile(path.join(f.root, 'selection.json'), 'utf8')) + '\n');
+  const competing = await f.open({ batchSelectionFile: competingSelection });
+  const applying = f.apply(active);
+  try {
+    await Promise.race([entered.promise, applying.then(response => assert.fail(`Active batch ended early with ${response.status}`))]);
+    const record = await readFile(f.checkpoint, 'utf8');
+    const rejected = await f.apply(competing);
+    assert.equal(rejected.status, 400);
+    const failure = await rejected.json();
+    assert.match(failure.error, /Cannot acquire import lock/);
+    assert.deepEqual(failure.writtenFiles, []);
+    assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  } finally { release.resolve(); }
+  assert.equal((await applying).status, 200);
+  assert.equal((await active.state()).batchApprovalCount, 2);
+});
+
+test('a checkpoint made before the first write can resume and recreate an exactly planned missing file', async t => {
+  const f = await batchCheckpointFixture(t);
+  const missing = path.join(f.localesDir, 'ko/help.json');
+  await rm(missing);
+  await f.server.close();
+  const interrupted = await f.open({ replaceBatchImport() { throw new Error('Interrupted before first replacement'); } });
+  const failure = await f.apply(interrupted);
+  assert.equal(failure.status, 400);
+  assert.deepEqual((await failure.json()).writtenFiles, []);
+  const record = await readFile(f.checkpoint, 'utf8');
+  await interrupted.server.close();
+  const resumed = await f.open();
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'not-applied');
+  await writeFile(missing, '{ invalid json');
+  assert.equal((await resumed.state()).batchCheckpointStatus, 'catalogs-changed');
+  await rm(missing);
+  const { revision, planId } = await f.preview(resumed, true);
+  const result = await resumed.post('batch-apply', { revision, planId, resume: true });
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).writtenFiles, ['ko/common.json', 'ko/help.json']);
+  assert.deepEqual(JSON.parse(await readFile(missing, 'utf8')), { label: '도움말' });
+  assert.equal(await readFile(f.checkpoint, 'utf8'), record);
+  assert.equal((await resumed.state()).batchApprovalCount, 2);
+});
+
+test('resuming preserves the original key order when a later workfile supplies an edited duplicate', async t => {
+  const f = await batchCheckpointFixture(t);
+  await f.server.close();
+  await writeFile(path.join(f.localesDir, 'en/help.json'), '{"label":"Help","hint":"Hint"}');
+  const baseline = createReviewBaseline(await inspectCatalogs(f.localesDir), 'en');
+  const workFile = path.join(f.root, 'work.json');
+  const work = JSON.parse(await readFile(workFile, 'utf8'));
+  const label = work.entries[1];
+  const hint = { ...label, id: 'hint', source: 'Hint', sourceHash: baseline.messages['help:hint'], translation: '힌트' };
+  await writeFile(workFile, JSON.stringify({ ...work, entries: [work.entries[0], { ...label, translation: null }, hint] }));
+  await writeFile(path.join(f.root, 'later.json'), JSON.stringify({ ...work, entries: [label] }));
+  await writeFile(path.join(f.root, 'batch.json'), JSON.stringify({ format: 'saylo-translation-batch/v1',
+    files: [{ file: 'work.json' }, { file: 'later.json' }] }));
+
+  let writes = 0;
+  const options = { batchSelectionFile: undefined };
+  const interrupted = await f.open({ ...options, replaceBatchImport(...args) {
+    if (++writes === 2) throw new Error('Interrupted before the help catalog');
+    return replaceGenerated(...args);
+  } });
+  const failure = await f.apply(interrupted);
+  assert.equal(failure.status, 400);
+  assert.deepEqual((await failure.json()).writtenFiles, ['ko/common.json']);
+  await interrupted.server.close();
+  const resumed = await f.open(options);
+  const remaining = await f.preview(resumed, true);
+  assert.equal(remaining.blocked, false);
+  const applied = await resumed.post('batch-apply', { revision: remaining.revision, planId: remaining.planId, resume: true });
+  assert.equal(applied.status, 200);
+  assert.equal(await readFile(path.join(f.localesDir, 'ko/help.json'), 'utf8'), '{"label":"도움말","hint":"힌트"}');
+  assert.equal((await resumed.state()).batchApprovalCount, 3);
 });
 
 test('review preserves authorization, route, body and stale revision error precedence', async t => {

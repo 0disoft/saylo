@@ -30,7 +30,7 @@ import { createReviewRows, indexReviewRows, listReviewRows, reviewConflictVersio
 import type { ReviewRowCache } from './review-state.js';
 import { openReviewResolutions, reviewResolutionVersion } from './review-resolutions.js';
 import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resolutions.js';
-import { openReviewBatchCheckpoint, prepareBatchCheckpoint, recoverBatchCheckpoint } from './review-batch-checkpoint.js';
+import { canResumeBatch, openReviewBatchCheckpoint, planBatchResume, prepareBatchCheckpoint, recoverBatchCheckpoint } from './review-batch-checkpoint.js';
 import type { BatchInputDigest, BatchRecovery, ReviewBatchCheckpointSnapshot } from './review-batch-checkpoint.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
@@ -313,8 +313,15 @@ export async function startReviewServer(config: SayloProjectConfig,
     }
     if (batchAction) {
       requireRevision(body, current.revision);
-      const { workfiles, selection, fingerprint, relocations } = current.batch!;
-      const plan = planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
+      if (body.resume !== undefined && typeof body.resume !== 'boolean') throw new RequestError(400, 'Invalid batch resume option.');
+      const { workfiles, selection, fingerprint, relocations, checkpointFingerprint, inputDigests } = current.batch!;
+      const recovery = current.batchRecovery;
+      const resume = body.resume === true && canResumeBatch(recovery) ? recovery : undefined;
+      const previousCheckpoint = current.batchCheckpoint;
+      if (body.resume === true && (!resume || !previousCheckpoint?.source))
+        throw new RequestError(409, 'The batch checkpoint cannot be resumed. Refresh the review.');
+      const plan = resume ? planBatchResume(resume, previousCheckpoint!.source!, workfiles, current.inspection, current.report, config, selection)
+        : planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
       const planId = translationImportPlanId(plan, selection);
       if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
         planId, diff: createImportDiff(plan), ...(relocations.length ? { relocations } : {}) };
@@ -322,21 +329,29 @@ export async function startReviewServer(config: SayloProjectConfig,
         throw new RequestError(400, 'Preview the batch before applying it.');
       if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
       if (body.planId !== planId) throw new RequestError(409, 'Translation import plan changed. Generate a new preview before applying.');
-      const reviewed = fingerprint !== undefined && plan.report.changes.length > 0
+      const reviewed = !resume && fingerprint !== undefined && plan.report.changes.length > 0
         ? { fingerprint, work: workForBatchApproval(workfiles, plan.report, config.baseLocale) } : undefined;
       canQueryCachedView = false;
       try {
-        const savedCheckpoint = batchPersistence && reviewed && current.batch?.checkpointFingerprint ? await batchPersistence.write(
-          current.batchCheckpoint!, prepareBatchCheckpoint(plan, body.planId, current.batch.checkpointFingerprint, reviewed.work),
-          current.batch.inputDigests!, { signal }) : undefined;
+        const nextCheckpoint = batchPersistence && reviewed && checkpointFingerprint
+          ? prepareBatchCheckpoint(plan, body.planId, checkpointFingerprint, reviewed.work) : undefined;
+        let activeCheckpoint = previousCheckpoint;
+        const beforeCommit = batchPersistence && nextCheckpoint ? async () => {
+          activeCheckpoint = await batchPersistence.write(previousCheckpoint!, nextCheckpoint, inputDigests!, { signal });
+        } : undefined;
+        const pendingFiles = new Set(resume ? plan.files.map(file => file.file) : []);
+        const unchangedGuards = resume?.guards.filter(guard => !pendingFiles.has(guard.file));
         const registry = current.ledger.managed?.registry;
-        const assertInputs = savedCheckpoint && batchPersistence ? () => {
-          batchPersistence.assertCurrent(savedCheckpoint.source, signal);
-          batchPersistence.assertInputs(current.batch!.inputDigests!, signal);
+        const assertInputs = () => {
+          if (batchPersistence && (resume || nextCheckpoint)) {
+            batchPersistence.assertCurrent(activeCheckpoint!.source, signal);
+            batchPersistence.assertInputs(inputDigests!, signal);
+          }
           registry?.assertCurrent(signal);
-        } : registry && (() => registry.assertCurrent(signal));
+          if (unchangedGuards) assertCurrent(plan.root, unchangedGuards, signal);
+        };
         const result = await applyTranslationImport(plan, { signal, expectPlan: body.planId,
-          ...(assertInputs ? { assertInputs } : {}), ...(selection ? { selection } : {}),
+          assertInputs, ...(beforeCommit ? { beforeCommit } : {}), ...(selection ? { selection } : {}),
           ...(options.replaceBatchImport ? { replace: options.replaceBatchImport } : {}) });
         if (!batchPersistence) appliedBatch = reviewed;
         return relocations.length ? { ...result, relocations } : result;

@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { openLocalReviewRecord } from './review-record.js';
 import { workIdentity } from './catalog-work-selection.js';
+import { planTranslationImportBatch } from './catalog-import.js';
+import type { CatalogCheckReport } from './catalog-audit.js';
 import type { CatalogInspection } from './catalog-files.js';
-import type { TranslationImportPlan } from './catalog-import.js';
+import type { ImportGuard, TranslationImportPlan } from './catalog-import.js';
 import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
+import type { SayloProjectConfig } from './config.js';
 import type { ReviewWriteOptions } from './review-write.js';
 
 const format = 'saylo-review-batch-checkpoint/v1';
@@ -34,9 +37,21 @@ export interface BatchInputDigest {
   readonly sha256: string;
 }
 
+export interface ResumableBatch {
+  readonly status: 'not-applied' | 'partially-applied';
+  readonly work: TranslationWorkfile;
+  readonly guards: readonly ImportGuard[];
+  readonly pending: ReadonlyMap<string, BatchGuard>;
+}
+
 export type BatchRecovery =
-  | { readonly status: 'inputs-changed' | 'not-applied' | 'partially-applied' | 'catalogs-changed' }
-  | { readonly status: 'ready'; readonly work: TranslationWorkfile; readonly guards: readonly { file: string; source: string }[] };
+  | { readonly status: 'inputs-changed' | 'catalogs-changed' }
+  | { readonly status: 'ready'; readonly work: TranslationWorkfile; readonly guards: readonly ImportGuard[] }
+  | ResumableBatch;
+
+export function canResumeBatch(recovery: BatchRecovery | { readonly status: 'approved' } | undefined): recovery is ResumableBatch {
+  return recovery?.status === 'partially-applied' || recovery?.status === 'not-applied';
+}
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const sourceHash = (source: string | null) => source === null ? null : sha256(source);
@@ -74,26 +89,51 @@ export function recoverBatchCheckpoint(checkpoint: BatchCheckpoint, fingerprint:
   inspection: CatalogInspection, workfiles: readonly NamedTranslationWorkfile[], baseLocale: string): BatchRecovery {
   if (checkpoint.fingerprint !== fingerprint) return { status: 'inputs-changed' };
   const observed = new Map(inspection.files.map(file => [pathHash(inspection.root, file.file), file]));
-  const guards: { file: string; source: string }[] = [];
-  let written = 0, unwritten = 0;
+  const invalid = new Set(inspection.invalidCatalogs.map(file => pathHash(inspection.root, file.file)));
+  const guards: ImportGuard[] = [];
+  const pending = new Map<string, BatchGuard>();
+  let written = 0;
   for (const guard of checkpoint.guards) {
+    if (invalid.has(guard.pathHash)) return { status: 'catalogs-changed' };
     const file = observed.get(guard.pathHash);
     const actual = file === undefined ? null : sha256(file.source);
     if (actual !== guard.before && actual !== guard.after) return { status: 'catalogs-changed' };
     if (guard.before !== guard.after) {
       if (actual === guard.after) written++;
-      else unwritten++;
+      else pending.set(guard.pathHash, guard);
     }
     if (file) guards.push({ file: file.file, source: file.source });
   }
-  if (unwritten) return { status: written ? 'partially-applied' : 'not-applied' };
   const remaining = new Set(checkpoint.entries);
   const entries: TranslationWorkEntry[] = [];
   for (const { work } of workfiles) for (const { context, ...entry } of work.entries) {
     if (remaining.delete(entryHash(entry))) entries.push(entry);
   }
   if (remaining.size) return { status: 'inputs-changed' };
-  return { status: 'ready', guards, work: { format: 'saylo-translation-work/v1', baseLocale, entries } };
+  const work: TranslationWorkfile = { format: 'saylo-translation-work/v1', baseLocale, entries };
+  return pending.size ? { status: written ? 'partially-applied' : 'not-applied', guards, work, pending }
+    : { status: 'ready', guards, work };
+}
+
+export function planBatchResume(recovery: ResumableBatch, checkpointSource: string, workfiles: readonly NamedTranslationWorkfile[],
+  inspection: CatalogInspection, report: CatalogCheckReport, config: SayloProjectConfig, selection?: ReadonlySet<string>): TranslationImportPlan {
+  const identities = new Set(recovery.work.entries.map(workIdentity));
+  // Keep each identity's first occurrence so repeated proposals preserve the original JSON key order.
+  const checkpointWorkfiles = workfiles.map(({ file, work }) => ({ file,
+    work: { ...work, entries: work.entries.filter(entry => identities.has(workIdentity(entry))) },
+  }));
+  const plan = planTranslationImportBatch(inspection, report, config, checkpointWorkfiles, selection, sha256(checkpointSource));
+  if (plan.report.blocked) return plan;
+  const pendingMatch = plan.files.length === recovery.pending.size && plan.files.every(file => {
+    const pending = recovery.pending.get(pathHash(plan.root, file.file));
+    return pending !== undefined && pending.before === sourceHash(file.source) && pending.after === sha256(file.nextSource);
+  });
+  if (!pendingMatch) return { ...plan, files: [], report: { ...plan.report, blocked: true, changes: [], diagnostics: [
+    { code: 'BATCH_CHECKPOINT_CHANGED', message: 'The pending edits differ from the checkpoint. Refresh the batch before applying.' },
+  ] } };
+  const guards = new Map(recovery.guards.map(guard => [guard.file, guard]));
+  for (const guard of plan.guards) guards.set(guard.file, guard);
+  return { ...plan, guards: [...guards.values()] };
 }
 
 export async function openReviewBatchCheckpoint(file: string, config: { localesDir: string; baseLocale: string }, manifest: string,

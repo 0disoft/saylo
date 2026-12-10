@@ -36,7 +36,7 @@ For multiple plain XLIFF files with separate checkpoints, start the editor with 
 saylo review --batch-manifest exchange/batch.json --selection assigned.json
 ```
 
-After **Apply preview**, the panel lists the applied messages and written catalog files. Enter a reviewer and select **Approve applied translations** to record only messages changed by the latest successful apply in that session. Saylo checks the workfiles and their checkpoints again and verifies the current source and saved target before writing the approval ledger. If an apply stops partway through, refresh and preview the remaining edits. Already-written messages can be approved individually in the translation queue.
+After **Apply preview**, the panel lists the applied messages and written catalog files. Enter a reviewer and select **Approve applied translations** to record the applied messages. Saylo checks the workfiles and their checkpoints again and verifies the current source and saved target before writing the approval ledger.
 
 To hand an applied batch to another local reviewer or resume after restarting, reuse the same manifest, optional selection and checkpoint path.
 
@@ -44,6 +44,10 @@ To hand an applied batch to another local reviewer or resume after restarting, r
 saylo review --batch-manifest exchange/batch.json --selection assigned.json --batch-checkpoint review-batch.json
 ```
 
-Use a separate JSON file outside the locales directory and keep it with the review project. On apply, Saylo records fingerprints of the previewed plan, work inputs, affected entries and guarded catalog files before writing catalogs. After restart, approval is available only when those same inputs and the complete expected catalog writes still match. Approval still requires a reviewer and an explicit action. After an approval already reached the ledger, the editor shows that it was recorded.
+Use a separate JSON file outside the locales directory and keep it with the review project. On apply, Saylo records fingerprints of the previewed plan, work inputs, affected entries and guarded catalog files before writing catalogs. If an apply stops, select **Preview remaining changes**, review the diff and select **Apply remaining changes**. Saylo checks the original work inputs and the exact before and after content of the affected catalogs. Files already saved are left in place, and the original checkpoint still tracks all messages in the batch.
 
-Changed inputs or catalogs disable recovered batch approval. If a write stops partway through, the editor reports the incomplete apply. Preview and apply the remaining work again, and review previously saved messages individually. A session started without `--batch-checkpoint` keeps batch approval in memory.
+Once all expected writes match, **Approve applied translations** covers the whole checkpointed batch, including messages saved before the interruption. Approval requires a reviewer and an explicit action. The editor shows when approval was already recorded. If inputs or catalogs differ from the checkpoint, the editor blocks recovery.
+
+If Saylo reports an import lock after a process crash, confirm that the recorded process has stopped before removing `.saylo-import.lock` from the locales directory. Then preview the remaining changes again.
+
+A session started without `--batch-checkpoint` keeps approval for the latest successful apply in memory. After an interruption in that mode, refresh and preview the remaining edits. Already-written messages can be approved individually in the translation queue.

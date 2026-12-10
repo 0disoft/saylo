@@ -17,7 +17,7 @@ export async function runReview(args: readonly string[]): Promise<void> {
       + '  --file <workfile>      Compare JSON, PO or XLIFF drafts with current catalogs.\n'
       + '  --batch-file <workfile>  Preview and apply a batch from disk. Repeat for each workfile.\n'
       + '  --batch-manifest <file.json>  Preview, apply and approve an explicit batch with optional XLIFF checkpoints.\n'
-      + '  --batch-checkpoint <file.json>  Resume approval of an applied manifest batch after restarting review.\n'
+      + '  --batch-checkpoint <file.json>  Resume an interrupted manifest batch or approve it after restarting review.\n'
       + '  --selection <file.json>  Limit the batch to an assigned selection.\n'
       + '  --key-usage <file.json>  Show locations from Vite key usage analysis.\n'
       + '  --resolutions <file.json>  Resume conflict decisions for the given --file across review runs.\n'

@@ -45,6 +45,7 @@ async function request(path,body,signal,send=fetch){
 }
 const editable=()=>!!selected&&selected.editable!==false;
 const importedDraft=()=>selected?.workDraft;
+const canResumeBatch=()=>['partially-applied','not-applied'].includes(state?.batchCheckpointStatus);
 function controls(){for(const id of ['validate','save','draft'])element(id).disabled=busy||!editable();
  element('approve').disabled=busy||!editable()||dirty||selected.originalTranslation===null||!!selected.conflict;
  element('use-draft').disabled=busy||!editable()||typeof importedDraft()!=='string';
@@ -55,12 +56,14 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch').hidden=state?.batchAvailable!==true;
  element('batch-preview').disabled=busy||state?.batchAvailable!==true;
  element('batch-apply').disabled=busy||dirty||!batchPreview||batchPreview.revision!==state?.revision;
+ element('batch-preview').textContent=canResumeBatch()?'Preview remaining changes':'Preview batch';
+ element('batch-apply').textContent=batchPreview?.resume?'Apply remaining changes':'Apply preview';
  const checkpointStatus={
   'ready':'The applied batch is ready for approval.',
   'approved':'These translations are already approved.',
   'inputs-changed':'Batch inputs changed. Preview the current batch before applying.',
-  'not-applied':'The checkpoint exists, but its catalog changes have not been applied.',
-  'partially-applied':'Only part of the batch was applied. Preview the remaining changes.',
+  'not-applied':'The reviewed batch is ready to resume. Preview its remaining changes.',
+  'partially-applied':'Part of the batch was saved. Preview its remaining changes.',
   'catalogs-changed':'Catalogs differ from the checkpoint. Refresh the work before approval.'
  }[state?.batchCheckpointStatus];
  element('batch-checkpoint-status').textContent=checkpointStatus??'';
@@ -136,10 +139,10 @@ function clearBatch(message){
 }
 async function batchAction(apply){
  if(busy||!state?.batchAvailable||apply&&(dirty||!batchPreview||batchPreview.revision!==state.revision))return;
- const revision=state.revision,planId=batchPreview?.planId;
+ const revision=state.revision,planId=batchPreview?.planId,resume=apply?batchPreview.resume:canResumeBatch();
  busy=true;clearTimeout(searchTimer);cancelRead();clearBatch(apply?'Applying batch…':'Preparing preview…');controls();
  try{
- const result=await request(apply?'batch-apply':'batch-preview',{revision,...(apply?{planId}:{})});
+ const result=await request(apply?'batch-apply':'batch-preview',{revision,...(apply?{planId}:{}),...(resume?{resume:true}:{})});
  const moves=(result.relocations??[]).map(move=>move.locale+' '+move.from+' → '+move.to);
  if(apply){
  clearBatch('Applied '+result.changes.length+' translation(s) to '+result.writtenFiles.length+' file(s).');
@@ -150,10 +153,10 @@ async function batchAction(apply){
  }
  if(state.revision!==result.revision){clearBatch('Catalogs or workfiles changed. Preview again.');return;}
  if(result.blocked){clearBatch([...moves,...result.diagnostics.map(issue=>issue.code+': '+issue.message)].join('\\n'));return;}
- if(result.planId&&result.changes.length)batchPreview={revision:result.revision,planId:result.planId};
+ if(result.planId&&result.changes.length)batchPreview={revision:result.revision,planId:result.planId,resume};
  element('batch-status').textContent=[result.changes.length+' translation change(s).',...moves].join('\\n');
  element('batch-diff').textContent=result.diff??'';element('batch-diff').hidden=!result.diff;
- }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
+ }catch(error){clearBatch(String(error)+' Preview again before retrying.');if(apply)await load({preserveSelection:true});}
  finally{busy=false;controls();}
 }
 async function approveBatch(){
