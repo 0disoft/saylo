@@ -23,6 +23,8 @@ export default defineNuxtConfig({
       baseLocale: 'en',
       initialNamespaces: ['common'],
       routeCatalogScopes: { shared: ['common'], routes: { '/about': ['about'] } },
+      emitCatalogRelease: process.env.SAYLO_NUXT_HTTP_CATALOGS === '1',
+      catalogReleaseFormat: 'v3',
     })],
   },
 });

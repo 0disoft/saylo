@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyNuxtRemoteCatalogs } from './pack-fixtures/nuxt-remote.mjs';
 import { repository } from './release-check.mjs';
 import { copyVerifiedTarballs } from './pack-tarballs.mjs';
 
@@ -15,7 +16,8 @@ const { values } = parseArgs({ options: { 'tarballs-dir': { type: 'string' }, br
 assert.ok(values['tarballs-dir'], 'Supply --tarballs-dir with the verified Saylo artifact directory.');
 const npm = process.env.npm_execpath;
 assert.ok(npm, 'Run through npm run verify:pack:nuxt.');
-const env = { ...process.env, NODE_PATH: '', NUXT_TELEMETRY_DISABLED: '1', SAYLO_NUXT_PREFIX_ROUTES: '1' };
+const env = { ...process.env, NODE_PATH: '', NUXT_TELEMETRY_DISABLED: '1', SAYLO_NUXT_PREFIX_ROUTES: '1',
+  SAYLO_NUXT_HTTP_CATALOGS: '1', SAYLO_CATALOG_RELEASE_POINTER: '' };
 const exec = promisify(execFile);
 const browsers = values.browser ? [values.browser] : process.platform === 'win32' ? [
   path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
@@ -41,6 +43,47 @@ async function runNpm(...args) {
   }
 }
 
+async function stopNuxt() {
+  if (server?.exitCode === null && server.signalCode === null) server.kill();
+  await finished;
+}
+
+async function startNuxt(pointerUrl = '') {
+  await stopNuxt();
+  const socket = createServer();
+  const port = await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.listen(0, '127.0.0.1', () => resolve(socket.address().port));
+  });
+  await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
+  const origin = 'http://127.0.0.1:' + port;
+  server = spawn(process.execPath, ['.output/server/index.mjs'], { cwd: app, windowsHide: true, env: { ...env,
+    NITRO_HOST: '127.0.0.1', NITRO_PORT: String(port), SAYLO_CATALOG_RELEASE_POINTER: pointerUrl } });
+  finished = new Promise(resolve => {
+    server.once('exit', resolve);
+    server.once('error', error => { serverLog += error.message; resolve(); });
+  });
+  for (const channel of [server.stdout, server.stderr]) channel.on('data', bytes => { serverLog = (serverLog + bytes).slice(-20_000); });
+  const until = Date.now() + 20_000;
+  while (Date.now() < until && server.exitCode === null && server.signalCode === null) {
+    const ready = await fetch(origin, { signal: AbortSignal.timeout(1_000) })
+      .then(response => { void response.body?.cancel().catch(() => {}); return response.ok; }, () => false);
+    if (ready) return origin;
+    await delay(150);
+  }
+  throw new Error('Nuxt server did not respond.');
+}
+
+async function verifySSR(origin, url, heading, scope, releaseId = null) {
+  const response = await fetch(origin + url, { signal: AbortSignal.timeout(5_000) });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-saylo-disposed'), '1');
+  assert.equal(response.headers.get('x-saylo-scope'), scope);
+  assert.equal(response.headers.get('x-saylo-release'), releaseId);
+  assert.match(await response.text(), heading);
+  return response.headers;
+}
+
 try {
   await mkdir(packsDir);
   const packs = await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packsDir, values['manifest-sha256']);
@@ -60,15 +103,18 @@ export default defineNuxtPlugin({
   dependsOn: ['saylo'],
   setup(app) {
     const instance = app.$saylo;
+    const release = instance.getRevisionBootSnapshot?.().releaseId;
     if (import.meta.server) {
       const event = useRequestEvent();
       setResponseHeader(event, 'x-saylo-scope', [...new Set(instance.getBootSnapshot().catalogOutcomes.map(entry => entry.key.namespace))].sort().join(','));
+      if (release) setResponseHeader(event, 'x-saylo-release', release);
       instance.onDispose(() => setResponseHeader(event, 'x-saylo-disposed', '1'));
     } else {
       const reflectScope = snapshot => { document.documentElement.dataset.scope = [...snapshot.loadedNamespaces].sort().join(','); };
       const unsubscribe = instance.subscribe(reflectScope);
       app.hook('app:mounted', () => {
         reflectScope(instance.getSnapshot());
+        if (release) document.documentElement.dataset.release = release;
         document.documentElement.dataset.ready = '1';
       });
       instance.onDispose(() => { unsubscribe(); document.documentElement.dataset.disposed = '1'; });
@@ -86,42 +132,14 @@ export default defineNuxtPlugin({
     assert.equal(JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8')).version, pack.version);
   }
   console.log((await runNpm('run', 'build')).trim());
-  const socket = createServer();
-  const port = await new Promise((resolve, reject) => {
-    socket.once('error', reject);
-    socket.listen(0, '127.0.0.1', () => resolve(socket.address().port));
-  });
-  await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
-  const origin = 'http://127.0.0.1:' + port;
-  server = spawn(process.execPath, ['.output/server/index.mjs'], { cwd: app, windowsHide: true, env: { ...env,
-    NITRO_HOST: '127.0.0.1', NITRO_PORT: String(port) } });
-  finished = new Promise(resolve => {
-    server.once('exit', resolve);
-    server.once('error', error => { serverLog += error.message; resolve(); });
-  });
-  for (const channel of [server.stdout, server.stderr]) channel.on('data', bytes => { serverLog = (serverLog + bytes).slice(-20_000); });
-  const until = Date.now() + 20_000;
-  let listening = false;
-  while (!listening && Date.now() < until && server.exitCode === null) {
-    listening = await fetch(origin, { signal: AbortSignal.timeout(1_000) })
-      .then(response => { void response.body?.cancel().catch(() => {}); return response.ok; }, () => false);
-    if (!listening) await delay(150);
-  }
-  assert.ok(listening, 'Nuxt server did not respond.');
+  const origin = await startNuxt();
   await Promise.all(Array.from({ length: 4 }, () => Promise.all([
-    verifySSR('/?lang=en', /<h1>Hello from Nuxt<\/h1>/, 'common'),
-    verifySSR('/about?lang=fr', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
-    verifySSR('/fr?lang=en', /<h1>Bonjour depuis Nuxt<\/h1>/, 'common'),
-    verifySSR('/en/about?lang=fr', /<h1>About Saylo<\/h1>/, 'about,common'),
-    verifySSR('/fr/about/', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
+    verifySSR(origin, '/?lang=en', /<h1>Hello from Nuxt<\/h1>/, 'common'),
+    verifySSR(origin, '/about?lang=fr', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
+    verifySSR(origin, '/fr?lang=en', /<h1>Bonjour depuis Nuxt<\/h1>/, 'common'),
+    verifySSR(origin, '/en/about?lang=fr', /<h1>About Saylo<\/h1>/, 'about,common'),
+    verifySSR(origin, '/fr/about/', /<h1>À propos de Saylo<\/h1>/, 'about,common'),
   ])));
-  async function verifySSR(url, heading, scope) {
-    const response = await fetch(origin + url, { signal: AbortSignal.timeout(5_000) });
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('x-saylo-disposed'), '1');
-    assert.equal(response.headers.get('x-saylo-scope'), scope);
-    assert.match(await response.text(), heading);
-  }
   console.log('[pack:nuxt] Concurrent en/fr SSR, query and prefix route scopes, and per-request disposal passed.');
 
   const { chromium } = await import(pathToFileURL(path.join(modules, 'playwright-core', 'index.mjs')));
@@ -169,14 +187,17 @@ export default defineNuxtPlugin({
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   await page.waitForSelector('html[data-disposed="1"]');
   assert.deepEqual(problems, []);
+  await page.close();
   console.log('[pack:nuxt] Chromium hydration, query and prefix navigation, history, route scopes and disposal passed.');
+
+  await verifyNuxtRemoteCatalogs({ app, root, modules, browser, startNuxt, verifySSR });
 } catch (error) {
   if (serverLog) console.error(serverLog);
   throw error;
 } finally {
   try { await browser?.close(); }
   finally {
-    if (server?.exitCode === null) { server.kill(); await finished; }
+    await stopNuxt();
     await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
   }
 }

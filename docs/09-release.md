@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.27.0 --tag latest
+npm run release:check -- --version 1.28.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.27.0` |
+| `version` | Exact committed version string. Default `1.28.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
@@ -116,6 +116,8 @@ In the local run on 2026-10-12, the alpha.5 candidate reconciled all 937 inputs 
 ### Nuxt consumer profile
 
 Add `--nuxt` when validating a candidate or release to run Nuxt 4 production SSR and Chromium against the same tarballs as the standard checks. The Nuxt consumer checks the expected manifest SHA-256 before copying any packages. A successful run produces `release-nuxt-verification.json` alongside the existing release record, and candidate verification copies both records and saves the Nuxt log.
+
+The profile covers bundled catalog routing and the optional v3 HTTP deployment on Nitro's Node server. It checks concurrent English and French SSR, hydration after a promotion, pinned browser navigation, incomplete uploads and rollback. [Nuxt example](../examples/nuxt/README.md#remote-catalogs).
 
 ```sh
 npm run release:candidate:verify -- --candidate "$CANDIDATE_DIR" --nuxt

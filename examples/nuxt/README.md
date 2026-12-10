@@ -31,9 +31,24 @@ In PowerShell, set `$env:SAYLO_NUXT_PREFIX_ROUTES = '1'` before running `npm run
 
 The packaged consumer tests both URL styles, including conflicting locale values, direct SSR, client navigation and history. Use the `--nuxt` release profile to include this consumer and its evidence in a common verification run. [Release verification](../../docs/09-release.md#nuxt-consumer-profile)
 
+## Remote catalogs
+
+To deploy translations independently of the Nuxt app, enable v3 release output when building, then set a trusted deployment pointer URL when launching the Nitro Node server.
+
+```sh
+SAYLO_NUXT_HTTP_CATALOGS=1 npm run build
+SAYLO_CATALOG_RELEASE_POINTER=https://catalog.example.com/current.json node .output/server/index.mjs
+```
+
+In PowerShell, set `$env:SAYLO_NUXT_HTTP_CATALOGS = '1'` before the build and `$env:SAYLO_CATALOG_RELEASE_POINTER = 'https://catalog.example.com/current.json'` before launching the server. Use a production build for this profile. Runs without a pointer use bundled catalogs.
+
+Save `.nuxt/dist/client/saylo-catalogs/contract.json` from the build. Generate updates with `writeCatalogRelease({ localesDir: 'locales', outDir: 'catalog-output', contract, releaseFormat: 'v3' })`. The generated seed is in the same Vite output directory as the contract. Upload the release manifests and shared blobs to the pointer origin, permit CORS reads from the app origin, and serve `current.json` without caching. Use the standard promotion and rollback commands with the saved contract. Keep previous artifacts available for browsers that opened the site before the pointer changed. [HTTP catalog deployment and promotion](../../docs/http-catalog-releases.md)
+
+The server checks the pointer before choosing a release for each request and keeps the latest verified v3 release in memory. If the pointer is unavailable or leads to an incomplete or older-format release, the server serves its last verified v3 release. When a process has yet to verify one, it serves bundled catalogs. The HTML response uses `Cache-Control: no-store` in remote mode. The browser gets the selected manifest URL and the request's boot snapshot, so a promotion or rollback takes effect on a fresh SSR request while open pages continue to load their pinned revision.
+
 ## Integrating in an existing app
 
 - Add the Vite plugin to [nuxt.config.mjs](nuxt.config.mjs). Declare shared and per-route catalog namespaces once. The server plugin and client route middleware use the same resolver in [app/saylo.mjs](app/saylo.mjs). Adapt the pathname and locale resolution to your app's routes and negotiation.
 - Use `prepareRequestI18n` in the server plugin to resolve the requested route, create its instance, and serialize its boot snapshot. Put the returned boot string in Nuxt's `useState` payload and register `dispose` with the render and error lifecycle. [Server plugin](app/plugins/saylo.server.js) · [Nuxt state management](https://nuxt.com/docs/4.x/getting-started/state-management)
 - Decode that payload and create the browser instance before mount in [saylo.client.js](app/plugins/saylo.client.js). Keep it through client-side routing and dispose it on app unmount or when leaving the page. A persisted page retains its instance for back/forward cache restoration.
-- Update scopes and locale from client navigation in [saylo.global.js](app/middleware/saylo.global.js). Initial hydration uses the server snapshot. The example uses English and French at the root of a site. Locale cookies, localized SEO metadata and the live catalog transport are application integration choices outside this pilot.
+- Update scopes and locale from client navigation in [saylo.global.js](app/middleware/saylo.global.js). Initial hydration uses the server snapshot. The example uses English and French at the root of a site. Locale cookies and localized SEO metadata depend on the app's routing policy.
