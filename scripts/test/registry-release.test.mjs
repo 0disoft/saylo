@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { approvedRegistryRelease, readApprovedRegistryTarball, verifyRegistryVersion } from '../registry-release.mjs';
+import { approvedRegistryRelease, readApprovedRegistryTarball, verifyPublishedRegistryRelease,
+  verifyRegistryVersion } from '../registry-release.mjs';
 
 test('historical registry verification follows approved bytes after alpha moves', async () => {
   const packs = await approvedRegistryRelease('0.1.0-alpha.1');
@@ -77,4 +78,76 @@ test('public npm retry stops after four requests and never retries inconsistent 
     async request() { return ++attempts === 1 ? packument() : new Response('different bytes'); }, wait,
   }), /downloaded tarball integrity differs/);
   assert.equal(attempts, 2);
+});
+
+const taggedPackument = (tagVersion = pack.version, version = entry) => Response.json({
+  'dist-tags': { latest: tagVersion }, versions: { [pack.version]: version },
+});
+
+test('post-publication verification waits for the tag and tarball without rechecking confirmed packages', async () => {
+  const other = { ...pack, name: '@0disoft/saylo-vue' };
+  const otherUrl = url.replaceAll('saylo-core', 'saylo-vue');
+  const coreMetadata = registry + '/%400disoft%2Fsaylo-core';
+  const vueMetadata = registry + '/%400disoft%2Fsaylo-vue';
+  const responses = new Map([
+    [coreMetadata, [taggedPackument('1.8.0'), taggedPackument(), taggedPackument()]],
+    [url, [new Response(null, { status: 404 }), new Response(content)]],
+    [vueMetadata, [taggedPackument(other.version, { ...entry, dist: { ...entry.dist, tarball: otherUrl } })]],
+    [otherUrl, [new Response(content)]],
+  ]);
+  const updates = [], waits = [];
+  const results = await verifyPublishedRegistryRelease([pack, other], 'latest', {
+    async request(address, options) {
+      assert.equal(options.cache, 'no-cache');
+      assert.ok(options.signal instanceof AbortSignal);
+      const response = responses.get(address)?.shift();
+      assert.ok(response, address);
+      return response;
+    },
+    async wait(ms) { waits.push(ms); },
+    onPackage(update) { updates.push(update); },
+  });
+  assert.deepEqual(results, [pack, other].map(({ name }) => ({ name, status: 'verified' })));
+  assert.deepEqual(waits, [1000, 2000]);
+  assert.deepEqual(updates.filter(update => update.name === pack.name).map(update => update.status), ['waiting', 'waiting', 'verified']);
+  assert.ok(updates.some(update => update.message?.includes('dist-tag latest')));
+  assert.ok(updates.some(update => update.message?.includes('HTTP 404')));
+});
+
+test('a publication deadline cancels an in-flight registry read and distinguishes it from tampering', async () => {
+  const other = { ...pack, name: '@0disoft/saylo-vue' };
+  const deadline = new AbortController();
+  let downloads = 0;
+  const results = await verifyPublishedRegistryRelease([pack, other], 'latest', {
+    signal: deadline.signal,
+    async request(address, { signal }) {
+      if (address === url) {
+        downloads++;
+        return new Response('tampered bytes');
+      }
+      if (address.endsWith('saylo-core')) return taggedPackument();
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+    onPackage({ status }) {
+      if (status === 'failed') deadline.abort(new DOMException('Test deadline', 'TimeoutError'));
+    },
+  });
+  assert.equal(downloads, 1);
+  assert.equal(results[0].status, 'failed');
+  assert.match(results[0].message, /downloaded tarball integrity differs/);
+  assert.equal(results[1].status, 'unconfirmed');
+});
+
+test('a stale dist-tag cannot mask an approved version with different integrity', async () => {
+  const [result] = await verifyPublishedRegistryRelease([pack], 'latest', {
+    async request(address) {
+      assert.notEqual(address, url);
+      return taggedPackument('1.8.0', { ...entry, dist: { ...entry.dist, integrity: 'different' } });
+    },
+    async wait() { assert.fail('A metadata integrity mismatch must never be retried.'); },
+  });
+  assert.equal(result.status, 'failed');
+  assert.match(result.message, /published bytes differ/);
 });

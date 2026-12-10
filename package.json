@@ -58,6 +58,7 @@
     "release:pack": "npm run build && node scripts/pack-smoke.mjs --save-release",
     "release:verify-artifacts": "node scripts/verify-release-artifacts.mjs",
     "release:publish": "node scripts/release-publish.mjs",
+    "release:verify-published": "node scripts/verify-published-release.mjs",
     "release:oidc": "node scripts/verify-oidc.mjs",
     "verify:registry:alpha4": "node scripts/pack-smoke.mjs --registry --registry-version 0.1.0-alpha.4",
     "verify:registry:sveltekit:alpha4": "node scripts/pack-sveltekit.mjs --registry-version 0.1.0-alpha.4",

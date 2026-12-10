@@ -6,7 +6,7 @@ on:
       version:
         description: Exact version already committed in all packages
         required: true
-        default: 1.19.0
+        default: 1.20.0
         type: string
       dist_tag:
         description: npm distribution tag
@@ -105,3 +105,11 @@ jobs:
           if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
           if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
           npm run release:publish -- "${args[@]}"
+      - name: Verify published artifacts on public npm
+        if: inputs.publish
+        timeout-minutes: 3
+        run: |
+          args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG")
+          if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
+          npm run release:verify-published -- "${args[@]}"

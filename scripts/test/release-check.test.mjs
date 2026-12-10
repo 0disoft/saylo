@@ -30,6 +30,11 @@ test('explicit distribution tags still reject incompatible release versions', ()
     { version: '0.1.0', tag: 'latest', publish: false, nuxt: true, astro: true });
   assert.throws(() => releaseInput(['--version', '0.1.0', '--tag', 'alpha']),
     /Stable releases cannot use alpha/);
+  assert.throws(() => releaseInput(['--version', '1.20.0', '--tarballs-dir', 'artifacts']), /Unknown argument/);
+  assert.equal(releaseInput(['--version', '1.20.0', '--tarballs-dir', 'artifacts'],
+    { allowTarballsDir: true }).tarballsDir, 'artifacts');
+  assert.throws(() => releaseInput(['--version', '1.20.0', '--tarballs-dir', '--publish'],
+    { allowTarballsDir: true }), /Supply a directory/);
   assert.throws(() => releaseInput(['--version', '0.1.0-alpha.9', '--tag', 'latest']),
     /Prereleases cannot use latest/);
 });
