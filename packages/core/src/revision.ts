@@ -1,4 +1,4 @@
-import { createBootSnapshot, decodeBootSnapshot, serializeBootSnapshot } from './boot.js';
+import { createBootSnapshot, decodeBootPayload, serializeBootSnapshot } from './boot.js';
 import type { BootSnapshot } from './boot.js';
 import { createI18n } from './i18n.js';
 import { CatalogLoadError, I18nDisposedError } from './loading-errors.js';
@@ -61,7 +61,7 @@ export function decodeRevisionBootSnapshot(input: string): RevisionBootSnapshot 
   try {
     const value = JSON.parse(input) as RevisionBootSnapshot;
     if (value?.format !== bootFormat || !Array.isArray(value.namespaces)) throw badBoot();
-    return revisionBoot(value.releaseId, value.contractId, decodeBootSnapshot(JSON.stringify(value.snapshot)), value.namespaces);
+    return revisionBoot(value.releaseId, value.contractId, decodeBootPayload(value.snapshot), value.namespaces);
   } catch (cause) {
     throw new CatalogLoadError('INVALID_REVISION_BOOT', 'Unable to decode the revision boot snapshot.', { cause });
   }

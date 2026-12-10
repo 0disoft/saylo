@@ -88,14 +88,25 @@ export function serializeBootSnapshot(snapshot: BootSnapshot, options: { readonl
 }
 
 export function decodeBootSnapshot(json: string): BootSnapshot {
+  let input: unknown;
+  try { input = JSON.parse(json); }
+  catch (cause) { throw invalidBootPayload(cause); }
+  return decodeBootPayload(input);
+}
+
+function invalidBootPayload(cause: unknown) {
+  return new CatalogLoadError('INVALID_BOOT', 'Unable to decode Saylo boot snapshot.', { cause });
+}
+
+export function decodeBootPayload(value: unknown): BootSnapshot {
   try {
-    const input = JSON.parse(json);
-    if (input?.format !== 'saylo-boot-v2') return validateBootSnapshot(input as BootSnapshot);
+    const input = value as BootSnapshot | (BootSnapshotInput & { readonly format: 'saylo-boot-v2' });
+    if (input?.format !== 'saylo-boot-v2') return validateBootSnapshot(input);
     if (!Array.isArray(input.catalogOutcomes) || Object.hasOwn(input, 'baseSchemas')) throw new Error('Invalid compact boot structure.');
     return createBootSnapshot({ ...input, catalogOutcomes: input.catalogOutcomes.map((outcome: CatalogOutcome) =>
       outcome?.status === 'present' ? { ...outcome, catalog: decodeCatalog(outcome.catalog as unknown as CompactCatalog) } : outcome) });
   }
-  catch (cause) { throw new CatalogLoadError('INVALID_BOOT', 'Unable to decode Saylo boot snapshot.', { cause }); }
+  catch (cause) { throw invalidBootPayload(cause); }
 }
 
 export function validateBootSnapshot(input: BootSnapshot): BootSnapshot {

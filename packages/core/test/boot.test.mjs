@@ -3,7 +3,7 @@ import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { I18nDisposedError, UnknownMessageError, createBaseSchema, createBootSnapshot, createI18n, createRevisionI18n, createServerI18n,
   decodeBootSnapshot, parseCatalog, serializeBootSnapshot, validateCatalogManifest } from '@0disoft/saylo-core';
-import { decodeRevisionBootSnapshot, prepareRequestBoot, prepareRequestI18n } from '@0disoft/saylo-core/runtime';
+import { decodeRevisionBootSnapshot, prepareRequestBoot, prepareRequestI18n, serializeRevisionBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { validateBootSnapshot } from '../dist/boot.js';
 import { freeze } from '../dist/diagnostics.js';
 import { scheduler } from '../../../scripts/test/helpers/scheduler.mjs';
@@ -171,7 +171,7 @@ test('request preparation isolates locale, route and lifetime for concurrent cal
   await assert.rejects(home.instance.refresh(), I18nDisposedError);
 });
 
-test('request boot keeps revisions pinned and the opened namespace scope exact', async () => {
+test('request boot keeps revisions pinned and the opened namespace scope exact', async t => {
   const { source } = fixture();
   const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
   const scopedSource = names => ({
@@ -193,12 +193,19 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
   assert.equal(prepared.format, 'revision');
   assert.equal(prepared.locale, 'en');
   assert.deepEqual(scopes, [['demo']]);
+  const parse = t.mock.method(JSON, 'parse');
   const boot = decodeRevisionBootSnapshot(prepared.boot);
+  assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]), [prepared.boot]);
+  parse.mock.restore();
   assert.equal(boot.releaseId, releaseId);
   assert.equal(boot.contractId, contractId);
   assert.deepEqual(boot.namespaces, ['demo', 'help']);
   assert.deepEqual(boot.snapshot.loadedNamespaces, ['demo']);
   const serialized = JSON.parse(prepared.boot);
+  const legacySnapshot = serializeBootSnapshot(boot.snapshot);
+  const legacy = decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, snapshot: JSON.parse(legacySnapshot) }));
+  assert.deepEqual(legacy.snapshot, decodeBootSnapshot(legacySnapshot));
+  assert.equal(serializeRevisionBootSnapshot(legacy), prepared.boot);
   for (const namespaces of [['demo', 'demo'], ['demo', '../help'], ['help']])
     assert.throws(() => decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, namespaces })), { code: 'INVALID_REVISION_BOOT' });
 });
