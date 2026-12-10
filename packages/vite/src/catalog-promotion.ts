@@ -22,7 +22,7 @@ import { readTransitionContractIds, requireFutureRetention, validateCatalogTrans
   validateCatalogTransitionReceipt } from './catalog-transition-plan.js';
 import type { CatalogTransitionIntent, CatalogTransitionPlan, CatalogTransitionReceipt } from './catalog-transition-plan.js';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest as assertManifest,
-  samePointer, stalePointer as stale } from './catalog-promotion-pointer.js';
+  readPromotionPointer, samePointer, stalePointer as stale } from './catalog-promotion-pointer.js';
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
 export { createS3CatalogPromotionStore } from './catalog-promotion-s3.js';
 export type { S3CatalogPromotionStoreOptions } from './catalog-promotion-s3.js';
@@ -40,7 +40,7 @@ export type { CatalogDeploymentRoute, CatalogDeploymentTarget, CatalogDeployment
 
 export interface CatalogPromotionStore {
   readonly id: string;
-  readPointer(): Promise<CatalogPointer>;
+  readPointer(signal?: AbortSignal): Promise<CatalogPointer>;
   readArtifact(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
   /** Optional byte stream for bounded artifact reads. The consumer cancels on failure or abort. */
   openArtifact?(relativePath: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | undefined>;
@@ -233,7 +233,7 @@ async function makePlan(options: PromotionOptions, expected: CatalogPointer, man
 
 /** Check the store and all candidate artifacts without replacing the pointer. */
 export async function planCatalogPromotion(options: PromotionOptions, manifest: string): Promise<CatalogPromotionPlan> {
-  return makePlan(options, await options.store.readPointer(), manifest);
+  return makePlan(options, await readPromotionPointer(options.store, options.signal), manifest);
 }
 
 function assertPlan(options: PromotionOptions, plan: CatalogPromotionPlan) {
@@ -255,7 +255,7 @@ export async function applyCatalogPromotion(options: PromotionOptions, input: Ca
 export async function planCatalogRollback(options: PromotionOptions, receipt: CatalogPromotionReceipt): Promise<CatalogPromotionPlan> {
   if (receipt?.format !== 'saylo-catalog-promotion-receipt/v1') throw new TypeError('Expected a catalog promotion receipt.');
   assertPlan(options, receipt.plan);
-  const previous = await rollbackTarget(options.store, receipt.plan, receipt.current, 'promotion');
+  const previous = await rollbackTarget(options, receipt.plan, receipt.current, 'promotion');
   return makePlan(options, receipt.current, previous);
 }
 
@@ -263,18 +263,18 @@ type PointerChange = Pick<CatalogPromotionPlan, 'expected' | 'manifest'>;
 
 async function commitCandidate(options: PromotionStoreOptions, plan: PointerChange,
   profiles: readonly CatalogPromotionProfile[], contractIds?: readonly string[]) {
-  if (!samePointer(await options.store.readPointer(), plan.expected)) throw stale();
+  if (!samePointer(await readPromotionPointer(options.store, options.signal), plan.expected)) throw stale();
   await verifyCandidate(options, plan.manifest, profiles, contractIds);
   return options.store.compareAndSwap(plan.expected, plan.manifest, options.signal);
 }
 
-async function rollbackTarget(store: CatalogPromotionStore, plan: PointerChange, current: CatalogPointer,
+async function rollbackTarget({ store, signal }: Pick<PromotionStoreOptions, 'store' | 'signal'>, plan: PointerChange, current: CatalogPointer,
   operation: 'promotion' | 'rollout') {
   assertPointer(current);
   if (current.manifest !== plan.manifest) throw new TypeError('Invalid catalog ' + operation + ' receipt.');
   const previous = plan.expected.manifest;
   if (previous === null || previous === current.manifest) throw new Error('This ' + operation + ' has no earlier manifest to restore.');
-  if (!samePointer(await store.readPointer(), current)) throw stale();
+  if (!samePointer(await readPromotionPointer(store, signal), current)) throw stale();
   return previous;
 }
 
@@ -294,7 +294,7 @@ async function makeRolloutPlan(options: PromotionStoreOptions, rollout: ReturnTy
 /** Verify every advertised app contract without changing the shared deployment pointer. */
 export async function planCatalogRollout(options: CatalogRolloutOptions, manifest: string): Promise<CatalogRolloutPlan> {
   const rollout = prepareRollout(options.profiles);
-  return makeRolloutPlan(options, rollout, await options.store.readPointer(), manifest);
+  return makeRolloutPlan(options, rollout, await readPromotionPointer(options.store, options.signal), manifest);
 }
 
 function assertRolloutPlan(plan: CatalogRolloutPlan, store: string, contracts: readonly string[]) {
@@ -320,7 +320,7 @@ export async function planCatalogRolloutRollback(options: CatalogRolloutOptions,
   const receipt = structuredClone(input);
   if (receipt?.format !== 'saylo-catalog-rollout-receipt/v1') throw new TypeError('Expected a catalog rollout receipt.');
   assertRolloutPlan(receipt.plan, options.store.id, rollout.contractIds);
-  const previous = await rollbackTarget(options.store, receipt.plan, receipt.current, 'rollout');
+  const previous = await rollbackTarget(options, receipt.plan, receipt.current, 'rollout');
   return makeRolloutPlan(options, rollout, receipt.current, previous);
 }
 
@@ -344,7 +344,7 @@ async function verifyTransition(options: CatalogTransitionOptions, plan: Catalog
   requireFutureRetention(plan.retainUntil);
   const current = selectTransitionProfiles(options.currentProfiles ?? options.profiles, plan.currentContractIds);
   const target = selectTransitionProfiles(options.profiles, plan.targetContractIds);
-  if (!samePointer(await options.store.readPointer(), plan.expected)) throw stale();
+  if (!samePointer(await readPromotionPointer(options.store, options.signal), plan.expected)) throw stale();
   await verifyCandidate(options, plan.expected.manifest!, current, plan.currentContractIds);
   await verifyCandidate(options, plan.manifest, target, plan.targetContractIds);
 }
@@ -363,7 +363,7 @@ export async function planCatalogTransition(options: CatalogTransitionOptions, i
   const intent = structuredClone(input);
   if (intent?.phase !== 'expand' && intent?.phase !== 'drain')
     throw new TypeError('Expected an expand or drain transition intent.');
-  return makeTransitionPlan(options, intent, await options.store.readPointer());
+  return makeTransitionPlan(options, intent, await readPromotionPointer(options.store, options.signal));
 }
 
 /** Recheck both roots and current traffic confirmations before the pointer's atomic update. */
@@ -395,14 +395,17 @@ export async function createFileCatalogPromotionStore(directory: string): Promis
   if (!(await lstat(root)).isDirectory()) throw new TypeError('Catalog store must be a directory.');
   const pointer = path.join(root, 'current.json');
   const lock = path.join(root, '.saylo-promotion.lock');
-  async function readPointer(): Promise<CatalogPointer> {
+  async function readPointer(signal?: AbortSignal): Promise<CatalogPointer> {
+    signal?.throwIfAborted();
     try {
       if (!(await lstat(pointer)).isFile()) throw new TypeError('Catalog pointer must be a regular file.');
+      signal?.throwIfAborted();
       const handle = await open(pointer, 'r');
       try {
         const info = await handle.stat({ bigint: true });
-        const source = await handle.readFile('utf8');
+        const source = await handle.readFile({ encoding: 'utf8', ...(signal ? { signal } : {}) });
         const after = await handle.stat({ bigint: true });
+        signal?.throwIfAborted();
         if (info.ctimeNs !== after.ctimeNs || info.mtimeNs !== after.mtimeNs || info.size !== after.size) throw stale();
         const manifest: unknown = JSON.parse(source.replace(/^\uFEFF/, ''))?.manifest;
         assertManifest(manifest);
@@ -410,6 +413,7 @@ export async function createFileCatalogPromotionStore(directory: string): Promis
         return { manifest, revision };
       } finally { await handle.close(); }
     } catch (error) {
+      signal?.throwIfAborted();
       if (missing(error)) return { manifest: null, revision: null };
       throw error;
     }
@@ -453,12 +457,12 @@ export async function createFileCatalogPromotionStore(directory: string): Promis
       let result: CatalogPointer | undefined;
       const errors: unknown[] = [];
       try {
-        const current = await readPointer();
+        const current = await readPointer(signal);
         if (!samePointer(current, expected)) throw stale();
         if (current.manifest === manifest) result = current;
         else {
           await writeFile(temporary, JSON.stringify({ manifest }) + '\n', { flag: 'wx', ...(signal ? { signal } : {}) });
-          if (!samePointer(await readPointer(), expected)) throw stale();
+          if (!samePointer(await readPointer(signal), expected)) throw stale();
           signal?.throwIfAborted();
           await rename(temporary, pointer);
           published = true;

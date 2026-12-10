@@ -1,5 +1,7 @@
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { isReleaseArtifactPath, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
+import type { CatalogPromotionStore } from './catalog-promotion.js';
+import { untilAborted } from './scheduling.js';
 
 export interface CatalogPointer {
   readonly manifest: string | null;
@@ -8,6 +10,12 @@ export interface CatalogPointer {
 
 export const samePointer = (a: CatalogPointer, b: CatalogPointer) => a.manifest === b.manifest && a.revision === b.revision;
 export const stalePointer = () => new CatalogLoadError('CATALOG_POINTER_CHANGED', 'Catalog pointer changed. Create a new plan.');
+
+export function readPromotionPointer(store: Pick<CatalogPromotionStore, 'readPointer'>, signal?: AbortSignal): Promise<CatalogPointer> {
+  if (!signal) return store.readPointer();
+  signal.throwIfAborted();
+  return untilAborted(store.readPointer(signal), signal);
+}
 
 export function assertPromotionManifest(value: unknown): asserts value is string {
   const digest = typeof value === 'string' ? releaseManifestDigest(value) : undefined;

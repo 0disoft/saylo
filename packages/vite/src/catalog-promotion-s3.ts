@@ -94,7 +94,7 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
 
   return {
     id: `s3:${base.href}`,
-    async readPointer() { return (await readS3Pointer()).pointer; },
+    async readPointer(signal) { return (await readS3Pointer(signal)).pointer; },
     async readArtifact(relativePath, signal) {
       const response = await artifactResponse(relativePath, signal);
       return response === undefined ? undefined : new Uint8Array(await response.arrayBuffer());

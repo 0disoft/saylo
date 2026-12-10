@@ -18,6 +18,22 @@ export const schedule: Schedule = (milliseconds, callback) => {
 
 export const createRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
 
+export function untilAborted<T>(task: Promise<T>, signal: AbortSignal, discard?: (value: T) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    void task.then(value => {
+      signal.removeEventListener('abort', abort);
+      if (signal.aborted) discard?.(value);
+      else resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
+}
+
 export function timeoutDuration(value = DEFAULT_DEV_REQUEST_TIMEOUT_MS): number {
   if (!Number.isFinite(value) || value <= 0 || value > MAX_TIMER_DURATION_MS)
     throw new RangeError('requestTimeoutMs must be a positive timer duration.');

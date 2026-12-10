@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPromotionArtifact } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionStore } from './catalog-promotion.js';
-import { timeoutDuration } from './scheduling.js';
+import { timeoutDuration, untilAborted } from './scheduling.js';
 
 export interface CatalogPromotionReadLimits {
   /** Maximum bytes received for one artifact, including the root. */
@@ -204,22 +204,6 @@ export function createPromotionVerification(options: CatalogPromotionVerificatio
       catch { /* Verification observers do not change promotion outcomes. */ }
     },
   };
-}
-
-function untilAborted<T>(task: Promise<T>, signal: AbortSignal, discard?: (value: T) => void): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    void task.then(value => {
-      signal.removeEventListener('abort', abort);
-      if (signal.aborted) discard?.(value);
-      else resolve(value);
-    }, error => {
-      signal.removeEventListener('abort', abort);
-      reject(error);
-    });
-  });
 }
 
 async function readStream(stream: ReadableStream<Uint8Array>, receive: (length: number) => void, signal: AbortSignal) {

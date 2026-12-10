@@ -1,4 +1,4 @@
-import { assertPointer, assertPromotionManifest, samePointer } from './catalog-promotion-pointer.js';
+import { assertPointer, assertPromotionManifest, readPromotionPointer, samePointer } from './catalog-promotion-pointer.js';
 import type { CatalogPointer } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionStore, CatalogRolloutReceipt } from './catalog-promotion.js';
 import { isReleaseArtifactPath, releaseManifestDigest } from './catalog-release-layout.js';
@@ -119,7 +119,7 @@ export async function planCatalogRetention(store: Pick<CatalogPromotionStore, 'r
   async function readPointer(): Promise<CatalogPointer | null> {
     signal?.throwIfAborted();
     try {
-      const pointer = await store.readPointer();
+      const pointer = await readPromotionPointer(store, signal);
       signal?.throwIfAborted();
       assertPointer(pointer);
       return { manifest: pointer.manifest, revision: pointer.revision };

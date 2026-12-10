@@ -80,6 +80,51 @@ test('S3 pointer reads bound the response with no dependency on Content-Length',
   assert.deepEqual(await store.readPointer(), active);
 });
 
+test('promotion cancels the pending S3 pointer request and skips pre-aborted reads', { timeout: 3_000 }, async () => {
+  const { contract, a } = releases();
+  const started = defer();
+  let reads = 0;
+  const store = createS3CatalogPromotionStore({ baseUrl: 'https://s3.example.test/pointers/', async fetch(url, { signal }) {
+    assert.equal(url.pathname, '/pointers/current.json');
+    reads++;
+    started.resolve(signal);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  } });
+  const controller = new AbortController();
+  const reason = new Error('Promotion cancelled');
+  const options = { contract, store, signal: controller.signal };
+  const checked = assert.rejects(planCatalogPromotion(options, a.manifestPath), error => error === reason);
+  const requestSignal = await started.promise;
+  controller.abort(reason);
+  await checked;
+  assert.equal(requestSignal.reason, reason);
+  await assert.rejects(planCatalogPromotion(options, a.manifestPath), error => error === reason);
+  assert.equal(reads, 1);
+});
+
+test('apply stops waiting for a legacy pointer adapter without ever invoking compare-and-swap', { timeout: 3_000 }, async () => {
+  const { contract, a } = releases();
+  const objects = new Map(releaseObjects(a));
+  let swaps = 0;
+  const store = { id: 'legacy', async readPointer() { return { manifest: null, revision: null }; },
+    async readArtifact(file) { return Buffer.from(objects.get(file)); },
+    async compareAndSwap() { swaps++; },
+  };
+  const plan = await planCatalogPromotion({ contract, store }, a.manifestPath);
+  const started = defer(), stalled = defer();
+  const controller = new AbortController();
+  const reason = new Error('Apply cancelled');
+  const checked = assert.rejects(applyCatalogPromotion({ contract, signal: controller.signal, store: {
+    ...store,
+    readPointer() { started.resolve(); return stalled.promise; },
+  } }, plan), error => error === reason);
+  await started.promise;
+  controller.abort(reason);
+  await checked;
+  stalled.resolve(plan.expected);
+  assert.equal(swaps, 0);
+});
+
 test('promotion cancels an oversized storage stream and reports the failing object without writing the pointer', async () => {
   const { contract, a } = releases();
   const base = new URL('https://s3.example.test/streaming/');
