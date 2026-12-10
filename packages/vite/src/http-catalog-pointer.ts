@@ -1,6 +1,7 @@
 import { CatalogLoadError } from '@0disoft/saylo-core/runtime';
-import { createHttpCatalogDeployment } from './http-catalog-source.js';
-import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
+import { createHttpCatalogDeployment } from './http-catalog-deployment.js';
+import type { HttpCatalogDeploymentOptions } from './http-catalog-deployment.js';
+import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogRelease } from './http-catalog-runtime.js';
 import { timeoutDuration } from './scheduling.js';
 import { pointerBodyLimit, readHttpCatalogPointer, resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 

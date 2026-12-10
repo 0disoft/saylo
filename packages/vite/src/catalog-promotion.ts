@@ -9,7 +9,7 @@ import { readCheckLocales } from './complete-translations.js';
 import { readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { selectMessageProject } from './catalog-release-build.js';
 import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
-import { openHttpCatalogRelease } from './http-catalog-source.js';
+import { openHttpCatalogRelease } from './http-catalog-runtime.js';
 import { catalogContractIdentity, isRevisionDocument, readRevisionProfiles } from './catalog-revision-document.js';
 import { openRevisionPayload } from './http-catalog-revision.js';
 import { releaseManifestDigest } from './catalog-release-layout.js';

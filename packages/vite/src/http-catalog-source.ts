@@ -1,6 +1,9 @@
-export { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from './http-catalog-runtime.js';
+export { connectHttpCatalogRevision, openHttpCatalogRelease, openHttpCatalogRevision } from './http-catalog-runtime.js';
+export { createHttpCatalogDeployment } from './http-catalog-deployment.js';
 export type {
-  CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogActivationReadLimits, HttpCatalogConditionalBlobCacheOptions,
-  HttpCatalogDecodeCacheOptions, HttpCatalogDeploymentOptions, HttpCatalogIncrementalVerificationOptions,
-  HttpCatalogRelease, HttpCatalogReleaseOptions,
+  CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogActivationReadLimits, HttpCatalogRelease, HttpCatalogReleaseOptions,
 } from './http-catalog-runtime.js';
+export type {
+  HttpCatalogConditionalBlobCacheOptions,
+  HttpCatalogDecodeCacheOptions, HttpCatalogDeploymentOptions, HttpCatalogIncrementalVerificationOptions,
+} from './http-catalog-deployment.js';
