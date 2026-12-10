@@ -131,7 +131,7 @@ connectDev(store);
 
 - [전체 문서 색인](docs/README.md) — 설계 문서, 의사결정 로그, 벤치마크
 - [제품 및 범위](docs/01-product-and-scope.md) · [아키텍처](docs/02-architecture.md) · [업데이트 프로토콜](docs/08-update-protocol.md)
-- [최신 릴리스 노트 (1.29.0)](releases/1.29.0.md) · [릴리스 절차](docs/09-release.md)
+- [최신 릴리스 노트 (1.34.0)](releases/1.34.0.md) · [릴리스 절차](docs/09-release.md)
 
 ## 로컬 개발
 
