@@ -863,6 +863,51 @@ test('v3 releases pin one app contract and hydrate scoped boot before loading th
   assert.equal(rolled.current.manifest, a.manifestPath);
 });
 
+test('hydrated v3 navigation keeps the latest scope when an earlier index arrives late', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const published = await f.publish({ releaseFormat: 'v3' });
+  const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const root = JSON.parse(await store.readArtifact(published.manifestPath));
+  const help = root.profiles[0].namespaces.find(row => row.namespace === 'help');
+  const helpIndex = 'blobs/' + help.sha256 + '.json';
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const reads = [];
+  const fetch = async url => {
+    const file = url.pathname.slice(1);
+    reads.push(file);
+    if (file === helpIndex) {
+      started.resolve();
+      await release.promise;
+    }
+    const bytes = await store.readArtifact(file);
+    return new Response(bytes ?? null, { status: bytes ? 200 : 404 });
+  };
+  const url = new URL(published.manifestPath, origin);
+  const revision = await openHttpCatalogRevision(url, { contract: f.contract, fetch });
+  const server = await createRevisionI18n({ revision, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => server.dispose());
+  const boot = decodeRevisionBootSnapshot(serializeRevisionBootSnapshot(server.getRevisionBootSnapshot()));
+  const client = hydrateRevisionI18n(connectHttpCatalogRevision(url, boot, { fetch }), boot);
+  t.after(() => client.dispose());
+
+  const superseded = assert.rejects(client.setNamespaces(['help']), { code: 'SCOPE_SUPERSEDED' });
+  await started.promise;
+  await client.setNamespaces(['demo']);
+  const latest = client.getSnapshot();
+  const readsBeforeRelease = [...reads];
+  release.resolve();
+  await superseded;
+
+  assert.equal(client.getSnapshot(), latest);
+  assert.deepEqual(client.getRevisionBootSnapshot().snapshot.loadedNamespaces, ['demo']);
+  assert.equal(client.t('demo:headline', { name: 'Lia' }), 'A English Lia');
+  assert.deepEqual(reads, readsBeforeRelease, 'the obsolete selection must not fetch any catalog bodies');
+  await client.setNamespaces(['help']);
+  assert.equal(client.t('help:label'), 'A fallback');
+  assert.deepEqual(client.getRevisionBootSnapshot().snapshot.loadedNamespaces, ['help']);
+});
+
 test('verified v3 request scopes share frozen metadata within one release and evict the least recently used scope', async () => {
   const others = Array.from({ length: 31 }, (_, i) => 'section-' + i);
   const names = ['a,b', 'c', 'a', 'b,c', ...others];
