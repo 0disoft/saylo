@@ -1,5 +1,6 @@
-import { node, sourceTrees, visit } from './auto-key-sources.js';
-import type { SourceNode, SourceTree } from './auto-key-sources.js';
+import { node, visit } from './auto-key-ast.js';
+import type { SourceNode, SourceTree } from './auto-key-ast.js';
+import { sourceTrees } from './auto-key-sources.js';
 import { namespaceId, memberId, moduleId, localId, linkNamespaceImports } from './auto-key-modules.js';
 import type { UnresolvedImport } from './auto-key-modules.js';
 

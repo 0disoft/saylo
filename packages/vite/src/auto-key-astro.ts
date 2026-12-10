@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
-import { node, visit } from './auto-key-sources.js';
-import type { SourceTree } from './auto-key-sources.js';
+import { node, visit } from './auto-key-ast.js';
+import type { SourceTree } from './auto-key-ast.js';
 
 interface AstroCompiler {
   parse(source: string): {

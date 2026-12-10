@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import type { SourceOrigin } from './auto-key-sources.js';
+import type { SourceOrigin } from './auto-key-ast.js';
 
 type SyntaxNode = { readonly type?: string; readonly start?: number; readonly end?: number; readonly [key: string]: unknown };
 type AddSource = (text: string, expression?: boolean, statements?: boolean, origin?: SourceOrigin) => void;
