@@ -1,26 +1,31 @@
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { inspectProject } from './catalog-audit.js';
 import { CatalogUsageError } from './catalog-cli-options.js';
 import { loadProjectConfig } from './config.js';
 import type { SayloProjectConfig } from './config.js';
+import { describeProjectSettings, isRedactedSetting, parseViteConfigReport, projectSettingFields } from './project-settings.js';
+import type { ProjectSettingField } from './project-settings.js';
 import { renderCatalogTypes } from './render.js';
 
-const help = `Usage: saylo doctor [--config <file.json>] [--json]
+const help = `Usage: saylo doctor [--config <file.json>] [--vite-report <file.json>] [--json]
 
 Check Node.js and installed Saylo versions, the shared JSON config, catalog
 contracts and completeness, and the configured declaration file. Defaults to
-saylo.config.json in the current directory. Reads local files only.
+saylo.config.json in the current directory. --vite-report compares the config
+with a report written by Saylo's Vite plugin. Reads local files only.
 
 Exit codes: 0 healthy, 1 findings, 2 invalid usage. --help shows this help.`;
 const packageIds = ['core', 'react', 'svelte', 'typegen', 'vite', 'vue'] as const;
 type PackageName = `@0disoft/saylo-${typeof packageIds[number]}`;
 type InstalledPackage = { name: PackageName; status: 'installed'; version: string } |
   { name: PackageName; status: 'missing' | 'unreadable' };
-type Diagnostics = { code: string; message: string; file?: string; id?: string }[];
+type Diagnostics = { code: string; message: string; file?: string; id?: string; field?: ProjectSettingField }[];
 type TypeStatus = 'not-configured' | 'skipped' | 'current' | 'missing' | 'stale' | 'unreadable';
+type ViteReportStatus = 'match' | 'different' | 'unverified' | 'missing' | 'invalid' | 'skipped';
+type ViteReportNote = { field: ProjectSettingField; message: string };
 
 function isMissing(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
@@ -84,12 +89,53 @@ async function compareOutput(file: string, expected: string): Promise<TypeStatus
   } catch (error) { return isMissing(error) ? 'missing' : 'unreadable'; }
 }
 
+async function compareViteReport(root: string, filename: string, config: SayloProjectConfig | undefined, diagnostics: Diagnostics) {
+  const file = fileLabel(root, filename);
+  let status: ViteReportStatus = 'skipped';
+  let command: 'build' | 'serve' | undefined;
+  const notes: ViteReportNote[] = [];
+  if (!config) return { file, status, notes };
+
+  let observed: ReturnType<typeof parseViteConfigReport>;
+  try { observed = parseViteConfigReport(JSON.parse(await readFile(filename, 'utf8'))); }
+  catch (error) { status = isMissing(error) ? 'missing' : 'invalid'; }
+  if (!observed) {
+    status = status === 'missing' ? 'missing' : 'invalid';
+    diagnostics.push({ code: `VITE_REPORT_${status.toUpperCase()}`, file,
+      message: 'Run Vite with Saylo configReport enabled, then point --vite-report to the generated JSON.' });
+    return { file, status, notes };
+  }
+
+  command = observed.command;
+  const expected = describeProjectSettings(config, path.dirname(filename));
+  status = 'match';
+  for (const field of projectSettingFields) {
+    const wanted = expected[field];
+    const actual = observed.settings[field];
+    if (isRedactedSetting(field, wanted, actual)) {
+      if (status === 'match') status = 'unverified';
+      notes.push({ field, message: 'An external path is redacted. Compare this setting locally.' });
+    } else if ((field === 'requireCompleteTranslations' || field === 'requireReviewedTranslations') && wanted === false && actual === true) {
+      notes.push({ field, message: 'Vite applies a stricter production translation policy.' });
+    } else if (field === 'reviews' && wanted === undefined && actual !== undefined &&
+      !expected.requireReviewedTranslations && observed.settings.requireReviewedTranslations === true) {
+      notes.push({ field, message: 'Vite uses a reviews file for its stricter production policy.' });
+    } else if (!isDeepStrictEqual(wanted, actual)) {
+      status = 'different';
+      diagnostics.push({ code: 'VITE_SETTING_MISMATCH', file, field, message: `Vite and the shared config differ for ${field}.` });
+    }
+  }
+  return { file, status, command, notes };
+}
+
 export async function runDoctor(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: {
-    config: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    config: { type: 'string' }, 'vite-report': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
   if (values.config !== undefined && !values.config.trim()) throw new CatalogUsageError('--config must name a JSON file.');
+  const viteReportFile = values['vite-report'];
+  if (viteReportFile !== undefined && !viteReportFile.trim()) throw new CatalogUsageError('--vite-report must name a JSON file.');
 
   const root = process.cwd();
   const diagnostics: Diagnostics = [];
@@ -146,14 +192,18 @@ export async function runDoctor(args: readonly string[]): Promise<void> {
     }
   }
 
+  const vite = viteReportFile === undefined ? undefined : await compareViteReport(root, path.resolve(root, viteReportFile), config, diagnostics);
   const report = { format: 'saylo-doctor/v1', ok: diagnostics.length === 0,
     environment: { node, requiredNode, nodeSupported, saylo: cli.version }, packages,
     config: { status: configStatus, file: configFile }, catalogs,
-    typegen: { status: types, ...(outFile === undefined ? {} : { file: fileLabel(root, outFile) }) }, diagnostics };
+    typegen: { status: types, ...(outFile === undefined ? {} : { file: fileLabel(root, outFile) }) },
+    ...(vite === undefined ? {} : { vite }), diagnostics };
   console.log(values.json ? JSON.stringify(report) : [
     `[saylo:doctor] Node.js ${node} (requires ${requiredNode}), Saylo ${cli.version}`,
     ...packages.map(item => `  ${item.name} ${item.status === 'installed' ? item.version : item.status}`),
     `Config: ${configStatus} · Catalogs: ${catalogs.status} · Types: ${types}`,
+    ...(vite === undefined ? [] : [`Vite settings: ${vite.status}${vite.command === undefined ? '' : ` (${vite.command})`}`,
+      ...vite.notes.map(note => `  ${note.field}: ${note.message}`)]),
     ...diagnostics.map(issue => `${issue.code}${issue.file ? ` ${issue.file}` : ''}${issue.id === undefined ? '' : ` [${issue.id}]`}: ${issue.message}`),
   ].join('\n'));
   process.exitCode = report.ok ? 0 : 1;

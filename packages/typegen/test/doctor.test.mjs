@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { describeProjectSettings, loadProjectConfig, viteConfigReportFormat } from '../dist/config.js';
 
 const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
 const typegen = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -46,6 +47,7 @@ test('doctor resolves paths from the config and compares types without writing t
   assert.equal(healthy.status, 0);
   assert.equal(healthy.report.format, 'saylo-doctor/v1');
   assert.equal(healthy.report.ok, true);
+  assert.equal(Object.hasOwn(healthy.report, 'vite'), false);
   assert.equal(healthy.report.typegen.status, 'current');
   assert.equal(healthy.report.environment.saylo, version);
   assert.equal(diagnose('--config', config).report.typegen.status, 'current');
@@ -56,6 +58,33 @@ test('doctor resolves paths from the config and compares types without writing t
   assert.equal(stale.report.typegen.status, 'stale');
   assert.equal(await readFile(out, 'utf8'), expected);
   assert.deepEqual(await readdir(path.dirname(out)), ['generated.d.ts']);
+});
+
+test('doctor reads only the opt-in JSON report and distinguishes invalid input from redacted settings', async t => {
+  const { root, write, diagnose } = await fixture(t);
+  await write('saylo.config.json', { localesDir: 'locales', baseLocale: 'en', requireCompleteTranslations: true });
+  await write('locales/en/common.json', { hello: 'Hello' });
+  const filename = '.saylo-vite-config.json';
+  const args = ['--vite-report', filename];
+  assert.equal(diagnose(...args).report.vite.status, 'missing');
+  await write('vite.config.mjs', 'throw new Error("doctor must not execute Vite config");');
+  const settings = describeProjectSettings(loadProjectConfig(path.join(root, 'saylo.config.json')), root);
+  const report = { format: viteConfigReportFormat, command: 'serve', settings };
+  await write(filename, { ...report, settings: { ...settings, localesDir: '/private/should-not-appear' } });
+  const invalid = diagnose(...args);
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.report.vite.status, 'invalid');
+  assert.ok(!JSON.stringify(invalid.report).includes('should-not-appear'));
+  await write(filename, { ...report, settings: { ...settings, localesDir: null } });
+  const hidden = diagnose(...args);
+  assert.equal(hidden.status, 0);
+  assert.equal(hidden.report.vite.status, 'unverified');
+  assert.deepEqual(hidden.report.vite.notes.map(note => note.field), ['localesDir']);
+  await write(filename, { ...report, settings: { ...settings, requireCompleteTranslations: false } });
+  const weaker = diagnose(...args);
+  assert.equal(weaker.status, 1);
+  assert.equal(weaker.report.vite.status, 'different');
+  assert.match(weaker.report.diagnostics[0].message, /requireCompleteTranslations/);
 });
 
 test('doctor reports mismatched and missing dependencies independently of catalog findings', async t => {

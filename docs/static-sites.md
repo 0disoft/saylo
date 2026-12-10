@@ -110,6 +110,16 @@ export const trailingSlash = 'always';
 
 `maxCachedCatalogs: 6` gives the browser source a soft cache for six decoded locale/namespace outcomes. Initial boot outcomes stay pinned while they are part of the active scope.
 
+### Compare resolved Vite settings with the shared JSON
+
+To diagnose configuration drift, set `configReport: true` on the Saylo Vite plugin. After a successful configuration resolution, the plugin writes `.saylo-vite-config.json` in the Vite root. Run the Vite command you want to inspect, then compare that report with the shared JSON:
+
+```sh
+npx saylo doctor --config ./saylo.config.json --vite-report ./.saylo-vite-config.json
+```
+
+Pass the report at its original location so paths can be compared relative to the Vite root. The report identifies `build` or `serve` and records the configured production policy for either command. `doctor` reads JSON files locally and never loads `vite.config.*`. A weaker Vite policy or a conflicting shared setting fails the check. A stricter Vite policy is informational. Paths outside the Vite root are redacted and marked unverified. The report contains a digest of the rich-text policy and excludes catalog text. Rerun Vite to refresh it after changing the configuration.
+
 ## Astro prerendering
 
 Astro needs `getStaticPaths()` to enumerate the locale routes. The page then prepares only the namespaces needed for its first render, serializes a compact boot snapshot, and disposes the build instance in `finally`.

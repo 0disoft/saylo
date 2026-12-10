@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -256,6 +257,64 @@ const completeConfig = (root, options = {}) => ({ configFile: false, root, logLe
   plugins: [saylo({ localesDir: 'locales', baseLocale: 'ko', initialNamespaces: ['demo'],
     typegen: { outFile: 'generated.d.ts' }, ...options })],
   build: { write: false, rolldownOptions: { input: path.join(root, 'main.js') } },
+});
+
+test('the opt-in Vite config report matches a JSON config in a different directory and flags overrides', async t => {
+  const root = await completeFixture(t);
+  const filename = path.join(root, '.saylo-vite-config.json');
+  const configFile = path.join(root, 'config', 'project.json');
+  await mkdir(path.dirname(configFile));
+  await writeFile(configFile, JSON.stringify({ localesDir: '../locales', baseLocale: 'KO', initialNamespaces: ['demo'],
+    typegen: { outFile: '../generated.d.ts' }, richText: { demo: { hello: ['strong', 'link'] } } }));
+  const { richText, ...settings } = loadProjectConfig(configFile);
+  await build(completeConfig(root, { ...settings, richText }));
+  await assert.rejects(readFile(filename), { code: 'ENOENT' });
+
+  const diagnose = () => {
+    const cli = fileURLToPath(new URL('../../typegen/dist/catalog-cli.js', import.meta.url));
+    const result = spawnSync(process.execPath, [cli, 'doctor', '--config', configFile, '--vite-report', filename, '--json'],
+      { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.stderr, '');
+    return [result.status, JSON.parse(result.stdout)];
+  };
+  await build(completeConfig(root, { ...settings, configReport: true, requireCompleteTranslations: true,
+    richText: { demo: { hello: ['link', 'strong'] } } }));
+  const source = await readFile(filename, 'utf8');
+  const report = JSON.parse(source);
+  assert.equal(report.command, 'build');
+  assert.equal(report.settings.localesDir, 'locales');
+  assert.equal(report.settings.typegenOutFile, 'generated.d.ts');
+  assert.equal(report.settings.initialLocale, 'ko');
+  assert.equal(report.settings.timeZone, 'UTC');
+  assert.ok(!/ko \{name\}|strong|hello|locales\\/.test(source));
+  const [healthy, matched] = diagnose();
+  assert.equal(healthy, 0);
+  assert.equal(matched.vite.status, 'match');
+  assert.deepEqual(matched.vite.notes.map(note => note.field), ['requireCompleteTranslations']);
+
+  await build(completeConfig(root, { ...settings, configReport: true, richText, timeZone: 'Asia/Seoul' }));
+  const [failed, changed] = diagnose();
+  assert.equal(failed, 1);
+  assert.equal(changed.vite.status, 'different');
+  assert.deepEqual(changed.diagnostics.map(issue => issue.code), ['VITE_SETTING_MISMATCH']);
+  assert.equal(changed.diagnostics[0].field, 'timeZone');
+});
+
+test('Vite redacts paths outside its root and preserves unrelated report files', async t => {
+  const root = await completeFixture(t);
+  const app = path.join(root, 'app');
+  await mkdir(app);
+  const filename = path.join(app, '.saylo-vite-config.json');
+  const plugin = saylo({ localesDir: '../locales', baseLocale: 'ko', configReport: true });
+  try {
+    await plugin.configResolved({ root: app, command: 'serve' });
+    const report = JSON.parse(await readFile(filename, 'utf8'));
+    assert.equal(report.command, 'serve');
+    assert.equal(report.settings.localesDir, null);
+    await writeFile(filename, 'unrelated existing file');
+    await assert.rejects(plugin.configResolved({ root: app, command: 'serve' }), /already used/);
+    assert.equal(await readFile(filename, 'utf8'), 'unrelated existing file');
+  } finally { await plugin.closeBundle(); }
 });
 
 test('real builds report all incomplete namespaces/keys before generation, and pass after repair', async t => {

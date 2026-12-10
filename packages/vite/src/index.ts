@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createBaseSchema } from '@0disoft/saylo-core';
 import { isGeneratedFile, TypeGenerator } from '@0disoft/saylo-typegen';
-import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
+import { assertRichTextKeys, readTranslationRequirements } from '@0disoft/saylo-typegen/config';
 import { baseCatalogsByNamespace } from '@0disoft/saylo-typegen/catalog-validation';
 import type { MessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { catalogMessageKeys, readMessageRegistry, requireReviewedTranslations } from '@0disoft/saylo-typegen/review-check';
@@ -19,6 +19,7 @@ import { VIRTUAL, RESOLVED, LAZY, RESOLVED_LAZY, SERVER, RESOLVED_SERVER, CHUNK,
 import { createAstFormatter } from './ast-formatter.js';
 import { readCheckLocales } from './complete-translations.js';
 import { validateBuildCatalogs } from './build-validation.js';
+import { writeViteConfigReport } from './config-report.js';
 import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
 import { buildReleaseAssets, createReleaseContract, selectMessageProject } from './catalog-release-build.js';
 import { readCatalogReleaseFormat } from './catalog-release.js';
@@ -42,6 +43,8 @@ const ROUTE_SCOPES = 'virtual:saylo/route-catalog-scopes';
 const RESOLVED_ROUTE_SCOPES = `\0${ROUTE_SCOPES}`;
 
 export default function saylo(options: SayloViteOptions): Plugin {
+  const { configReport } = options;
+  if (configReport !== undefined && typeof configReport !== 'boolean') throw new TypeError('configReport must be a boolean.');
   const checkLocales = readCheckLocales(options.checkLocales);
   const routeCatalogScopes = readRouteCatalogScopes(options.routeCatalogScopes);
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
@@ -52,18 +55,12 @@ export default function saylo(options: SayloViteOptions): Plugin {
   const keySourceCache = autoKeys ? new KeySourceCache() : undefined;
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
   const richText = options.richText === undefined ? undefined : structuredClone(options.richText);
-  if (options.requireCompleteTranslations !== undefined && typeof options.requireCompleteTranslations !== 'boolean') {
-    throw new TypeError('requireCompleteTranslations must be a boolean.');
-  }
-  if (options.requireReviewedTranslations !== undefined && typeof options.requireReviewedTranslations !== 'boolean')
-    throw new TypeError('requireReviewedTranslations must be a boolean.');
+  const { requireReviewedTranslations: requireReviews } = readTranslationRequirements(options);
   if (options.messageRegistry !== undefined && (typeof options.messageRegistry !== 'string' || !options.messageRegistry.trim()))
     throw new TypeError('messageRegistry must be a nonempty string.');
   if (options.reviews !== undefined && (typeof options.reviews !== 'string' || !options.reviews.trim()))
     throw new TypeError('reviews must be a nonempty string.');
-  const reviewedBuild = options.requireReviewedTranslations === true;
-  if (reviewedBuild && options.reviews === undefined)
-    throw new TypeError('requireReviewedTranslations requires a reviews file.');
+  const reviewedBuild = requireReviews === true;
   const baseLocale = Intl.getCanonicalLocales(options.baseLocale)[0] ?? '';
   if (!baseLocale) throw new RangeError('baseLocale must not be empty.');
   const initialLocale = Intl.getCanonicalLocales(options.initialLocale ?? baseLocale)[0]!;
@@ -200,7 +197,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
       isAliased = specifier => aliases.some(({ find }) => typeof find === 'string'
         ? specifier === find || specifier.startsWith(`${find}/`)
         : new RegExp(find.source, find.flags).test(specifier));
-      const scanned = await scanCatalogsStrict(path.resolve(config.root, options.localesDir), richText);
+      const localesDir = path.resolve(buildRoot, options.localesDir);
+      const scanned = await scanCatalogsStrict(localesDir, richText);
       root = scanned.root;
       files = new Map(scanned.files.map(f => [f.file, f]));
       localeDirectories = scanned.localeDirectories;
@@ -216,6 +214,13 @@ export default function saylo(options: SayloViteOptions): Plugin {
         // Validate the target here, but acquire resources only for a server/build lifetime.
         typegen = new TypeGenerator(generatedOut);
       }
+      if (configReport) await writeViteConfigReport(buildRoot, config.command, {
+        ...options, localesDir, baseLocale, initialLocale, timeZone, requireReviewedTranslations: reviewedBuild,
+        ...(checkLocales === undefined ? {} : { checkLocales }), ...(richText === undefined ? {} : { richText }),
+        ...(reviewsFile === undefined ? {} : { reviews: reviewsFile }),
+        ...(messageRegistryFile === undefined ? {} : { messageRegistry: messageRegistryFile }),
+        ...(generatedOut === undefined ? {} : { typegen: { outFile: generatedOut } }),
+      });
     },
     async buildStart() {
       if (!production) return;

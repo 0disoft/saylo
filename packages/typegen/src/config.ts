@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseCatalog } from '@0disoft/saylo-core';
 import type { CatalogOptions, ParsedCatalog } from '@0disoft/saylo-core';
 import { baseCatalogsByNamespace, unknownRichTextKeys } from './catalog-validation.js';
+export { describeProjectSettings, viteConfigReportFile, viteConfigReportFormat } from './project-settings.js';
 
 export type RichTextPolicies = Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>;
 
@@ -54,6 +55,24 @@ function list(value: unknown, name: string, read: (value: unknown, name: string)
   return Object.freeze(result);
 }
 
+/** @internal Shared by the project config and Vite's build and promotion paths. */
+export function readCheckLocales(value: unknown, readLocale = locale): readonly string[] | undefined {
+  return value === undefined ? undefined : list(value, 'checkLocales', readLocale);
+}
+
+/** @internal Both entry points validate declarations before applying build-specific policy. */
+export function readTranslationRequirements(input: { readonly requireCompleteTranslations?: unknown;
+  readonly requireReviewedTranslations?: unknown; readonly reviews?: unknown }) {
+  const { requireCompleteTranslations, requireReviewedTranslations, reviews } = input;
+  if (requireCompleteTranslations !== undefined && typeof requireCompleteTranslations !== 'boolean')
+    throw new TypeError('requireCompleteTranslations must be a boolean.');
+  if (requireReviewedTranslations !== undefined && typeof requireReviewedTranslations !== 'boolean')
+    throw new TypeError('requireReviewedTranslations must be a boolean.');
+  if (requireReviewedTranslations === true && reviews === undefined)
+    throw new TypeError('requireReviewedTranslations requires a reviews file.');
+  return { requireCompleteTranslations, requireReviewedTranslations };
+}
+
 /** Normalize a caller-owned object without retaining or freezing its nested values. */
 export function resolveProjectConfig(input: unknown, directory = process.cwd()): SayloProjectConfig {
   if (!record(input)) throw new TypeError('Saylo config must be an object.');
@@ -81,12 +100,10 @@ export function resolveProjectConfig(input: unknown, directory = process.cwd()):
     if (!outFile.endsWith('.d.ts')) throw new TypeError('typegen.outFile must end in .d.ts.');
     typegen = Object.freeze({ outFile: path.resolve(directory, outFile) });
   }
-  if (input.requireCompleteTranslations !== undefined && typeof input.requireCompleteTranslations !== 'boolean')
-    throw new TypeError('requireCompleteTranslations must be a boolean.');
-  if (input.requireReviewedTranslations !== undefined && typeof input.requireReviewedTranslations !== 'boolean')
-    throw new TypeError('requireReviewedTranslations must be a boolean.');
-  if (input.requireReviewedTranslations === true && input.reviews === undefined)
-    throw new TypeError('requireReviewedTranslations requires a reviews file.');
+  const { requireCompleteTranslations, requireReviewedTranslations } = readTranslationRequirements({
+    requireCompleteTranslations: input.requireCompleteTranslations, requireReviewedTranslations: input.requireReviewedTranslations,
+    reviews: input.reviews,
+  });
   const timeZone = input.timeZone === undefined ? undefined : string(input.timeZone, 'timeZone');
   if (timeZone !== undefined) new Intl.DateTimeFormat('en', { timeZone });
   return Object.freeze({ localesDir, baseLocale,
@@ -94,9 +111,9 @@ export function resolveProjectConfig(input: unknown, directory = process.cwd()):
     ...(input.initialNamespaces === undefined ? {} : { initialNamespaces: list(input.initialNamespaces, 'initialNamespaces', namespace) }),
     ...(timeZone === undefined ? {} : { timeZone }), ...(richText === undefined ? {} : { richText }),
     ...(typegen === undefined ? {} : { typegen }),
-    ...(input.requireCompleteTranslations === undefined ? {} : { requireCompleteTranslations: input.requireCompleteTranslations as boolean }),
-    ...(input.requireReviewedTranslations === undefined ? {} : { requireReviewedTranslations: input.requireReviewedTranslations as boolean }),
-    ...(input.checkLocales === undefined ? {} : { checkLocales: list(input.checkLocales, 'checkLocales', locale) }),
+    ...(requireCompleteTranslations === undefined ? {} : { requireCompleteTranslations }),
+    ...(requireReviewedTranslations === undefined ? {} : { requireReviewedTranslations }),
+    ...(input.checkLocales === undefined ? {} : { checkLocales: readCheckLocales(input.checkLocales)! }),
     ...(input.baseline === undefined ? {} : { baseline: path.resolve(directory, string(input.baseline, 'baseline')) }),
     ...(input.reviews === undefined ? {} : { reviews: path.resolve(directory, string(input.reviews, 'reviews')) }),
     ...(input.messageRegistry === undefined ? {} : { messageRegistry: path.resolve(directory, string(input.messageRegistry, 'messageRegistry')) }),

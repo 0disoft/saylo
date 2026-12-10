@@ -13,6 +13,8 @@ export interface SayloViteOptions {
   /** Relative to Vite root: <localesDir>/<locale>/<namespace>.json. */
   readonly localesDir: string;
   readonly baseLocale: string;
+  /** Write a local .saylo-vite-config.json report after Vite resolves the configuration. Defaults to false. */
+  readonly configReport?: boolean;
   readonly initialLocale?: string;
   /** Scope exported by virtual:saylo/lazy. Defaults to every base namespace. */
   readonly initialNamespaces?: readonly string[];
