@@ -1,6 +1,6 @@
 import { assertPointer, assertPromotionManifest, readPromotionPointer, samePointer } from './catalog-promotion-pointer.js';
-import type { CatalogPointer } from './catalog-promotion-pointer.js';
-import type { CatalogPromotionStore, CatalogRolloutReceipt } from './catalog-promotion.js';
+import type { CatalogPointer, CatalogPromotionStore } from './catalog-promotion-pointer.js';
+import type { CatalogRolloutReceipt } from './catalog-promotion.js';
 import { isReleaseArtifactPath, releaseManifestDigest } from './catalog-release-layout.js';
 import { readCatalogReleaseReferences } from './catalog-release-inventory.js';
 import { readCatalogTimestamp, validateCatalogTransitionReceipt } from './catalog-transition-plan.js';

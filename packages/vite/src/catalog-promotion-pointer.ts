@@ -1,11 +1,20 @@
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { isReleaseArtifactPath, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
-import type { CatalogPromotionStore } from './catalog-promotion.js';
 import { untilAborted } from './scheduling.js';
 
 export interface CatalogPointer {
   readonly manifest: string | null;
   readonly revision: string | null;
+}
+
+export interface CatalogPromotionStore {
+  readonly id: string;
+  readPointer(signal?: AbortSignal): Promise<CatalogPointer>;
+  readArtifact(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
+  /** Optional byte stream for bounded artifact reads. The consumer cancels on failure or abort. */
+  openArtifact?(relativePath: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | undefined>;
+  /** Compare the expected revision and replace the pointer as one operation. */
+  compareAndSwap(expected: CatalogPointer, manifest: string, signal?: AbortSignal): Promise<CatalogPointer>;
 }
 
 export const samePointer = (a: CatalogPointer, b: CatalogPointer) => a.manifest === b.manifest && a.revision === b.revision;

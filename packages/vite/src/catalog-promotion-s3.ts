@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPointer, assertPromotionArtifact, assertPromotionManifest, samePointer, stalePointer } from './catalog-promotion-pointer.js';
-import type { CatalogPointer } from './catalog-promotion-pointer.js';
-import type { CatalogPromotionStore } from './catalog-promotion.js';
+import type { CatalogPointer, CatalogPromotionStore } from './catalog-promotion-pointer.js';
 import { pointerBodyLimit, readHttpCatalogPointer } from './http-catalog-pointer-document.js';
 
 export interface S3CatalogPromotionStoreOptions {

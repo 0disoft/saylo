@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPromotionArtifact } from './catalog-promotion-pointer.js';
-import type { CatalogPromotionStore } from './catalog-promotion.js';
+import type { CatalogPromotionStore } from './catalog-promotion-pointer.js';
 import { timeoutDuration, untilAborted } from './scheduling.js';
 
 export interface CatalogPromotionReadLimits {

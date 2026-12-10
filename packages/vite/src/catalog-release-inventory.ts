@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CatalogLoadError, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { CatalogPromotionStore } from './catalog-promotion.js';
+import type { CatalogPromotionStore } from './catalog-promotion-pointer.js';
 import { assertPromotionManifest } from './catalog-promotion-pointer.js';
 import { readCatalogReleaseDocument, readCatalogReleasePairs } from './catalog-release.js';
 import { isRevisionDocument, readNamespaceAssets, readRevisionProfiles } from './catalog-revision-document.js';
