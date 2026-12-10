@@ -62,7 +62,8 @@ export async function inspectAdsTxt({ origin, file, label, ads, readHttp = readA
   if (url) {
     try {
       const response = await readHttp(url, isPlainText, { followRedirects: true });
-      report.finalUrl = response.url;
+      const finalUrl = new URL(response.url);
+      report.finalUrl = finalUrl.origin + finalUrl.pathname;
       report.status = response.status;
       if (response.status !== 200) issues.push({ code: 'http-status', status: response.status });
       else if (!isPlainText(response.contentType)) issues.push({ code: 'expected-text-plain' });

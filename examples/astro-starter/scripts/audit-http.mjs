@@ -68,8 +68,12 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
           return { url: response.url || url, status: response.status, contentType, body: undefined, ...payload, ...(location ? { location } : {}) };
         }
         if (hop >= 20) throw new Error('Too many ads.txt redirects.');
-        url = new URL(location, url).href;
-        if (!/^https?:/.test(url)) throw new Error('ads.txt redirect must use HTTP or HTTPS.');
+        const next = new URL(location, url);
+        if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+          throw new Error('ads.txt redirect must use HTTP or HTTPS.');
+        }
+        if (next.username || next.password) throw new Error('ads.txt redirect URL cannot contain credentials.');
+        url = next.href;
       }
     } catch (error) {
       if (byteLimit.signal.aborted) throw byteLimit.signal.reason;

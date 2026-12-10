@@ -39,6 +39,34 @@ test('standalone ads.txt validation bounds the final decoded response after a re
   assert.equal(valid.sellers, 1);
 });
 
+test('ads.txt reports only the origin and path of the final URL', async t => {
+  const partnerUrl = 'https://partner.example/ads.txt?signature=fixture#fragment';
+  const request = t.mock.method(globalThis, 'fetch', async url => {
+    if (url === origin + '/ads.txt') return Response.redirect(partnerUrl);
+    return new Response('example.test, publisher, DIRECT', {
+      headers: { 'content-type': 'text/plain' },
+    });
+  });
+
+  const report = await inspectAdsTxt({ origin });
+  assert.equal(report.passed, true);
+  assert.equal(report.finalUrl, 'https://partner.example/ads.txt');
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), [origin + '/ads.txt', partnerUrl]);
+});
+
+test('ads.txt rejects redirect URL credentials before making another request', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () =>
+    Response.redirect('https://fixture:fixture@partner.example/ads.txt'));
+
+  const report = await inspectAdsTxt({ origin });
+  assert.equal(report.passed, false);
+  assert.deepEqual(report.issues, [{
+    code: 'request-failed',
+    message: 'ads.txt redirect URL cannot contain credentials.',
+  }]);
+  assert.equal(request.mock.callCount(), 1);
+});
+
 test('audit counts each redirect hop and keeps normal pages on their original origin', async () => {
   const requests = [];
   const request = async (url, { redirect }) => {
