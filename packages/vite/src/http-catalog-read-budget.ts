@@ -22,7 +22,8 @@ export function readActivationLimits(limits: HttpCatalogActivationReadLimits | u
 
 type ResolvedLimits = NonNullable<ReturnType<typeof readActivationLimits>>;
 
-export function createActivationReadBudget(limits: ResolvedLimits, metrics?: ActivationMeasurement) {
+export function createActivationReadBudget(limits: ResolvedLimits,
+  metrics?: Pick<ActivationMeasurement, 'receivedBytes' | 'readLimitExceeded'>) {
   let total = 0;
   let exceeded: CatalogLoadError | undefined;
   return {

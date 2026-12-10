@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
-  planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory } from './catalog-promotion.js';
+  planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
 import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
   CatalogTransitionOptions } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
@@ -12,6 +12,7 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
+       saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
        saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
@@ -32,7 +33,10 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
   --current-profiles <file.json>                    Optional policy inputs for the active root during a transition.
   --transition <file.json>                          Transition intent or fresh traffic confirmations.
-  --verification-concurrency <1-32>                Concurrent catalog reads for plan, apply or rollback (default 8).
+  verify-deployment --receipt <file.json> --endpoints <file.json>
+                                                    Compare an applied receipt with live pointers and route boot data.
+  --verification-concurrency <1-32>                Concurrent catalog reads (default 8) or deployment targets (default 4).
+  --verification-max-requests <count>              Cap GETs per deployment target (default 128).
   --verification-max-artifact-bytes <bytes>        Cap an individual artifact read.
   --verification-max-total-bytes <bytes>           Cap physical artifact reads in one verification.
   --verification-timeout-ms <ms>                   Set an optional verification deadline.
@@ -53,6 +57,18 @@ function readInteger(value: string | undefined, name: string, minimum: number) {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum)
     throw new TypeError(`--${name} must be a safe integer of at least ${minimum}.`);
   return number;
+}
+
+function verificationSettings(values: Partial<Record<Exclude<(typeof verificationFlags)[number], 'verification-report'>, string>>) {
+  const limit = values['verification-concurrency'];
+  if (limit !== undefined && !/^\d+$/.test(limit))
+    throw new TypeError('--verification-concurrency must be an integer between 1 and 32.');
+  return {
+    concurrency: limit === undefined ? undefined : readCatalogVerificationConcurrency(Number(limit)),
+    maxArtifactBytes: readInteger(values['verification-max-artifact-bytes'], 'verification-max-artifact-bytes', 0),
+    maxTotalBytes: readInteger(values['verification-max-total-bytes'], 'verification-max-total-bytes', 0),
+    timeoutMs: readInteger(values['verification-timeout-ms'], 'verification-timeout-ms', 1),
+  };
 }
 
 async function readProfiles(file: string, minimum = 2): Promise<CatalogPromotionProfile[]> {
@@ -80,6 +96,7 @@ async function main(args: readonly string[]) {
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     'verification-max-artifact-bytes': { type: 'string' }, 'verification-max-total-bytes': { type: 'string' },
     'verification-timeout-ms': { type: 'string' }, 'verification-report': { type: 'boolean' },
+    endpoints: { type: 'string' }, 'verification-max-requests': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'retain-rollout-receipt': { type: 'string', multiple: true },
     'retain-transition-receipt': { type: 'string', multiple: true },
@@ -89,6 +106,25 @@ async function main(args: readonly string[]) {
   } });
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
+  if (positionals.length === 1 && command === 'verify-deployment') {
+    if (!values.receipt || !values.endpoints || Object.keys(values).some(key =>
+      key !== 'receipt' && key !== 'endpoints' && key !== 'verification-max-requests' &&
+      !(key !== 'verification-report' && verificationFlags.some(flag => flag === key))))
+      throw new TypeError('verify-deployment requires --receipt and --endpoints with optional verification limits.');
+    const { concurrency, maxArtifactBytes, maxTotalBytes, timeoutMs } = verificationSettings(values);
+    const maxRequests = readInteger(values['verification-max-requests'], 'verification-max-requests', 1);
+    const [receipt, targets] = await Promise.all([readJson(values.receipt), readJson(values.endpoints)]);
+    const report = await verifyCatalogDeployment(receipt, targets, {
+      ...(concurrency === undefined ? {} : { concurrency }), ...(maxRequests === undefined ? {} : { maxRequests }),
+      ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }), ...(maxTotalBytes === undefined ? {} : { maxTotalBytes }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    console.log(JSON.stringify(report));
+    if (report.outcome === 'rejected') process.exitCode = 1;
+    return;
+  }
+  if (values.endpoints !== undefined || values['verification-max-requests'] !== undefined)
+    throw new TypeError('--endpoints and --verification-max-requests require verify-deployment.');
   const transition = command === 'transition-plan' || command === 'transition-apply' || command === 'transition-rollback';
   if (command !== 'plan' && command !== 'apply' && command !== 'rollback' && !transition && verificationFlags.some(flag => values[flag] !== undefined))
     throw new TypeError('Verification options are only supported by plan, apply and rollback.');
@@ -144,13 +180,7 @@ async function main(args: readonly string[]) {
       : `${command} requires --store, --contract or --profiles, and --${input}.`);
   if (values.profiles && [values.contract, values.reviews, values['message-registry']].some(value => value !== undefined))
     throw new TypeError('--profiles supplies all app contracts and policy files for a coordinated rollout.');
-  const limit = values['verification-concurrency'];
-  if (limit !== undefined && !/^\d+$/.test(limit))
-    throw new TypeError('--verification-concurrency must be an integer between 1 and 32.');
-  const verificationConcurrency = limit === undefined ? undefined : readCatalogVerificationConcurrency(Number(limit));
-  const maxArtifactBytes = readInteger(values['verification-max-artifact-bytes'], 'verification-max-artifact-bytes', 0);
-  const maxTotalBytes = readInteger(values['verification-max-total-bytes'], 'verification-max-total-bytes', 0);
-  const verificationTimeoutMs = readInteger(values['verification-timeout-ms'], 'verification-timeout-ms', 1);
+  const { concurrency: verificationConcurrency, maxArtifactBytes, maxTotalBytes, timeoutMs: verificationTimeoutMs } = verificationSettings(values);
   const verification: CatalogPromotionVerificationOptions = {
     ...(maxArtifactBytes === undefined && maxTotalBytes === undefined ? {} : { verificationReadLimits: {
       ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }), ...(maxTotalBytes === undefined ? {} : { maxTotalBytes }),

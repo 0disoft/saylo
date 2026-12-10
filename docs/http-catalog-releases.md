@@ -241,6 +241,46 @@ Pass `verificationOrder: 'namespace'` to the deployment or pointer manager to ma
 
 Set `verificationConcurrency` to an integer from 1 through 32 on a deployment, pointer manager or promotion. It defaults to 8 concurrent pair loads. The manifest is fetched first with its own request deadline. For the local promotion CLI, use `--verification-concurrency 4` with `plan`, `apply` or `rollback`. This setting controls verification work outside the saved plan and receipt, so the apply job can choose its own limit. Promotion checks all bases before translations. Timeouts, aborts, integrity checks and compare-and-swap rules apply at every limit.
 
+### Verify deployed pointers and route boot after applying a receipt
+
+Save the receipt from `apply` or `transition-apply`. List the public HTTP endpoints that serve the deployment. Each app or location needs an ID, its pointer URL and one or more route boot endpoints. For a coordinated rollout or transition, supply the app's v3 `contractId` from the receipt's contract set. Use distinct targets to sample the same app in multiple locations.
+
+```json
+{
+  "format": "saylo-catalog-deployment-targets/v1",
+  "targets": [
+    {
+      "id": "storefront",
+      "pointerUrl": "https://cdn.example.com/store/current.json",
+      "routes": [
+        { "url": "https://shop.example.com/en/products/catalog-boot", "locale": "en", "namespaces": ["common", "products"] }
+      ]
+    }
+  ]
+}
+```
+
+Serve each route's boot as a JSON object with `manifestUrl` and `boot`. Use the same selected release, route scope and serialized boot that the app sends to its browser. For example, an SSR handler can expose that data from its existing `prepareRequestBoot` call.
+
+```js
+return Response.json({
+  manifestUrl: selectedRelease?.manifestUrl ?? null,
+  boot: prepared.boot
+});
+```
+
+Use `null` for a bundled fallback. Boot v1 and v2 are supported for snapshot releases. Revision boot carries its v3 release and contract IDs. The verifier decodes the served boot, checks its locale and exact namespace scope, and compares its manifest and loaded catalogs with the immutable HTTP artifacts. It verifies only the catalog pairs used by the listed route boots. The pointer must resolve on its own origin, and the boot must reference that exact immutable URL.
+
+```sh
+npx --no-install saylo-catalog-release verify-deployment --receipt applied.json --endpoints deployment-targets.json
+```
+
+The command prints a JSON report with the receipt's release ID and store pointer revision, what each pointer and route returned, failure codes, request counts and downloaded bytes. It exits 1 when any target is stale, invalid or unavailable. A route can report a stale boot even if its pointer has already caught up. If the pointer is unavailable or stale and the route reports matching metadata, the route result stays unavailable until its immutable release can be checked. This is a read-only command. Use the existing promotion or rollback commands to change the pointer.
+
+The defaults are four concurrent targets, 128 GETs, 4 MiB per response, 16 MiB of response bodies and 15 seconds per target. Set `--verification-concurrency`, `--verification-max-requests`, `--verification-max-artifact-bytes`, `--verification-max-total-bytes` or `--verification-timeout-ms` to change those limits. Requests omit credentials and refuse redirects. They use ordinary request caching semantics so a stale CDN response can be observed. Supply trusted, token-free URLs. Run from the network locations you want to sample. The report covers those URLs and responses at the time of the check. Browser hydration and caches at other locations require their own observations.
+
+Node applications can use the same check with `verifyCatalogDeployment(receipt, targets, options)` from `@0disoft/saylo-vite/catalog-promotion`.
+
 ### Set promotion read limits and inspect verification
 
 Coordinated promotion reads and verifies the v3 root once per attempt. Shared indexes and catalog payloads reuse SHA-256-verified data in a cache capped at 128 entries and 8 MiB of encoded content. A cache miss reads the object from the destination again. Each app still validates its namespace and locale pairs, schema, completeness, reviews, and message registry under its own contract. Plan, apply, and rollback use separate caches, so a saved plan provides no proof of a later destination read.

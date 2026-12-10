@@ -2,6 +2,7 @@ import { CatalogLoadError } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogDeployment } from './http-catalog-source.js';
 import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogDeploymentOptions, HttpCatalogRelease } from './http-catalog-source.js';
 import { timeoutDuration } from './scheduling.js';
+import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 
 export type { HttpCatalogActivationMetrics } from './http-catalog-source.js';
 
@@ -101,13 +102,9 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
         try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
         throw new CatalogLoadError('CATALOG_POINTER_STATUS', `Catalog release pointer returned HTTP ${response.status}.`);
       }
-      const document = await response.json() as { manifest?: unknown } | null;
+      const document: unknown = await response.json();
       signal.throwIfAborted();
-      if (typeof document?.manifest !== 'string')
-        throw new CatalogLoadError('CATALOG_POINTER_FORMAT', 'Catalog release pointer needs a manifest URL.');
-      const manifest = new URL(document.manifest, pointer);
-      if (manifest.origin !== pointer.origin)
-        throw new CatalogLoadError('CATALOG_POINTER_ORIGIN', 'Catalog release manifest must share the pointer origin.');
+      const manifest = resolveHttpCatalogPointerManifest(document, pointer);
       const previous = deployment.readActive();
       activationAt = performance.now();
       const release = await deployment.activate(manifest);

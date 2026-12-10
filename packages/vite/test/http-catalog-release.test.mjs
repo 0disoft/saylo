@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createBaseSchema, decodeBootSnapshot, createI18n, createServerI18n, parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
 import { createRevisionI18n, decodeRevisionBootSnapshot, hydrateRevisionI18n, serializeRevisionBootSnapshot } from '@0disoft/saylo-core';
+import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
 import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
@@ -17,7 +18,7 @@ import saylo, { writeCatalogRelease, writeCatalogRevision } from '../dist/index.
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing,
   createFileCatalogPromotionStore, getCatalogRevisionContractId, planCatalogTransition, planCatalogTransitionRollback,
   planCatalogPromotion, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
-  planCatalogRetention, readCatalogReleaseInventory } from '@0disoft/saylo-vite/catalog-promotion';
+  planCatalogRetention, readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -950,6 +951,169 @@ async function listenOnLoopback(t, handle) {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return 'http://127.0.0.1:' + server.address().port + '/';
 }
+
+test('deployment verification separates a stale pointer, stale route and wrong boot content across v3 apps', async t => {
+  const f = await rolloutFixture(t);
+  const [oldId, newId] = f.profiles.map(profile => getCatalogRevisionContractId(profile.contract));
+  const original = await writeCatalogRelease({ root: f.root, outDir: 'publish', ...f.profiles[0], releaseFormat: 'v3' });
+  const bridge = await f.publish();
+  const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const first = { store, contract: f.contract };
+  await applyCatalogPromotion(first, await planCatalogPromotion(first, original.manifestPath));
+  const options = { store, profiles: f.profiles, liveContractIds: [oldId] };
+  const transition = await applyCatalogTransition(options, await planCatalogTransition(options, {
+    phase: 'expand', manifest: bridge.manifestPath, currentContractIds: [oldId], targetContractIds: [oldId, newId],
+    retainUntil: new Date(Date.now() + 60_000).toISOString(),
+  }));
+  await f.saveNext('en', 'demo', { heading: 'Next English B {person}' });
+  const desired = await f.publish();
+  const rollout = await applyCatalogRollout(options, await planCatalogRollout(options, desired.manifestPath));
+  const responses = new Map();
+  const trace = [];
+  const origin = await listenOnLoopback(t, async (request, response) => {
+    trace.push({ path: request.url, method: request.method, cache: request.headers['cache-control'] });
+    if (responses.has(request.url)) return response.end(JSON.stringify(responses.get(request.url)));
+    const artifact = await store.readArtifact(request.url.slice(1));
+    response.writeHead(artifact ? 200 : 404).end(artifact);
+  });
+  const url = rel => new URL(rel, origin).href;
+  async function boot(manifest, contractId, namespaces = ['demo']) {
+    const manifestUrl = url(manifest);
+    const revision = await openHttpCatalogRevision(manifestUrl, { contractId });
+    const catalogSource = await revision.openScope(namespaces);
+    const result = await prepareRequestBoot({ revision, catalogSource, locale: 'en', catalogNamespacesForRoute: () => namespaces });
+    return { manifestUrl, boot: result.boot };
+  }
+  const target = (id, contractId, namespaces) => ({ id, contractId, pointerUrl: url(id + '/current.json'),
+    routes: [{ url: url(id + '/home'), locale: 'en', namespaces }] });
+  const manifest = { format: 'saylo-catalog-deployment-targets/v1', targets: [
+    target('east', oldId, ['demo', 'help']), target('west', newId, ['demo']),
+  ] };
+  const pointAt = (id, release) => responses.set('/' + id + '/current.json', { manifest: '/' + release.manifestPath });
+  const oldWest = await boot(bridge.manifestPath, newId);
+  pointAt('east', bridge);
+  pointAt('west', bridge);
+  responses.set('/east/home', await boot(bridge.manifestPath, oldId, ['demo', 'help']));
+  responses.set('/west/home', oldWest);
+  assert.equal((await verifyCatalogDeployment(transition, manifest)).outcome, 'verified', 'Transition receipts accept their applied contract set.');
+  await assert.rejects(verifyCatalogDeployment(rollout, { ...manifest, targets: [target('east', '0'.repeat(64), ['demo'])] }),
+    /contractId must identify an app/);
+  await assert.rejects(verifyCatalogDeployment({ ...rollout, current: transition.current }, manifest), /does not match its applied root/);
+
+  pointAt('east', desired);
+  responses.set('/east/home', await boot(desired.manifestPath, oldId, ['demo', 'help']));
+  const stale = await verifyCatalogDeployment(rollout, manifest);
+  assert.equal(stale.outcome, 'rejected');
+  assert.equal(stale.expected.pointerRevision, rollout.current.revision);
+  assert.equal(stale.targets[0].outcome, 'verified');
+  assert.equal(stale.targets[1].pointer.code, 'CATALOG_POINTER_RELEASE');
+  assert.equal(stale.targets[1].pointer.observed.releaseId, bridge.releaseId);
+  assert.equal(stale.targets[1].routes[0].code, 'CATALOG_BOOT_RELEASE');
+  assert.equal(stale.targets[1].routes[0].observed.contractId, newId);
+
+  pointAt('west', desired);
+  const lateRoute = await verifyCatalogDeployment(rollout, manifest);
+  assert.equal(lateRoute.targets[1].pointer.outcome, 'verified');
+  assert.equal(lateRoute.targets[1].routes[0].observed.bootReleaseId, bridge.releaseId);
+  const freshWest = await boot(desired.manifestPath, newId);
+  const decoded = decodeRevisionBootSnapshot(freshWest.boot);
+  const previous = decodeRevisionBootSnapshot(oldWest.boot).snapshot.catalogOutcomes;
+  const altered = { ...decoded, snapshot: { ...decoded.snapshot, catalogOutcomes: decoded.snapshot.catalogOutcomes.map((pair, i) =>
+    pair.status === 'present' && pair.key.locale === 'en' ? { ...pair, catalog: previous[i].catalog } : pair) } };
+  responses.set('/west/home', { ...freshWest, boot: serializeRevisionBootSnapshot(altered) });
+  const contentDrift = await verifyCatalogDeployment(rollout, manifest);
+  assert.equal(contentDrift.targets[1].routes[0].observed.bootReleaseId, desired.releaseId);
+  assert.equal(contentDrift.targets[1].routes[0].code, 'CATALOG_BOOT_CONTENT');
+
+  responses.set('/west/home', freshWest);
+  trace.length = 0;
+  const settled = await verifyCatalogDeployment(rollout, manifest);
+  assert.deepEqual(settled.targets.map(result => result.outcome), ['verified', 'verified']);
+  assert.equal(settled.targets[0].routes[0].observed.sessionId, desired.releaseId + ':' + oldId);
+  assert.ok(settled.targets.every(result => result.receivedBytes > 0 && result.requests > 3));
+  assert.ok(trace.every(request => request.method === 'GET' && request.cache === undefined));
+  assert.deepEqual(await store.readPointer(), rollout.current);
+});
+
+test('deployment CLI verifies existing boot formats and bounds failed HTTP observations', async t => {
+  const f = await fixture(t);
+  const root = path.join(f.root, 'publish');
+  const original = await f.publish();
+  const shared = await f.publish({ releaseFormat: 'v2' });
+  const store = await createFileCatalogPromotionStore(root);
+  const options = { store, contract: f.contract };
+  const first = await applyCatalogPromotion(options, await planCatalogPromotion(options, original.manifestPath));
+  const receipt = await applyCatalogPromotion(options, await planCatalogPromotion(options, shared.manifestPath));
+  let selected = first.current.manifest;
+  let currentBoot, redirected = false, stall = false, requestCount = 0;
+  const origin = await listenOnLoopback(t, async (request, response) => {
+    requestCount++;
+    if (request.url === '/redirect-destination') throw new Error('Verifier followed a redirect.');
+    if (request.url === '/current.json') return response.end(JSON.stringify({ manifest: selected }));
+    if (request.url === '/home') {
+      if (redirected) return response.writeHead(302, { location: '/redirect-destination' }).end();
+      if (stall) { response.writeHead(200).write('{'); return; }
+      return response.end(JSON.stringify(currentBoot));
+    }
+    const asset = await store.readArtifact(request.url.slice(1));
+    response.writeHead(asset ? 200 : 404).end(asset);
+  });
+  const url = rel => new URL(rel, origin).href;
+  const target = { id: 'app', pointerUrl: url('current.json'),
+    routes: [{ url: url('home'), locale: 'en', namespaces: ['demo', 'help'] }] };
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [target] };
+  async function setBoot(compact) {
+    const manifestUrl = url(selected);
+    const { catalogSource } = await openHttpCatalogRelease(manifestUrl);
+    const prepared = await prepareRequestBoot({ catalogSource, locale: 'en', catalogNamespacesForRoute: () => target.routes[0].namespaces });
+    currentBoot = { manifestUrl, boot: compact ? serializeBootSnapshot(decodeBootSnapshot(prepared.boot), { compact }) : prepared.boot };
+  }
+  await setBoot(false);
+  assert.equal((await verifyCatalogDeployment(first, endpoints)).outcome, 'verified');
+  selected = shared.manifestPath;
+  await setBoot(true);
+  const files = ['receipt.json', 'endpoints.json'];
+  await Promise.all(files.map((file, index) => writeFile(path.join(f.root, file), JSON.stringify(index === 0 ? receipt : endpoints))));
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const invoke = (...options) => promisify(execFile)(process.execPath, [cli, 'verify-deployment',
+    '--receipt', files[0], '--endpoints', files[1], ...options], { cwd: f.root, windowsHide: true, timeout: 10_000 });
+  const { stdout } = await invoke();
+  const verified = JSON.parse(stdout);
+  assert.equal(verified.outcome, 'verified');
+  const { requests, receivedBytes } = verified.targets[0];
+  assert.equal((await verifyCatalogDeployment(receipt, endpoints, { maxTotalBytes: receivedBytes })).outcome, 'verified');
+  await assert.rejects(invoke('--verification-max-requests', String(requests - 1)), failure => {
+    const [result] = JSON.parse(failure.stdout).targets;
+    assert.equal(result.requests, requests - 1);
+    return failure.code === 1 && result.routes[0].code === 'CATALOG_REQUEST_LIMIT';
+  });
+  const [limited] = (await verifyCatalogDeployment(receipt, endpoints, { maxTotalBytes: receivedBytes - 1 })).targets;
+  assert.equal(limited.routes[0].code, 'CATALOG_ACTIVATION_LIMIT');
+  const [oversized] = (await verifyCatalogDeployment(receipt, endpoints, { maxArtifactBytes: 1 })).targets;
+  assert.equal(oversized.pointer.code, 'CATALOG_ARTIFACT_LIMIT');
+  assert.equal(oversized.requests, 1);
+  const beforeInvalid = requestCount;
+  await assert.rejects(verifyCatalogDeployment(receipt, { ...endpoints, targets: [target, target] }), /unique id/);
+  await assert.rejects(invoke('--store', root), /requires --receipt and --endpoints/);
+  assert.equal(requestCount, beforeInvalid, 'Invalid input is rejected before fetching endpoints.');
+  const [wrongLocale] = (await verifyCatalogDeployment(receipt, { ...endpoints,
+    targets: [{ ...target, routes: [{ ...target.routes[0], locale: 'ko' }] }] })).targets;
+  assert.equal(wrongLocale.routes[0].code, 'CATALOG_BOOT_SCOPE');
+  const correctBoot = currentBoot;
+  currentBoot = { ...correctBoot, manifestUrl: null };
+  const [fallback] = (await verifyCatalogDeployment(receipt, endpoints)).targets;
+  assert.equal(fallback.routes[0].code, 'CATALOG_BOOT_RELEASE');
+  assert.equal(fallback.routes[0].observed.releaseId, null);
+  currentBoot = correctBoot;
+  redirected = true;
+  const beforeRedirect = requestCount;
+  assert.equal((await verifyCatalogDeployment(receipt, endpoints)).targets[0].routes[0].code, 'CATALOG_HTTP');
+  assert.equal(requestCount - beforeRedirect, 3, 'Reads the pointer, root and route without following the redirect.');
+  redirected = false;
+  stall = true;
+  assert.equal((await verifyCatalogDeployment(receipt, endpoints, { timeoutMs: 250 })).targets[0].routes[0].code, 'TIMEOUT');
+  assert.deepEqual(await store.readPointer(), receipt.current);
+});
 
 test('v3 contract transitions expand, drain and roll back with current traffic and retained browser roots', async t => {
   const f = await rolloutFixture(t);
