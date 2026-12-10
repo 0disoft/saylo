@@ -594,6 +594,7 @@ test('manifest membership rejects duplicate lists and unavailable present pairs 
     { ...manifest, availableLocales: manifest.availableLocales.filter(locale => locale !== 'ko') },
     { ...manifest, catalogs: [...manifest.catalogs, { ...manifest.catalogs[0], key: { locale: 'ja', namespace: 'common' } }] },
     { ...manifest, catalogs: [...manifest.catalogs, { ...manifest.catalogs[0], key: { locale: 'ko', namespace: 'retired' } }] },
+    { ...manifest, catalogs: [...manifest.catalogs, { status: 'missing', key: { locale: 'en-gb', namespace: 'retired' }, catalogVersion: 2 }] },
   ]) assert.throws(() => validateCatalogManifest(invalid), { code: 'INVALID_MANIFEST' });
   const tombstone = { status: 'missing', key: { locale: 'ja', namespace: 'retired' }, catalogVersion: 2 };
   const accepted = validateCatalogManifest({ ...manifest, catalogs: [...manifest.catalogs, tombstone] });
@@ -602,24 +603,31 @@ test('manifest membership rejects duplicate lists and unavailable present pairs 
   assert.deepEqual(accepted.availableNamespaces, [...manifest.availableNamespaces].sort());
 });
 
-test('manifest validation encodes each pair once and preserves canonical catalog order', t => {
+test('manifest validation checks each locale once per list and encodes each pair once', t => {
   const locales = ['en', 'ar', 'cs', 'da', 'de', 'es', 'fi', 'fr', 'he', 'hi',
     'it', 'ja', 'ko', 'nl', 'no', 'pl', 'pt', 'sv', 'tr', 'zh'];
   const namespaces = Array.from({ length: 100 }, (_, i) => `scope${i}`);
   const catalogs = locales.flatMap(locale => namespaces.map(namespace => ({
     key: { locale, namespace }, catalogVersion: 1, status: 'present', namespaceSchemaFingerprint: 'test-schema',
   })));
+  catalogs.push(...namespaces.map(namespace => ({ key: { locale: 'en-GB', namespace }, catalogVersion: 2, status: 'missing' })));
   const shuffled = catalogs.map((_, i) => catalogs[(i * 37) % catalogs.length]);
   const pairId = ({ key }) => JSON.stringify([key.locale, key.namespace]);
   const expected = catalogs.map(pairId).sort((a, b) => a.localeCompare(b));
   const encode = t.mock.method(JSON, 'stringify');
+  const canonicalize = t.mock.method(Intl, 'getCanonicalLocales');
   let manifest;
   try {
     manifest = validateCatalogManifest({ sessionId: 'sort', registryRevision: 0, baseLocale: 'en',
       availableLocales: locales, availableNamespaces: namespaces, catalogs: shuffled });
-  } finally { encode.mock.restore(); }
+  } finally {
+    encode.mock.restore();
+    canonicalize.mock.restore();
+  }
   assert.deepEqual(manifest.catalogs.map(pairId), expected);
   assert.equal(encode.mock.callCount(), catalogs.length + namespaces.length);
+  assert.equal(canonicalize.mock.callCount(), locales.length + 2, 'The base and retired locale each add one validation.');
+  assert.deepEqual(manifest.availableLocales, [...locales].sort());
 });
 
 test('new pair versions with identical text keep the snapshot; schema and text changes still publish', async t => {

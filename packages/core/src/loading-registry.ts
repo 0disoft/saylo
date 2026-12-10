@@ -47,9 +47,17 @@ export function readManifest(input: CatalogManifest): CatalogManifest {
       !localeSet.has(baseLocale) || !namespaces.length ||
       localeSet.size !== locales.length || namespaceSet.size !== namespaces.length)
     throw new CatalogLoadError('INVALID_MANIFEST', 'Manifest lists must be canonical and unique, with a base locale and namespace.');
+  // Missing rows can refer to retired locales outside the available set.
+  const checkedLocales = new Set(localeSet);
+  function isCanonical(locale: string): boolean {
+    if (checkedLocales.has(locale)) return true;
+    if (canonicalLocale(locale) !== locale) return false;
+    checkedLocales.add(locale);
+    return true;
+  }
   const index = new Map<string, CatalogMetadata>();
   for (const meta of input.catalogs) {
-    if (!meta?.key || canonicalLocale(meta.key.locale) !== meta.key.locale ||
+    if (!meta?.key || !isCanonical(meta.key.locale) ||
         !Number.isSafeInteger(meta.catalogVersion) || meta.catalogVersion < 0 ||
         (meta.status !== 'present' && meta.status !== 'missing'))
       throw new CatalogLoadError('INVALID_MANIFEST', 'Invalid catalog metadata.');
