@@ -2049,6 +2049,70 @@ test('server pointer coalesces checks, reuses verified ETags and pins last-good 
   }
 });
 
+test('v3-only pointer selection rejects legacy releases before pair reads and keeps the last verified revision', async t => {
+  const f = await fixture(t);
+  const v1 = await f.publish();
+  const v2 = await f.publish({ releaseFormat: 'v2' });
+  const a = await f.publish({ releaseFormat: 'v3' });
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const b = await f.publish({ releaseFormat: 'v3' });
+  const store = await createFileCatalogPromotionStore(path.join(f.root, 'publish'));
+  const reads = [], etags = [], events = [];
+  let selected = v1, gate;
+  const pointer = new URL('current.json', origin);
+  const manager = createHttpCatalogPointer(f.contract, pointer, {
+    requiredReleaseFormat: 'v3', backgroundRefresh: true, conditionalRequests: true,
+    onRefresh: event => events.push([event.outcome, event.errorCode]),
+    async fetch(url, init) {
+      const file = url.pathname.slice(1);
+      if (file === 'current.json') {
+        etags.push(new Headers(init?.headers).get('If-None-Match'));
+        return Response.json({ manifest: selected.manifestPath }, { headers: { etag: '"' + selected.releaseId + '"' } });
+      }
+      reads.push(file);
+      if (file === b.manifestPath) await gate?.promise;
+      const bytes = await store.readArtifact(file);
+      return new Response(bytes ?? null, { status: bytes ? 200 : 404 });
+    },
+  });
+  assert.throws(() => createHttpCatalogPointer(f.contract, pointer, { requiredReleaseFormat: 'v2' }), TypeError);
+  assert.equal(await manager.select(), undefined);
+  assert.equal(manager.readActive(), undefined);
+  assert.deepEqual(reads.splice(0), [v1.manifestPath]);
+
+  selected = a;
+  const first = await manager.select();
+  assert.equal(first.catalogRevision.releaseId, a.releaseId);
+  reads.length = 0;
+  selected = v2;
+  assert.equal(await manager.refresh(), first);
+  assert.equal(manager.readActive(), first);
+  assert.deepEqual(reads.splice(0), [v2.manifestPath]);
+
+  selected = b;
+  gate = Promise.withResolvers();
+  const tasks = [];
+  const warm = manager.select({ waitUntil: task => tasks.push(task) });
+  let blocking;
+  try {
+    blocking = manager.select({ background: false });
+    assert.equal(tasks.length, 1);
+    assert.equal(blocking, tasks[0]);
+    assert.notEqual(warm, blocking);
+    assert.equal(await warm, first);
+    assert.equal(etags.at(-1), '"' + a.releaseId + '"', 'Legacy rejection leaves the verified ETag intact.');
+  } finally {
+    gate.resolve();
+  }
+  assert.equal((await blocking).catalogRevision.releaseId, b.releaseId);
+  selected = a;
+  assert.equal((await manager.refresh()).catalogRevision.releaseId, a.releaseId);
+  assert.deepEqual(events, [
+    ['unavailable', 'CATALOG_RELEASE_FORMAT'], ['activated', undefined],
+    ['retained', 'CATALOG_RELEASE_FORMAT'], ['activated', undefined], ['activated', undefined],
+  ]);
+});
+
 test('background pointer selection waits on cold start and serves the last good release during one host-owned refresh', async t => {
   const f = await fixture(t);
   await f.save('en', 'demo', { headline: 'B English {name}' });

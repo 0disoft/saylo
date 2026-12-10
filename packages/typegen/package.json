@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-typegen",
-  "version": "1.30.0",
+  "version": "1.31.0",
   "type": "module",
   "description": "TypeScript declaration generator for Saylo base catalogs, usable as a CLI or worker.",
   "repository": {
@@ -69,7 +69,7 @@
     "typecheck:consumers": "node test/generate-fixture.mjs && tsc -p test/tsconfig.json"
   },
   "dependencies": {
-    "@0disoft/saylo-core": "1.30.0",
+    "@0disoft/saylo-core": "1.31.0",
     "@babel/parser": "7",
     "saxes": "6.0.0"
   },

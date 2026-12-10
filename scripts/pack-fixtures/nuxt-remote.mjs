@@ -42,14 +42,14 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
   const files = new Set(['current.json', ...previous, ...partialInventory.artifacts.map(item => item.path)]);
   const promotion = { store, contract };
   const promote = async release => applyCatalogPromotion(promotion, await planCatalogPromotion(promotion, release.manifestPath));
-  let incompletePointer;
+  let unverifiedPointer;
   const cdn = createServer(async (request, response) => {
     response.setHeader('access-control-allow-origin', '*');
     response.setHeader('cache-control', 'no-store');
     response.setHeader('content-type', 'application/json');
     const file = request.url.slice(1);
-    if (file === 'current.json' && incompletePointer) {
-      response.end(JSON.stringify({ manifest: incompletePointer }));
+    if (file === 'current.json' && unverifiedPointer) {
+      response.end(JSON.stringify({ manifest: unverifiedPointer }));
       return;
     }
     if (files.has(file)) {
@@ -68,6 +68,10 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
     const origin = await startNuxt(pointerUrl);
     const headers = await verifySSR(origin, '/?lang=fr', /<h1>Bonjour depuis Nuxt<\/h1>/, 'common');
     assert.equal(headers.get('cache-control'), 'no-store');
+    unverifiedPointer = legacy.manifestPath;
+    const legacyHeaders = await verifySSR(origin, '/fr/about', /<h1>À propos de Saylo<\/h1>/, 'about,common');
+    assert.equal(legacyHeaders.get('cache-control'), 'no-store');
+    unverifiedPointer = undefined;
     const verifyLocales = (release, label) => Promise.all([
       verifySSR(origin, '/?lang=en', new RegExp(`<h1>Release ${label} EN home</h1>`), 'common', release.releaseId),
       verifySSR(origin, '/fr?lang=en', new RegExp(`<h1>Release ${label} FR home</h1>`), 'common', release.releaseId),
@@ -154,9 +158,9 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
     await assert.rejects(planCatalogPromotion(promotion, partial.manifestPath), { code: 'CATALOG_HTTP_STATUS' });
     assert.deepEqual(await store.readPointer(), before);
     // An externally written pointer can expose an upload that failed promotion checks.
-    incompletePointer = partial.manifestPath;
+    unverifiedPointer = partial.manifestPath;
     await verifyLocales(b, 'B');
-    incompletePointer = undefined;
+    unverifiedPointer = undefined;
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
     await verifyLocales(a, 'A');
     await promote(legacy);

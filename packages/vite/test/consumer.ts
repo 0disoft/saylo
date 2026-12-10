@@ -20,6 +20,7 @@ createHttpCatalogDeployment(contract, { verificationConcurrency: 4, activationRe
   console.log(metrics.decodedCatalogs);
 } });
 createHttpCatalogPointer(contract, 'https://catalog.example/current.json', {
+  requiredReleaseFormat: 'v3', backgroundRefresh: true,
   activationMetrics: true, verificationConcurrency: 4, activationReadLimits, onRefresh(event) {
     const metrics: HttpCatalogActivationMetrics | undefined = event.activationMetrics;
     if (metrics) {

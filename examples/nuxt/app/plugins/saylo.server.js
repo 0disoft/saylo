@@ -8,9 +8,9 @@ import { catalogRoute, createPlugin } from '../saylo.mjs';
 
 const pointerUrl = process.env.SAYLO_CATALOG_RELEASE_POINTER;
 const pointer = contract && pointerUrl ? createHttpCatalogPointer(contract, pointerUrl, {
+  requiredReleaseFormat: 'v3',
   onError(error) { console.warn('[saylo] Catalog release unavailable:', error instanceof Error ? error.message : String(error)); },
 }) : undefined;
-let lastV3Release;
 
 export default defineNuxtPlugin({
   name: 'saylo',
@@ -20,12 +20,8 @@ export default defineNuxtPlugin({
       ? useRequestEvent() : undefined;
     const boot = useState('saylo-boot', () => '');
     const revisionUrl = useState('saylo-revision-url', () => null);
-    if (pointer) {
-      useResponseHeader('cache-control').value = 'no-store';
-      const selected = await pointer.select();
-      if (selected?.catalogRevision) lastV3Release = selected;
-    }
-    const release = lastV3Release;
+    if (pointer) useResponseHeader('cache-control').value = 'no-store';
+    const release = await pointer?.select();
     const { instance, boot: serialized, dispose } = await prepareRequestI18n({
       ...catalogRoute(url.pathname, url.searchParams.get('lang')),
       ...(release ? {

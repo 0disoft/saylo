@@ -27,6 +27,8 @@ export interface HttpCatalogPointerOptions extends Omit<HttpCatalogDeploymentOpt
   readonly maxPointerBytes?: number;
   /** Reuse the last selection until this interval has elapsed. Defaults to 0 (check on every selection). */
   readonly refreshIntervalMs?: number;
+  /** Serve warm selections during refresh by default. Override per selection with background. */
+  readonly backgroundRefresh?: boolean;
   /** Send the ETag of the last successfully activated pointer. Defaults to false. */
   readonly conditionalRequests?: boolean;
   /** Observe a failed check or activation. The last verified release remains available. */
@@ -49,7 +51,7 @@ const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/;
 /** Manage one trusted deployment pointer. Create one instance per pointer URL and app contract. */
 export function createHttpCatalogPointer(contract: CatalogReleaseContract, pointerUrl: string | URL,
   options: HttpCatalogPointerOptions = {}) {
-  const { pointerTimeoutMs, maxPointerBytes, refreshIntervalMs = 0, conditionalRequests = false, onError, onRefresh,
+  const { pointerTimeoutMs, maxPointerBytes, refreshIntervalMs = 0, backgroundRefresh = false, conditionalRequests = false, onError, onRefresh,
     activationMetrics = false, ...releaseOptions } = options;
   const timeout = pointerTimeoutMs === undefined ? 5000 : timeoutDuration(pointerTimeoutMs);
   const limit = pointerBodyLimit(maxPointerBytes);
@@ -127,13 +129,13 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
     return checking;
   }
 
-  function select(options: HttpCatalogSelectionOptions = {}): Promise<HttpCatalogRelease | undefined> {
+  function select({ background = backgroundRefresh, waitUntil }: HttpCatalogSelectionOptions = {}): Promise<HttpCatalogRelease | undefined> {
     const active = deployment.readActive();
     const due = performance.now() - checkedAt >= interval;
-    if (!options.background || !active) return checking ?? (due ? refresh() : Promise.resolve(active));
+    if (!background || !active) return checking ?? (due ? refresh() : Promise.resolve(active));
     if (!checking && due) {
       const task = refresh();
-      try { options.waitUntil?.(task); }
+      try { waitUntil?.(task); }
       catch (error) {
         report(error);
         return task;

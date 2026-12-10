@@ -35,13 +35,13 @@ import type { AppSchema } from '../../saylo/generated';
 export const prerender = false;
 
 const pointerUrl = globalThis.process?.env.SAYLO_CATALOG_RELEASE_POINTER;
-const background = globalThis.process?.env.SAYLO_CATALOG_REFRESH_MODE === 'background';
 const pointer = contract && pointerUrl ? createHttpCatalogPointer(contract, pointerUrl, {
+  backgroundRefresh: globalThis.process?.env.SAYLO_CATALOG_REFRESH_MODE === 'background',
   onError(error) { console.warn('[saylo] Catalog release unavailable:', error instanceof Error ? error.message : String(error)); },
 }) : undefined;
 
 export const load: LayoutServerLoad = async ({ url, cookies, request, setHeaders }) => {
-  const release = await pointer?.select({ background });
+  const release = await pointer?.select();
   const source = release?.catalogSource ?? catalogSource;
   const manifest = source.readManifest();
   const negotiated = resolveAcceptLanguage(request.headers.get('accept-language'), manifest.availableLocales, manifest.baseLocale);

@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.30.0 --tag latest
+npm run release:check -- --version 1.31.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.30.0` |
+| `version` | Exact committed version string. Default `1.31.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
@@ -91,7 +91,7 @@ gh workflow run verify-npm-publication.yml --repo 0disoft/saylo --ref main -f re
 For a local check or a release without `publication-source.json`, download the original `saylo-npm-<version>` artifact and use the original version, tag, and any Nuxt or Astro flags. The CLI returns 0 when verified, 2 when public visibility is unconfirmed, and 1 on failure.
 
 ```sh
-npm run release:verify-published -- --version 1.30.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
+npm run release:verify-published -- --version 1.31.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
 ```
 
 The tarball check continues to run the 0.1.4 consumer and also runs the frozen 1.9.0 consumer. The latter reads three historical HTTP catalog formats and their boot payloads, then loads a lazy fallback namespace. Run `npm run verify:registry:stable` to exercise the same fixture against the approved public 1.9.0 release. Public registry reads retry a missing version and transient transport failures up to four attempts per request. Both registry metadata and the downloaded SHA-512 must match the approval before installation. An integrity mismatch fails immediately.

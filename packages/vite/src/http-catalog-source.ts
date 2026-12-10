@@ -61,6 +61,8 @@ export interface HttpCatalogIncrementalVerificationOptions {
 }
 
 export interface HttpCatalogDeploymentOptions extends Omit<HttpCatalogReleaseOptions, 'contract' | 'initialSnapshot' | 'signal'> {
+  /** Accept only revision-format releases. Other formats remain available by default. */
+  readonly requiredReleaseFormat?: 'v3';
   /** Optional deadline for the manifest and all pairs together. Each request still has its own deadline. */
   readonly activationTimeoutMs?: number;
   /** Start translations after their own base is verified. Defaults to a barrier across all base catalogs. */
@@ -89,6 +91,7 @@ interface BlobRevalidation {
   stage(url: string, blob: CachedBlob): void;
 }
 interface Activation {
+  readonly requiredReleaseFormat: HttpCatalogDeploymentOptions['requiredReleaseFormat'];
   budget: ReturnType<typeof createActivationReadBudget> | undefined;
   blobs?: BlobRevalidation | undefined;
   read: ((url: string, bytes: ArrayBuffer) => ParsedCatalog) | undefined;
@@ -296,6 +299,8 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
   }
   if (options.contract?.messageProject)
     throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'A managed catalog contract requires v3 releases.');
+  if (activation?.requiredReleaseFormat === 'v3')
+    throw new CatalogLoadError('CATALOG_RELEASE_FORMAT', 'This catalog deployment requires v3 releases.');
   const { format, manifest, boot, pairs } = measureCatalogStage(metrics, 'validationMs', () => {
     const document = readCatalogReleaseDocument(payload);
     if (document.format === 'v2' && !url.pathname.endsWith('/' + releaseManifestPath(digest)))
@@ -344,9 +349,11 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
 
 /** Keep the last verified source active. Requests holding an older release keep their pinned source. */
 export function createHttpCatalogDeployment(contract: CatalogReleaseContract, options: HttpCatalogDeploymentOptions = {}) {
-  const { activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
+  const { requiredReleaseFormat, activationTimeoutMs, verificationOrder = 'base-first', verificationConcurrency, decodedCatalogCache = {},
     conditionalBlobCache = false, incrementalVerification = false, activationReadLimits, onActivationMetrics, ...release } = options;
   const readLimits = readActivationLimits(activationReadLimits);
+  if (requiredReleaseFormat !== undefined && requiredReleaseFormat !== 'v3')
+    throw new TypeError('requiredReleaseFormat must be v3.');
   if (verificationOrder !== 'base-first' && verificationOrder !== 'namespace')
     throw new TypeError('verificationOrder must be base-first or namespace.');
   const concurrency = readCatalogVerificationConcurrency(verificationConcurrency);
@@ -388,7 +395,7 @@ export function createHttpCatalogDeployment(contract: CatalogReleaseContract, op
       const stagedBlobs = reuseBlobs ? new Map<string, CachedBlob>() : undefined;
       let indexedBlobBytes = 0;
       const budget = readLimits ? createActivationReadBudget(readLimits, metrics) : undefined;
-      const activation: Activation = { budget, read: staged?.read, metrics };
+      const activation: Activation = { requiredReleaseFormat, budget, read: staged?.read, metrics };
       if (revisionEntries && revisionBytes)
         activation.revision = stageRevisionVerification(revisionReceipt, revisionEntries, revisionBytes, metrics);
       if (stagedBlobs) {
