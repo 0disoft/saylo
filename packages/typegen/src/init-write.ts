@@ -7,6 +7,7 @@ import { readInitFile } from './init.js';
 import type { InitPlan } from './init.js';
 import { InitApplyError } from './init-error.js';
 import { replaceGenerated } from './replace.js';
+import { writeAndCloseStagedFile } from './staged-file.js';
 
 interface InitWriteOptions {
   readonly createId?: () => string;
@@ -43,12 +44,10 @@ export async function applyInit(plan: InitPlan, signal?: AbortSignal,
       const mode = change.before === null ? undefined : (await lstat(target)).mode & 0o777;
       const handle = await open(staged, 'wx', mode ?? 0o666);
       temp = staged;
-      const stagingErrors: unknown[] = [];
-      try { if (mode !== undefined) await handle.chmod(mode); await handle.writeFile(change.after); }
-      catch (error) { stagingErrors.push(error); }
-      try { await handle.close(); } catch (error) { stagingErrors.push(error); }
-      if (stagingErrors.length === 1) throw stagingErrors[0];
-      if (stagingErrors.length > 1) throw new AggregateError(stagingErrors, 'init staging and close failed', { cause: stagingErrors[0] });
+      await writeAndCloseStagedFile(handle, 'init staging and close failed', async () => {
+        if (mode !== undefined) await handle.chmod(mode);
+        await handle.writeFile(change.after);
+      });
       const readyToPublish = () => {
         current();
         assertSafePath(plan.root, target);

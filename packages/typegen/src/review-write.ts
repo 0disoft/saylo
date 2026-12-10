@@ -5,6 +5,7 @@ import path from 'node:path';
 import { assertSafePath, assertCurrent } from './catalog-io.js';
 import { replaceGenerated } from './replace.js';
 import { encodeManagedApprovals } from './managed-approvals.js';
+import { writeAndCloseStagedFile } from './staged-file.js';
 import type { ApprovalPlan, ApprovalReport } from './catalog-approve.js';
 
 export class ReviewApprovalWriteError extends Error {
@@ -70,11 +71,10 @@ export async function writeReviewRecord(target: string, previous: string | null,
     current();
     const handle = await open(temp, 'wx', previous === null ? initialMode : lstatSync(target).mode & 0o777);
     owned = true;
-    const errors: unknown[] = [];
-    try { options.signal?.throwIfAborted(); await handle.writeFile(JSON.stringify(value, null, 2) + '\n'); } catch (error) { errors.push(error); }
-    try { await handle.close(); } catch (error) { errors.push(error); }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, 'Review staging and cleanup failed', { cause: errors[0] });
+    await writeAndCloseStagedFile(handle, 'Review staging and cleanup failed', () => {
+      options.signal?.throwIfAborted();
+      return handle.writeFile(JSON.stringify(value, null, 2) + '\n');
+    });
     if (await (options.replace ?? replaceGenerated)(temp, target, current, undefined, options.signal) !== 'written')
       throw new Error(`${operation} cancelled before commit.`);
     written = true;

@@ -8,6 +8,7 @@ import type { ParserPlugin } from '@babel/parser';
 import { assertSafePath } from './catalog-io.js';
 import { CatalogOutputError } from './catalog-output.js';
 import { replaceGenerated } from './replace.js';
+import { writeAndCloseStagedFile } from './staged-file.js';
 
 interface AstNode {
   readonly type: string;
@@ -508,11 +509,10 @@ export async function applyCallRewrite(plan: CallRewritePlan, options: CallRewri
       const handle = await open(temp, 'wx', lstatSync(guard.file).mode & 0o777);
       temps.add(temp);
       staged.set(guard.file, temp);
-      const errors: unknown[] = [];
-      try { options.signal?.throwIfAborted(); await handle.writeFile(guard.after); } catch (error) { errors.push(error); }
-      try { await handle.close(); } catch (error) { errors.push(error); }
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, 'Call rewrite staging and handle cleanup failed', { cause: errors[0] });
+      await writeAndCloseStagedFile(handle, 'Call rewrite staging and handle cleanup failed', () => {
+        options.signal?.throwIfAborted();
+        return handle.writeFile(guard.after);
+      });
     }
     for (const guard of plan.guards) assertCallSourceCurrent(guard);
     for (const guard of plan.guards) {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, open, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafePath } from './catalog-io.js';
+import { writeAndCloseStagedFile } from './staged-file.js';
 
 export class CatalogOutputError extends Error {
   constructor(message: string, readonly writtenFiles: readonly string[], cause: unknown) { super(message, { cause }); }
@@ -75,12 +76,10 @@ async function writeArtifacts(artifacts: readonly CatalogArtifact[], options: Ca
       const temp = path.join(parent, `.${path.basename(target)}.saylo-output-${randomUUID()}.tmp`);
       const handle = await open(temp, 'wx', 0o666);
       staged.push({ parent, target, temp });
-      const errors: unknown[] = [];
-      try { options.signal?.throwIfAborted(); await handle.writeFile(source.endsWith('\n') ? source : source + '\n'); }
-      catch (error) { errors.push(error); }
-      try { await handle.close(); } catch (error) { errors.push(error); }
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, 'Output staging and handle cleanup failed', { cause: errors[0] });
+      await writeAndCloseStagedFile(handle, 'Output staging and handle cleanup failed', () => {
+        options.signal?.throwIfAborted();
+        return handle.writeFile(source.endsWith('\n') ? source : source + '\n');
+      });
     }
     options.signal?.throwIfAborted();
     await options.beforePublish?.();

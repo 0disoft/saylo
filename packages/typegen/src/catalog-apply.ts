@@ -6,6 +6,7 @@ import { replaceGenerated } from './replace.js';
 import { assertSafePath, assertCurrent } from './catalog-io.js';
 import type { TranslationImportPlan, TranslationImportReport } from './catalog-import.js';
 import { translationImportPlanId } from './catalog-import.js';
+import { writeAndCloseStagedFile } from './staged-file.js';
 
 /** Atomic per file, not a multi-file transaction. Always report commits made before an I/O failure. */
 export class TranslationApplyError extends Error {
@@ -64,11 +65,10 @@ export async function writeCatalogEdits(plan: Pick<TranslationImportPlan, 'root'
       const mode = file.source === null ? 0o666 : lstatSync(file.file).mode & 0o777;
       const handle = await open(temp, 'wx', mode);
       temps.add(temp);
-      const errors: unknown[] = [];
-      try { options.signal?.throwIfAborted(); await handle.writeFile(file.nextSource); } catch (error) { errors.push(error); }
-      try { await handle.close(); } catch (error) { errors.push(error); }
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, 'Import staging and handle cleanup failed', { cause: errors[0] });
+      await writeAndCloseStagedFile(handle, 'Import staging and handle cleanup failed', () => {
+        options.signal?.throwIfAborted();
+        return handle.writeFile(file.nextSource);
+      });
       staged.push({ temp, index });
     }
     options.assertInputs?.();
