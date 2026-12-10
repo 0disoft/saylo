@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
-import { I18nDisposedError, UnknownMessageError, createBaseSchema, createBootSnapshot, createI18n, createServerI18n, decodeBootSnapshot,
-  parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
+import { I18nDisposedError, UnknownMessageError, createBaseSchema, createBootSnapshot, createI18n, createRevisionI18n, createServerI18n,
+  decodeBootSnapshot, parseCatalog, serializeBootSnapshot, validateCatalogManifest } from '@0disoft/saylo-core';
 import { decodeRevisionBootSnapshot, prepareRequestBoot, prepareRequestI18n } from '@0disoft/saylo-core/runtime';
 import { validateBootSnapshot } from '../dist/boot.js';
 import { freeze } from '../dist/diagnostics.js';
@@ -201,6 +201,39 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
   const serialized = JSON.parse(prepared.boot);
   for (const namespaces of [['demo', 'demo'], ['demo', '../help'], ['help']])
     assert.throws(() => decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, namespaces })), { code: 'INVALID_REVISION_BOOT' });
+});
+
+test('opening a large revision scope validates the combined manifest without rebuilding after every namespace', async t => {
+  const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
+  const namespaces = Array.from({ length: 64 }, (_, index) => 'section' + String(index).padStart(2, '0'));
+  const sources = new Map(namespaces.map(namespace => {
+    const key = { locale: 'en', namespace };
+    const catalog = parseCatalog(JSON.stringify({ title: namespace }), key);
+    const metadata = { key, status: 'present', catalogVersion: 1, namespaceSchemaFingerprint: createBaseSchema(catalog).fingerprint };
+    const manifest = validateCatalogManifest({ sessionId, registryRevision: 0, baseLocale: 'en',
+      availableLocales: ['en'], availableNamespaces: [namespace], catalogs: [metadata] });
+    return [namespace, { readManifest: () => manifest, async loadCatalog() { return { ...metadata, sessionId, catalog }; } }];
+  }));
+  const opened = [];
+  const revision = { releaseId, contractId, namespaces, async openScope([namespace]) {
+    opened.push(namespace);
+    return sources.get(namespace);
+  } };
+  const instance = await createRevisionI18n({ revision, locale: 'en', initialNamespaces: namespaces.slice(0, 1) });
+  t.after(() => instance.dispose());
+  const canonicalize = t.mock.method(Intl, 'getCanonicalLocales');
+  await instance.setNamespaces([...namespaces].reverse());
+  assert.ok(canonicalize.mock.callCount() <= namespaces.length * 6, 'Manifest validation work must scale with the final scope.');
+  assert.deepEqual(opened, namespaces);
+  const boot = instance.getRevisionBootSnapshot().snapshot;
+  assert.deepEqual(boot.loadedNamespaces, namespaces);
+  assert.equal(boot.manifest.registryRevision, namespaces.length - 1);
+  assert.equal(boot.manifest.catalogs.length, namespaces.length);
+  assert.equal(instance.t(namespaces.at(-1) + ':title'), namespaces.at(-1));
+  await instance.setNamespaces(namespaces.slice(0, 1));
+  await instance.setNamespaces(namespaces);
+  assert.deepEqual(opened, namespaces);
+  assert.equal(instance.getRevisionBootSnapshot().snapshot.manifest.registryRevision, boot.manifest.registryRevision);
 });
 
 test('request preparation cancels before loading and owns cleanup after a factory succeeds', async t => {

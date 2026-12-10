@@ -116,24 +116,28 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
   const sources = new Map<string, CatalogSource>();
   if (initialSource) for (const name of initial.availableNamespaces) sources.set(name, initialSource);
   const entries = new Map(initial.catalogs.map(row => [keyId(row.key), row]));
+  const namespaces = new Set(initial.availableNamespaces);
   const loading = new Map<string, Promise<void>>();
   const lifetime = new AbortController();
   const owned = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   let manifest = initial;
+  let registryRevision = initial.registryRevision;
 
   function adopt(name: string, source: CatalogSource) {
     owned.throwIfAborted();
     const reopened = readScope(revision, source, [name]);
     if (reopened.baseLocale !== initial.baseLocale || !same(reopened.availableLocales, initial.availableLocales)) throw badBoot();
-    const known = initial.availableNamespaces.includes(name)
-      ? initial.catalogs.filter(entry => entry.key.namespace === name) : undefined;
-    if (known && !same(known, reopened.catalogs)) throw badBoot();
-    sources.set(name, source);
-    if (!known) {
+    if (namespaces.has(name)) {
+      const known = initial.catalogs.filter(entry => entry.key.namespace === name);
+      if (!same(known, reopened.catalogs)) throw badBoot();
+    } else {
+      const next = registryRevision + 1;
+      if (!Number.isSafeInteger(next)) throw new CatalogLoadError('INVALID_MANIFEST', 'Invalid catalog manifest.');
       for (const row of reopened.catalogs) entries.set(keyId(row.key), row);
-      manifest = readManifest({ ...manifest, registryRevision: manifest.registryRevision + 1,
-        availableNamespaces: [...new Set([...manifest.availableNamespaces, name])], catalogs: [...entries.values()] });
+      namespaces.add(name);
+      registryRevision = next;
     }
+    sources.set(name, source);
   }
 
   function load(name: string) {
@@ -149,7 +153,14 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
   }
 
   return {
-    readManifest: () => manifest,
+    readManifest() {
+      // Route preparation can adopt many scopes before the next manifest read.
+      if (manifest.registryRevision !== registryRevision) {
+        manifest = readManifest({ ...manifest, registryRevision,
+          availableNamespaces: [...namespaces], catalogs: [...entries.values()] });
+      }
+      return manifest;
+    },
     async loadCatalog(locale: string, namespace: string, request?: AbortSignal) {
       await waitFor(load(namespace), request);
       return sources.get(namespace)!.loadCatalog(locale, namespace, request);
