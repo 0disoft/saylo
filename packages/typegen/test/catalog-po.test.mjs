@@ -19,6 +19,15 @@ test('PO roundtrip preserves ICU, literal escapes, metadata, pending tasks and e
   assert.deepEqual(parseTranslationPo(serializeTranslationPo(control), 'en'), control);
 });
 
+test('PO fields preserve Unicode line and paragraph separators inside quoted text', () => {
+  const original = work();
+  original.entries[0].source = 'First\u2028Second\u2029Third';
+  original.entries[1].translation = '첫째\u2028둘째\u2029셋째';
+  original.entries[2].context.metadata.description = 'Line\u2028Paragraph\u2029End';
+
+  assert.deepEqual(parseTranslationPo(serializeTranslationPo(original), 'en'), original);
+});
+
 test('gettext multiline fields and fuzzy drafts retain checkpoints without becoming approvals', () => {
   const original = work(); original.entries = [original.entries[2]];
   let text = serializeTranslationPo(original).replace('msgstr "<link>{count}</link>"', 'msgstr ""\n"<link>"\n"{count}</link>"');

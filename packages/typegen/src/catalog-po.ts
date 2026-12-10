@@ -83,7 +83,7 @@ export function parseTranslationPo(source: string, baseLocale: string): Translat
       if (!field) throw new TypeError('PO continuation without a field.');
       entry[field] = entry[field]! + unquote(line); continue;
     }
-    const match = /^(msgctxt|msgid|msgstr)\s+(".*")$/.exec(line);
+    const match = /^(msgctxt|msgid|msgstr)\s+("[^\r\n]*")$/.exec(line);
     if (!match) throw new TypeError('Unsupported PO syntax. Native gettext plural forms are not ICU messages.');
     const next = match[1] === 'msgctxt' ? 'context' : match[1] === 'msgid' ? 'source' : 'translation';
     if ((next === 'context' || next === 'source') && entry.translation !== undefined) flush();
