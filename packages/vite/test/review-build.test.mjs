@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -152,6 +152,75 @@ test('CLI, production build and catalog release preserve validation order and th
     return true;
   });
   assert.deepEqual(await readFile(f.reviews), originalLedger);
+});
+
+function checkReleaseBuild(root, ...args) {
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'check-build', '--contract', 'contract.json', ...args],
+    { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+  assert.ifError(result.error);
+  assert.equal(result.stderr, '');
+  return { status: result.status, report: JSON.parse(result.stdout) };
+}
+
+test('check-build accepts config-relative paths and predicts the exact immutable release without writing inputs or outputs', async t => {
+  const f = await fixture(t);
+  const richText = { demo: { title: ['link'] } };
+  await f.approve(undefined, { richText });
+  const output = await build(f.options({ richText, emitCatalogRelease: true }));
+  const contract = JSON.parse(output.output.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
+  await writeFile(path.join(f.root, 'contract.json'), JSON.stringify(contract));
+  await mkdir(path.join(f.root, 'config'));
+  await writeFile(path.join(f.root, 'config/saylo.json'), JSON.stringify({
+    baseLocale: 'ko', localesDir: '../locales', reviews: '../reviews.json', richText,
+  }));
+  const pointer = path.join(f.root, 'current.json');
+  await writeFile(pointer, '{"manifest":"previous"}');
+  const inputs = [pointer, f.reviews, path.join(f.config.localesDir, 'en/demo.json'), path.join(f.root, 'contract.json')];
+  const snapshots = await Promise.all(inputs.map(file => readFile(file)));
+  const initialFiles = await readdir(f.root);
+  const candidates = [undefined, 'v2', 'v3'].map(releaseFormat => ({
+    releaseFormat, ...checkReleaseBuild(f.root, '--config', 'config/saylo.json',
+      ...(releaseFormat === undefined ? [] : ['--release-format', releaseFormat])),
+  }));
+  assert.deepEqual(await readdir(f.root), initialFiles);
+  assert.deepEqual(await Promise.all(inputs.map(file => readFile(file))), snapshots);
+  for (const { releaseFormat, status, report } of candidates) {
+    assert.equal(status, 0);
+    const release = await writeCatalogRelease({ root: f.root, localesDir: 'locales', outDir: 'release',
+      contract, richText, reviews: 'reviews.json', releaseFormat });
+    assert.deepEqual(report, { format: 'saylo-catalog-build-check/v1', outcome: 'ready', ...release, diagnostics: [] });
+  }
+});
+
+test('check-build exposes the release writer’s blocking diagnostics and retains its validation order', async t => {
+  const f = await fixture(t);
+  await f.approve();
+  const output = await build(f.options({ emitCatalogRelease: true, includeKeys: ['demo:title'] }));
+  const contract = JSON.parse(output.output.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
+  await writeFile(path.join(f.root, 'contract.json'), JSON.stringify(contract));
+  const release = () => writeCatalogRelease({ root: f.root, localesDir: 'locales', outDir: 'release', contract, reviews: 'reviews.json' });
+  const assertBlocked = async expected => {
+    const { status, report } = checkReleaseBuild(f.root, '--locales-dir', 'locales', '--reviews', 'reviews.json');
+    assert.equal(status, 1);
+    assert.equal(report.format, 'saylo-catalog-build-check/v1');
+    assert.equal(report.outcome, 'blocked');
+    assert.equal(report.releaseId, undefined);
+    assert.deepEqual(report.diagnostics.map(({ code, locale, namespace, id }) => [code, locale, namespace, id]), expected);
+    await assert.rejects(release(), error => {
+      assert.deepEqual(report.diagnostics, error.diagnostics ?? [{ code: error.code, message: error.message }]);
+      return true;
+    });
+  };
+  await f.write('en', { title: 'edited title' });
+  await assertBlocked([['MISSING_MESSAGE', 'en', 'demo', 'hidden']]);
+  await f.write('en', { title: 'en title', hidden: 'edited hidden' });
+  await assertBlocked([['TRANSLATION_CHANGED', 'en', 'demo', 'hidden']]);
+  await f.write('ko', { title: 'ko title {name}', hidden: 'ko hidden' });
+  await f.write('en', { title: 'en title {name}', hidden: 'en hidden' });
+  await f.approve();
+  await assertBlocked([['CATALOG_CONTRACT', undefined, undefined, undefined]]);
+  assert.ok(!(await readdir(f.root)).includes('release'));
 });
 
 test('shared review paths stay relative to the JSON config instead of Vite root', async t => {

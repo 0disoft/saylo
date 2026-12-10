@@ -191,15 +191,22 @@ async function prepareProfile(root: string, { localesDir, contract, richText, re
   return selected;
 }
 
-/** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
-export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
-  const { root = process.cwd(), localesDir, outDir, releaseFormat, contract, richText, reviews, messageRegistry } = options;
+/** Run the release writer's input checks and prepare the immutable assets without touching its destination. */
+export async function prepareCatalogRelease(root: string, options: Omit<WriteCatalogReleaseOptions, 'outDir' | 'root'>) {
+  const { localesDir, releaseFormat, contract, richText, reviews, messageRegistry } = options;
   const input = { localesDir, contract: structuredClone(contract),
     ...(richText === undefined ? {} : { richText: structuredClone(richText) }),
     ...(reviews === undefined ? {} : { reviews }), ...(messageRegistry === undefined ? {} : { messageRegistry }) };
   const format = readCatalogReleaseFormat(releaseFormat ?? (input.contract?.messageProject === undefined ? undefined : 'v3'));
   const catalogs = await prepareProfile(root, input);
-  return publishRelease(path.resolve(root, outDir), buildReleaseAssets(catalogs, input.contract, format));
+  return buildReleaseAssets(catalogs, input.contract, format);
+}
+
+/** Generate a release without invoking the app's JavaScript build or changing a deployment pointer. */
+export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
+  const { root = process.cwd(), outDir } = options;
+  const release = await prepareCatalogRelease(root, options);
+  return publishRelease(path.resolve(root, outDir), release);
 }
 
 /** Publish one immutable v3 root for multiple app builds, deduplicating identical blobs. */

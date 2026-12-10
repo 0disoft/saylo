@@ -10,7 +10,7 @@ export const CONTRACT_FORMAT = 'saylo-catalog-contract-v1';
 export const RELEASE_FORMAT = 'saylo-catalog-release-v1';
 export const SHARED_RELEASE_FORMAT = 'saylo-catalog-release-v2';
 
-export function readCatalogReleaseFormat(value: CatalogReleaseFormat | undefined): CatalogReleaseFormat {
+export function readCatalogReleaseFormat(value: unknown): CatalogReleaseFormat {
   if (value === undefined) return 'v1';
   if (value !== 'v1' && value !== 'v2' && value !== 'v3') throw new TypeError('Catalog release format must be v1, v2 or v3.');
   return value;

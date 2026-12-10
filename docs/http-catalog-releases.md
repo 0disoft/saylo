@@ -27,6 +27,18 @@ console.log(manifestPath);
 
 This job writes `catalog-output/releases/<sha256>/manifest.json` and the matching SHA-256 named catalog JSON files. It verifies the app contract before writing and can repeat an identical publication. Upload the whole release directory to a public HTTPS origin, allow CORS for the app origin when it differs, and serve successful release files as immutable. Preserve previous releases for open browsers and rollback. A mutable deployment pointer should use a separate uncached URL. Change that pointer after upload, and point it at the prior manifest to roll back. The pointer is a trusted deployment input and controls which schema-compatible text the app presents.
 
+### Check catalog readiness before writing a release
+
+```sh
+saylo-catalog-release check-build --contract dist/saylo-catalogs/contract.json --locales-dir locales --reviews reviews.json
+```
+
+`check-build` performs the same input checks as `writeCatalogRelease` and prepares the candidate in memory. It reads local files and writes no release artifacts, approval records, or deployment pointers. The contract supplies the locale, completeness, review, and schema requirements.
+
+Use `--config saylo.config.json` to reuse catalog and policy paths and rich-text rules. Config paths are resolved relative to the config file. Explicit `--locales-dir`, `--reviews`, and `--message-registry` paths override config values and are relative to the working directory. The catalog directory defaults to `locales`. Use `--release-format` for the same format as the writer. The defaults are v1 for ordinary contracts and v3 for managed contracts.
+
+The JSON report uses `saylo-catalog-build-check/v1`. A `ready` outcome exits 0 and reports the predicted `releaseId` and `manifestPath` for the checked inputs. A `blocked` outcome exits 1 and lists diagnostics from the first failing validation stage. Catalog and approval diagnostics include locale, namespace, and message ID when available. Readiness covers the catalog inputs. Writing the candidate and verifying its storage and deployment remain separate steps.
+
 ### Share unchanged catalog data across releases
 
 Add `catalogReleaseFormat: 'v2'` alongside `emitCatalogRelease: true` for a v2 seed. Pass `releaseFormat: 'v2'` to `writeCatalogRelease` for standalone v2 revisions. Both writers default to v1. The app contract and pointer formats are the same for both.

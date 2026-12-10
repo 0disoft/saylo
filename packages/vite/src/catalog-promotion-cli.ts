@@ -2,17 +2,23 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { CatalogError, CatalogLoadError } from '@0disoft/saylo-core';
+import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
+import { TranslationReviewError } from '@0disoft/saylo-typegen/review-check';
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
 import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
   CatalogTransitionOptions } from './catalog-promotion.js';
+import { prepareCatalogRelease } from './catalog-release-build.js';
+import { readCatalogReleaseFormat } from './catalog-release.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
+       saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
        saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
@@ -30,6 +36,10 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   rollback --receipt <file.json>                    Verify and print a plan to restore the prior manifest.
   --reviews <file.json>                             Approval ledger for an app that requires reviews.
   --message-registry <file.json>                    Persistent identities for a managed app contract.
+  check-build                                      Check catalog release inputs and print JSON without writing artifacts.
+  --locales-dir <directory>                         Catalog directory for check-build (default: locales or the config value).
+  --config <file.json>                              Read check-build paths and rich-text policies from Saylo JSON config.
+  --release-format <v1|v2|v3>                       Choose the check-build release format (default: v1, or v3 for managed contracts).
   --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
   --current-profiles <file.json>                    Optional policy inputs for the active root during a transition.
   --transition <file.json>                          Transition intent or fresh traffic confirmations.
@@ -50,6 +60,32 @@ const readJson = async (file: string) => JSON.parse((await readFile(file, 'utf8'
 
 const verificationFlags = ['verification-concurrency', 'verification-max-artifact-bytes', 'verification-max-total-bytes',
   'verification-timeout-ms', 'verification-report'] as const;
+const buildCheckFlags = ['config', 'locales-dir', 'release-format'] as const;
+
+async function checkBuild(contractFile: string, values: Partial<Record<(typeof buildCheckFlags)[number] | 'reviews' | 'message-registry', string>>) {
+  const format = 'saylo-catalog-build-check/v1';
+  try {
+    const config = values.config === undefined ? undefined : loadProjectConfig(values.config);
+    const contract = await readJson(contractFile);
+    const releaseFormat = values['release-format'] === undefined ? undefined : readCatalogReleaseFormat(values['release-format']);
+    const reviews = values.reviews ?? config?.reviews;
+    const messageRegistry = values['message-registry'] ?? config?.messageRegistry;
+    const { releaseId, manifestPath } = await prepareCatalogRelease(process.cwd(), {
+      localesDir: values['locales-dir'] ?? config?.localesDir ?? 'locales', contract,
+      ...(releaseFormat === undefined ? {} : { releaseFormat }),
+      ...(config?.richText === undefined ? {} : { richText: config.richText }),
+      ...(reviews === undefined ? {} : { reviews }), ...(messageRegistry === undefined ? {} : { messageRegistry }),
+    });
+    console.log(JSON.stringify({ format, outcome: 'ready', releaseId, manifestPath, diagnostics: [] }));
+  } catch (error) {
+    const diagnostics = error instanceof CatalogError || error instanceof TranslationReviewError ? error.diagnostics : [{
+      code: error instanceof CatalogLoadError ? error.code : 'CATALOG_BUILD_INPUT',
+      message: error instanceof Error ? error.message : String(error),
+    }];
+    console.log(JSON.stringify({ format, outcome: 'blocked', diagnostics }));
+    process.exitCode = 1;
+  }
+}
 
 function readInteger(value: string | undefined, name: string, minimum: number) {
   if (value === undefined) return;
@@ -93,6 +129,7 @@ async function main(args: readonly string[]) {
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
     store: { type: 'string' }, contract: { type: 'string' }, profiles: { type: 'string' }, reviews: { type: 'string' },
     'message-registry': { type: 'string' }, manifest: { type: 'string' },
+    config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'release-format': { type: 'string' },
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     'verification-max-artifact-bytes': { type: 'string' }, 'verification-max-total-bytes': { type: 'string' },
     'verification-timeout-ms': { type: 'string' }, 'verification-report': { type: 'boolean' },
@@ -106,6 +143,15 @@ async function main(args: readonly string[]) {
   } });
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
+  if (positionals.length === 1 && command === 'check-build') {
+    const allowed = new Set<string>(['contract', 'reviews', 'message-registry', ...buildCheckFlags]);
+    if (!values.contract?.trim() || values['locales-dir']?.trim() === '' || Object.keys(values).some(key => !allowed.has(key)))
+      throw new TypeError('check-build requires --contract and accepts --locales-dir, --config, --reviews, --message-registry and --release-format.');
+    await checkBuild(values.contract, values);
+    return;
+  }
+  if (buildCheckFlags.some(flag => values[flag] !== undefined))
+    throw new TypeError('--config, --locales-dir and --release-format are only supported by check-build.');
   if (positionals.length === 1 && command === 'verify-deployment') {
     if (!values.receipt || !values.endpoints || Object.keys(values).some(key =>
       key !== 'receipt' && key !== 'endpoints' && key !== 'verification-max-requests' &&
