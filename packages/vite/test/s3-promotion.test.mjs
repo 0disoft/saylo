@@ -361,6 +361,41 @@ for (const backend of backends) test(`conditional S3 promotion on ${backend.name
   await assert.rejects(planCatalogRollback(options, receipt), { code: 'CATALOG_POINTER_CHANGED' });
 });
 
+test('S3 promotion reconciles a committed PUT after the apply signal aborts', async () => {
+  const { contract, a } = releases();
+  const base = new URL('https://s3.example.test/cancel-after-write/');
+  const pointerUrl = new URL('current.json', base);
+  const storage = objectStorage();
+  for (const [file, body] of releaseObjects(a)) {
+    const uploaded = await storage(new URL(file, base), { method: 'PUT', body });
+    assert.equal(uploaded.ok, true);
+  }
+  const controller = new AbortController();
+  const cancellation = new Error('Apply cancelled after the pointer was written');
+  const confirmations = [];
+  let writes = 0;
+  const store = createS3CatalogPromotionStore({ baseUrl: base, async fetch(url, init) {
+    if (init.method === 'PUT') {
+      writes++;
+      const committed = await storage(url, init);
+      assert.equal(committed.status, 200);
+      controller.abort(cancellation);
+      init.signal.throwIfAborted();
+      return committed;
+    }
+    if (writes && url.href === pointerUrl.href) confirmations.push(init.signal.aborted);
+    return storage(url, init);
+  } });
+  const plan = await planCatalogPromotion({ store, contract }, a.manifestPath);
+  const receipt = await applyCatalogPromotion({ store, contract, signal: controller.signal }, plan);
+  assert.equal(controller.signal.reason, cancellation);
+  assert.equal(writes, 1);
+  assert.deepEqual(confirmations, [false]);
+  assert.deepEqual(receipt.plan, plan);
+  assert.equal(receipt.current.manifest, a.manifestPath);
+  assert.deepEqual(await store.readPointer(), receipt.current);
+});
+
 test('S3 accepts a legacy manual pointer and rejects unconfirmed writes without retrying', async () => {
   const base = new URL('https://s3.example.test/bucket/');
   const manifest = `releases/${'a'.repeat(64)}/manifest.json`;
