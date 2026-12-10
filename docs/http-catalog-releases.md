@@ -285,6 +285,8 @@ The command prints a JSON report with the receipt's release ID and store pointer
 
 The defaults are four concurrent targets, 128 GETs, 4 MiB per response, 16 MiB of response bodies and 15 seconds per target. Set `--verification-concurrency`, `--verification-max-requests`, `--verification-max-artifact-bytes`, `--verification-max-total-bytes` or `--verification-timeout-ms` to change those limits. Requests omit credentials and refuse redirects. They use ordinary request caching semantics so a stale CDN response can be observed. Supply trusted, token-free URLs. Run from the network locations you want to sample. The report covers those URLs and responses at the time of the check. Browser hydration and caches at other locations require their own observations.
 
+For v3 targets with a `contractId`, overlapping route scopes share verified namespace indexes and decoded catalogs during that target's audit. The cache retains up to 32 indexes or 1 MiB of their encoded bytes and up to 64 catalogs or 3 MiB of their encoded bytes. Each route's boot response is still fetched and checked. The report's request and byte counts measure network reads. A new target or audit takes fresh observations.
+
 Node applications can use the same check with `verifyCatalogDeployment(receipt, targets, options)` from `@0disoft/saylo-vite/catalog-promotion`.
 
 ### Set promotion read limits and inspect verification

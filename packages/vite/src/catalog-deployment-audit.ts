@@ -9,7 +9,7 @@ import { releaseManifestDigest, releaseManifestPath, SHA256 } from './catalog-re
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
-import { openHttpCatalogRelease, openHttpCatalogRevision } from './http-catalog-source.js';
+import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
 import { timeoutDuration } from './scheduling.js';
 
 export interface CatalogDeploymentTargets {
@@ -246,18 +246,14 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
   let pointerAddress: ObservedPointer | undefined;
   let source: CatalogSource | undefined;
   let revision: CatalogRevision | undefined;
-  const scopes = new Map<string, CatalogSource>();
   const pointer = await (async () => {
     try {
       const manifest = resolveHttpCatalogPointerManifest(await probe.json(pointerUrl), pointerUrl);
       pointerAddress = immutableAddress(manifest);
       if (pointerAddress.releaseId !== expected.releaseId) return mismatch('CATALOG_POINTER_RELEASE');
-      if (contractId) revision = await openHttpCatalogRevision(manifest, { ...probe, contractId });
-      else {
-        const release = await openHttpCatalogRelease(manifest, probe);
-        source = release.catalogSource;
-        revision = release.catalogRevision;
-      }
+      const release = await openHttpCatalogAuditRelease(manifest, { ...probe, ...(contractId === undefined ? {} : { contractId }) });
+      source = release.catalogSource;
+      revision = release.catalogRevision;
       return verified;
     } catch (cause) { return probe.failure(cause); }
   })();
@@ -292,12 +288,7 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
       else if (!revision && revisionBoot)
         result = bootMismatch();
       else {
-        let scope = source;
-        if (revision) {
-          const key = JSON.stringify(namespaces);
-          scope = scopes.get(key) ?? await revision.openScope(namespaces, probe.signal);
-          scopes.set(key, scope);
-        }
+        const scope = revision ? await revision.openScope(namespaces, probe.signal) : source;
         result = await matchBoot(scope!, snapshot, probe.signal) ? verified : mismatch('CATALOG_BOOT_CONTENT');
       }
       routes.push({ ...route, observed, ...result });

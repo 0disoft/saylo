@@ -6,7 +6,7 @@ on:
       version:
         description: Exact version already committed in all packages
         required: true
-        default: 1.31.0
+        default: 1.32.0
         type: string
       dist_tag:
         description: npm distribution tag

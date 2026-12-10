@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import { assertPromotionArtifact } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionStore } from './catalog-promotion-pointer.js';
+import type { VerifiedRevisionArtifact } from './http-catalog-revision.js';
 import { timeoutDuration, untilAborted } from './scheduling.js';
 
 export interface CatalogPromotionReadLimits {
@@ -68,8 +69,8 @@ export function createPromotionVerification(options: CatalogPromotionVerificatio
     ? undefined : AbortSignal.timeout(timeoutDuration(options.verificationTimeoutMs));
   const signal = AbortSignal.any([stop.signal, ...(options.signal ? [options.signal] : []), ...(deadline ? [deadline] : [])]);
   let total = 0, cachedBytes = 0;
-  const cache = new Map<string, { payload: unknown; byteLength: number }>();
-  const pending = new Map<string, Promise<unknown>>();
+  const cache = new Map<string, VerifiedRevisionArtifact>();
+  const pending = new Map<string, Promise<VerifiedRevisionArtifact>>();
   const paths = new WeakMap<object, string>();
   const root = counts();
   let rootFailure: VerificationResult['failure'];
@@ -136,21 +137,21 @@ export function createPromotionVerification(options: CatalogPromotionVerificatio
     }
   }
 
-  async function verified(path: string, digest: string, stats: ReadCounts, abort?: AbortSignal): Promise<unknown> {
+  async function verified(path: string, digest: string, stats: ReadCounts, abort?: AbortSignal): Promise<VerifiedRevisionArtifact> {
     signal.throwIfAborted();
     abort?.throwIfAborted();
     const key = path + ':' + digest;
     const hit = cache.get(key);
     if (hit) {
       stats.reusedReads++;
-      return hit.payload;
+      return hit;
     }
     const active = pending.get(key);
     if (active) {
       stats.reusedReads++;
-      const payload = await active;
+      const artifact = await active;
       abort?.throwIfAborted();
-      return payload;
+      return artifact;
     }
     const load = (async () => {
       const bytes = await read(path, stats, abort);
@@ -161,16 +162,17 @@ export function createPromotionVerification(options: CatalogPromotionVerificatio
         let payload: unknown;
         try { payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
         catch (cause) { throw new CatalogLoadError('CATALOG_HTTP', 'Unable to read the catalog release artifact.', { cause }); }
-        if (bytes.byteLength <= MAX_CACHE_BYTES) {
+        const artifact = { payload, byteLength: bytes.byteLength };
+        if (artifact.byteLength <= MAX_CACHE_BYTES) {
           for (const [oldest, item] of cache) {
-            if (cache.size < MAX_CACHE_ENTRIES && bytes.byteLength <= MAX_CACHE_BYTES - cachedBytes) break;
+            if (cache.size < MAX_CACHE_ENTRIES && artifact.byteLength <= MAX_CACHE_BYTES - cachedBytes) break;
             cache.delete(oldest);
             cachedBytes -= item.byteLength;
           }
-          cache.set(key, { payload, byteLength: bytes.byteLength });
-          cachedBytes += bytes.byteLength;
+          cache.set(key, artifact);
+          cachedBytes += artifact.byteLength;
         }
-        return payload;
+        return artifact;
       } catch (error) {
         if (error instanceof Error) paths.set(error, path);
         throw error;

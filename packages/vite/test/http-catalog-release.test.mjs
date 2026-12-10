@@ -24,7 +24,8 @@ import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, col
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
 import { CatalogRegistry } from '../dist/catalog-registry.js';
 import { buildReleaseAssets, createReleaseContract } from '../dist/catalog-release-build.js';
-import { scopeVerifiedRevision } from '../dist/http-catalog-revision.js';
+import { openRevisionPayload, scopeVerifiedRevision } from '../dist/http-catalog-revision.js';
+import { createActivationFixture } from '../../../benchmarks/http-catalog-activation-fixture.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const origin = 'https://catalog.test/';
@@ -1148,6 +1149,90 @@ test('deployment verification separates a stale pointer, stale route and wrong b
   assert.ok(settled.targets.every(result => result.receivedBytes > 0 && result.requests > 3));
   assert.ok(trace.every(request => request.method === 'GET' && request.cache === undefined));
   assert.deepEqual(await store.readPointer(), rollout.current);
+});
+
+test('deployment audit verifies overlapping v3 route scopes over HTTP', async t => {
+  const fixture = createActivationFixture('v3', { namespaces: 9, messagesPerCatalog: 4 });
+  const { manifestPath, blobs, sharedBlobs } = fixture.release();
+  const contractId = getCatalogRevisionContractId(fixture.contract);
+  const routes = new Map();
+  const trace = [];
+  let corrupt;
+  const origin = await listenOnLoopback(t, async (request, response) => {
+    const file = request.url.slice(1);
+    trace.push(file);
+    if (file === 'current.json') return response.end(JSON.stringify({ manifest: manifestPath }));
+    if (routes.has(file)) return response.end(JSON.stringify(routes.get(file)));
+    const asset = file === manifestPath ? blobs.get('manifest.json') : sharedBlobs.get(file);
+    response.writeHead(asset === undefined ? 404 : 200).end(file === corrupt ? '{}' : asset);
+  });
+  const url = file => new URL(file, origin).href;
+  const manifestUrl = url(manifestPath);
+  const revision = await openHttpCatalogRevision(manifestUrl, { contractId });
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [
+    { id: 'app', pointerUrl: url('current.json'), contractId, routes: [] },
+  ] };
+  for (let index = 3; index < 9; index++) {
+    const file = 'route-' + index;
+    const namespaces = ['section-0', 'section-1', 'section-2', 'section-' + index];
+    const catalogSource = await revision.openScope(namespaces);
+    const result = await prepareRequestBoot({ revision, catalogSource, locale: 'fr', catalogNamespacesForRoute: () => namespaces });
+    routes.set(file, { manifestUrl, boot: result.boot });
+    endpoints.targets[0].routes.push({ url: url(file), locale: 'fr', namespaces });
+  }
+  const receipt = {
+    format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract: contractId, store: 'fixture',
+      expected: { manifest: null, revision: null }, manifest: manifestPath },
+    current: { manifest: manifestPath, revision: 'published' },
+  };
+  trace.length = 0;
+  const report = await verifyCatalogDeployment(receipt, endpoints);
+  assert.equal(report.outcome, 'verified');
+  const [target] = report.targets;
+  const artifacts = trace.filter(file => file === manifestPath || file.startsWith('blobs/'));
+  assert.equal(target.requests, trace.length);
+  assert.deepEqual(trace.filter(file => routes.has(file)), [...routes.keys()]);
+  assert.equal(artifacts.length, 28, 'Each of the nine namespace indexes and eighteen catalog pairs is read once, plus the root.');
+  assert.equal(new Set(artifacts).size, artifacts.length);
+  t.diagnostic(JSON.stringify({ requests: target.requests, artifactRequests: artifacts.length,
+    receivedBytes: target.receivedBytes, durationMs: target.durationMs }));
+
+  corrupt = artifacts.find(file => file.startsWith('blobs/'));
+  assert.ok(corrupt);
+  const next = await verifyCatalogDeployment(receipt, endpoints);
+  assert.equal(next.outcome, 'rejected', 'A second audit must fetch its own artifacts.');
+  assert.equal(next.targets[0].routes[0].code, 'CATALOG_INTEGRITY');
+});
+
+test('v3 audit scope reuse evicts the oldest verified indexes and catalogs at its entry limits', async () => {
+  const fixture = createActivationFixture('v3', { namespaces: 33, messagesPerCatalog: 1 });
+  const { manifestPath, releaseId, blobs, sharedBlobs } = fixture.release();
+  const reads = [];
+  const revision = await openRevisionPayload(JSON.parse(blobs.get('manifest.json')), new URL(manifestPath, origin), releaseId,
+    async (url, digest) => {
+      const file = url.pathname.slice(1);
+      reads.push(file);
+      const text = sharedBlobs.get(file);
+      assert.equal(hash(text), digest);
+      return { payload: JSON.parse(text), byteLength: Buffer.byteLength(text) };
+    }, { cacheAuditArtifacts: true, timeoutMs: 5000 });
+
+  async function readScope(index) {
+    const namespace = 'section-' + index;
+    const scope = await revision.openScope([namespace]);
+    for (const locale of ['en', 'fr']) {
+      const catalog = await scope.loadCatalog(locale, namespace);
+      assert.equal(catalog.catalog.messages.key0.source, `${locale} ${namespace} 0 • Original for {name}`);
+    }
+  }
+  for (let index = 0; index < 33; index++) await readScope(index);
+  assert.equal(reads.length, 99);
+  const oldest = reads.slice(0, 3);
+  await readScope(32);
+  assert.equal(reads.length, 99);
+  await readScope(0);
+  assert.deepEqual(reads.slice(99), oldest);
 });
 
 test('deployment CLI verifies existing boot formats and bounds failed HTTP observations', async t => {

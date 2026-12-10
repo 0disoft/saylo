@@ -133,7 +133,7 @@ async function verifyCandidate(options: PromotionStoreOptions, manifest: string,
   try {
     signal.throwIfAborted();
     if (contractIds) {
-      const payload = await attempt.verified(manifest, releaseId, attempt.root);
+      const { payload } = await attempt.verified(manifest, releaseId, attempt.root);
       assertCandidateProfiles(payload, contractIds);
       for (const profile of profiles) {
         const id = digest(catalogContractIdentity(profile.contract));

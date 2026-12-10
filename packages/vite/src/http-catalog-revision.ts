@@ -1,17 +1,49 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { CatalogKey, CatalogManifest, CatalogMetadata, CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
+import type { CatalogKey, CatalogManifest, CatalogMetadata, CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog, ParsedCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogArtifactUrl, releaseManifestPath } from './catalog-release-layout.js';
 import { catalogContractIdentity, readNamespaceAssets, readRevisionProfiles } from './catalog-revision-document.js';
 import type { RevisionProfile } from './catalog-revision-document.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
 
-type Read = (url: URL, digest: string, signal?: AbortSignal, blob?: boolean) => Promise<unknown>;
+export interface VerifiedRevisionArtifact {
+  readonly payload: unknown;
+  readonly byteLength: number;
+}
+
+type Read = (url: URL, digest: string, signal?: AbortSignal, blob?: boolean) => Promise<VerifiedRevisionArtifact>;
+type SizedValue<T> = { readonly value: T; readonly byteLength: number };
 
 const maxScopedManifests = 32;
 const maxScopedMetadata = 2048;
 const manifestWeight = ({ catalogs, availableLocales, availableNamespaces }: CatalogManifest) =>
   catalogs.length + availableLocales.length + availableNamespaces.length;
+
+function cacheVerifiedArtifacts<T>(maxEntries: number, maxBytes: number) {
+  const entries = new Map<string, SizedValue<T>>();
+  let retainedBytes = 0;
+  return async (key: string, signal: AbortSignal | undefined, load: () => Promise<SizedValue<T>>): Promise<T> => {
+    signal?.throwIfAborted();
+    const hit = entries.get(key);
+    if (hit) {
+      entries.delete(key);
+      entries.set(key, hit);
+      return hit.value;
+    }
+    const entry = await load();
+    signal?.throwIfAborted();
+    if (entry.byteLength <= maxBytes && !entries.has(key)) {
+      for (const [oldest, previous] of entries) {
+        if (entries.size < maxEntries && entry.byteLength <= maxBytes - retainedBytes) break;
+        entries.delete(oldest);
+        retainedBytes -= previous.byteLength;
+      }
+      entries.set(key, entry);
+      retainedBytes += entry.byteLength;
+    }
+    return entry.value;
+  };
+}
 
 /** Each eager release and contract shares only validated manifests between SSR requests. */
 export function scopeVerifiedRevision(revision: CatalogRevision, catalogSource: CatalogSource): CatalogRevision {
@@ -68,7 +100,8 @@ export function scopeVerifiedRevision(revision: CatalogRevision, catalogSource: 
 
 export async function openRevisionPayload(payload: unknown, url: URL, releaseId: string, read: Read,
   options: { readonly contract?: CatalogReleaseContract; readonly contractId?: string; readonly maxCachedCatalogs?: number;
-    readonly timeoutMs: number; readonly recordPair?: (key: CatalogKey, asset: string, base: string) => void }): Promise<CatalogRevision> {
+    readonly timeoutMs: number; readonly cacheAuditArtifacts?: boolean;
+    readonly recordPair?: (key: CatalogKey, asset: string, base: string) => void }): Promise<CatalogRevision> {
   if (!url.pathname.endsWith('/' + releaseManifestPath(releaseId)))
     throw new CatalogLoadError('CATALOG_RELEASE_URL', 'A revision must be under /releases/<sha256>/manifest.json.');
   const profiles = readRevisionProfiles(payload);
@@ -87,6 +120,12 @@ export async function openRevisionPayload(payload: unknown, url: URL, releaseId:
       options.contract.schemas.some(({ namespace, fingerprint }) => references.get(namespace)?.fingerprint !== fingerprint)))
     throw new CatalogLoadError('CATALOG_CONTRACT', 'The revision profile does not match the app schema or locales.');
 
+  // Each revision instance belongs to one root URL and one profile. Only the
+  // audit shares validated artifacts across its independently opened route scopes.
+  const indexes = options.cacheAuditArtifacts ? cacheVerifiedArtifacts<ReturnType<typeof readNamespaceAssets>>(32, 1024 * 1024) : undefined;
+  const catalogs = options.cacheAuditArtifacts ? cacheVerifiedArtifacts<ParsedCatalog>(64, 3 * 1024 * 1024) : undefined;
+  const maxCachedCatalogs = catalogs ? 0 : options.maxCachedCatalogs;
+
   async function openScope(requested: readonly string[], signal?: AbortSignal): Promise<CatalogSource> {
     signal?.throwIfAborted();
     if (!requested.length || new Set(requested).size !== requested.length || requested.some(name => !references.has(name)))
@@ -98,14 +137,18 @@ export async function openRevisionPayload(payload: unknown, url: URL, releaseId:
     const manifest = validateCatalogManifest({ sessionId, registryRevision: 0, baseLocale,
       availableLocales: profile.locales, availableNamespaces: requested, catalogs: entries.map(({ metadata }) => metadata) });
     return createStaticCatalogSource(manifest, [], entries, {
-      timeoutMs: options.timeoutMs, ...(options.maxCachedCatalogs === undefined ? {} : { maxCachedCatalogs: options.maxCachedCatalogs }),
+      timeoutMs: options.timeoutMs, ...(maxCachedCatalogs === undefined ? {} : { maxCachedCatalogs }),
     });
   }
 
   async function openIndex(namespace: string, signal?: AbortSignal) {
     const { fingerprint, sha256 } = references.get(namespace)!;
-    const body = await read(catalogArtifactUrl('v3', sha256, url), sha256, signal, true);
-    const assets = readNamespaceAssets(body, profile, namespace);
+    const address = catalogArtifactUrl('v3', sha256, url);
+    const open = async () => {
+      const { payload, byteLength } = await read(address, sha256, signal, true);
+      return { value: readNamespaceAssets(payload, profile, namespace), byteLength };
+    };
+    const assets = indexes ? await indexes(JSON.stringify([address.href, namespace]), signal, open) : (await open()).value;
     const base = options.recordPair && assets.find(asset => asset.locale === baseLocale);
     const baseUrl = base && catalogArtifactUrl('v3', base.sha256, url).href;
     return assets.map(({ locale, sha256 }) => {
@@ -113,11 +156,16 @@ export async function openRevisionPayload(payload: unknown, url: URL, releaseId:
       if (baseUrl) options.recordPair?.(key, catalogArtifactUrl('v3', sha256, url).href, baseUrl);
       const metadata = { status: 'present' as const, key, catalogVersion: 1, namespaceSchemaFingerprint: fingerprint };
       return { key, metadata, async load(signal?: AbortSignal): Promise<CatalogOutcome> {
-        const payload = await read(catalogArtifactUrl('v3', sha256, url), sha256, signal, true);
-        const catalog = decodeCatalog(payload as CompactCatalog);
-        if (catalog.locale !== locale || catalog.namespace !== namespace ||
-            (locale === baseLocale && createBaseSchema(catalog).fingerprint !== fingerprint))
-          throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Revision catalog does not match the requested pair or schema.');
+        const address = catalogArtifactUrl('v3', sha256, url);
+        const load = async () => {
+          const { payload, byteLength } = await read(address, sha256, signal, true);
+          const value = decodeCatalog(payload as CompactCatalog);
+          if (value.locale !== locale || value.namespace !== namespace ||
+              (locale === baseLocale && createBaseSchema(value).fingerprint !== fingerprint))
+            throw new CatalogLoadError('CATALOG_RELEASE_PAIR', 'Revision catalog does not match the requested pair or schema.');
+          return { value, byteLength };
+        };
+        const catalog = catalogs ? await catalogs(JSON.stringify([address.href, locale, namespace]), signal, load) : (await load()).value;
         return { ...metadata, sessionId, catalog };
       } };
     });
