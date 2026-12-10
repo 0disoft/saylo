@@ -99,6 +99,7 @@ try {
   await writeFile(path.join(app, 'app/plugins/test-lifecycle.js'), `
 import { defineNuxtPlugin, useRequestEvent } from '#app';
 import { setResponseHeader } from 'h3';
+import { isNavigationFailure, NavigationFailureType } from 'vue-router';
 export default defineNuxtPlugin({
   name: 'test-lifecycle',
   dependsOn: ['saylo'],
@@ -111,6 +112,7 @@ export default defineNuxtPlugin({
       if (release) setResponseHeader(event, 'x-saylo-release', release);
       instance.onDispose(() => setResponseHeader(event, 'x-saylo-disposed', '1'));
     } else {
+      window.sayloTestNavigate = async to => isNavigationFailure(await app.$router.push(to), NavigationFailureType.cancelled);
       const reflectScope = snapshot => { document.documentElement.dataset.scope = [...snapshot.loadedNamespaces].sort().join(','); };
       const unsubscribe = instance.subscribe(reflectScope);
       app.hook('app:mounted', () => {

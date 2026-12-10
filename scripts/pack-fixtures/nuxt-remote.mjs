@@ -107,6 +107,31 @@ export async function verifyNuxtRemoteCatalogs({ app, root, modules, browser, st
     assert.equal(await html.getAttribute('data-release'), a.releaseId);
     assert.equal(await heading.textContent(), 'Release A FR home');
     assert.equal(await html.getAttribute('data-scope'), 'common');
+
+    // Keep the older navigation in the middleware while the newer route finishes.
+    await page.evaluate(() => window.sayloTestNavigate('/fr?lang=en&prime=1'));
+    const manifest = JSON.parse(await readFile(path.join(outDir, a.manifestPath), 'utf8'));
+    const about = manifest.profiles[0].namespaces.find(row => row.namespace === 'about');
+    const aboutIndex = cdnOrigin + '/blobs/' + about.sha256 + '.json';
+    const aboutRequest = page.waitForRequest(aboutIndex);
+    const releaseAbout = Promise.withResolvers();
+    await page.route(aboutIndex, async route => { await releaseAbout.promise; await route.continue(); });
+    const obsolete = page.evaluate(() => window.sayloTestNavigate('/fr/about'))
+      .then(cancelled => ({ cancelled }), error => ({ error: error.message }));
+    try {
+      await aboutRequest;
+      assert.equal(await page.evaluate(() => window.sayloTestNavigate('/en')), false);
+      await page.waitForURL('**/en');
+      await heading.filter({ hasText: 'Release A EN home' }).waitFor();
+    } finally {
+      releaseAbout.resolve();
+    }
+    assert.deepEqual(await obsolete, { cancelled: true });
+    await page.unroute(aboutIndex);
+    await page.evaluate(() => window.sayloTestNavigate('/fr?lang=en'));
+    await heading.filter({ hasText: 'Release A FR home' }).waitFor();
+    assert.equal(await html.getAttribute('data-scope'), 'common');
+
     await page.locator('#about').click();
     await heading.filter({ hasText: 'Release A FR about' }).waitFor();
     assert.equal(await html.getAttribute('data-scope'), 'about,common');
