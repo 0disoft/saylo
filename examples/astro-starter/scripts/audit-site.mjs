@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +8,7 @@ import { AuditLimitError, createAuditReader } from './audit-http.mjs';
 import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
 import { changedAuditScope } from './audit-scope.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
-import { readRouteIndex } from './route-plan.mjs';
+import { readDeploymentBuild, readEvidence, scopeDeploymentBuild, sha256 } from './deployment-evidence.mjs';
 import { articleAds, siteOrigin } from './site-config.mjs';
 
 const sitemapNs = 'http://www.sitemaps.org/schemas/sitemap/0.9';
@@ -72,7 +71,7 @@ const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolean' }, a
   'build-evidence': { type: 'string' },
   ...Object.fromEntries(Object.keys(numericOptions).map(name => [name, { type: 'string' }])) };
 
-export async function auditSite(values, env = process.env) {
+export async function auditSite(values, env = process.env, prepared) {
   function budgetOption(name) {
     const [fallback, maximum] = numericOptions[name];
     if (values[name] === undefined) return fallback;
@@ -92,11 +91,13 @@ export async function auditSite(values, env = process.env) {
   const issues = [];
   const issue = (code, details = {}) => issues.push({ code, ...details });
   const sharedLimits = new Set(['audit-request-limit', 'audit-time-limit', 'audit-total-byte-limit']);
-  const changed = values['changed-from'] !== undefined || values['route-index'] !== undefined || values.redirects !== undefined;
-  const exactBuild = values['build-evidence'] !== undefined;
-  if (exactBuild && (!values.live || changed || values['site-index'] !== undefined))
-    throw new Error('--build-evidence requires --live and a full audit.');
-  if (changed && (!values.live || !values['changed-from'] || !values['route-index'] || values['site-index'] !== undefined)) {
+  const changed = prepared?.scope !== undefined || values['changed-from'] !== undefined ||
+    values['route-index'] !== undefined || values.redirects !== undefined;
+  const exactBuild = prepared !== undefined || values['build-evidence'] !== undefined;
+  if (exactBuild && (!values.live || values['site-index'] !== undefined || values['route-index'] !== undefined ||
+    (values.redirects !== undefined && !values['changed-from'])))
+    throw new Error('--build-evidence requires --live. Use --changed-from to scope it and --redirects to check approved redirects.');
+  if (!exactBuild && changed && (!values.live || !values['changed-from'] || !values['route-index'] || values['site-index'] !== undefined)) {
     throw new Error('Changed audit requires --live, --changed-from and --route-index. Use --site-index for the full audit.');
   }
 
@@ -107,20 +108,28 @@ export async function auditSite(values, env = process.env) {
 
   let expected, scope, buildSha256, htmlByPath;
   if (exactBuild) {
+    let build;
     try {
-      const bytes = await readFile(values['build-evidence']);
-      buildSha256 = createHash('sha256').update(bytes).digest('hex');
-      const evidence = JSON.parse(bytes.toString('utf8'));
-      if (evidence?.format !== 'saylo-deployment-build/v1' ||
-          evidence.publication?.format !== 'saylo-publication-report/v1' || evidence.publication.blocked !== false ||
-          evidence.publication.uiApprovals?.passed !== true || !Array.isArray(evidence.publication.articles) ||
-          evidence.publication.articles.some(article => !article.draft && article.issues?.length !== 0))
-        throw new Error('Expected deployment build evidence from a passing publication check.');
-      const index = readRouteIndex(evidence.routeIndex, origin);
-      if (index.htmlByPath.size !== index.pages.size) throw new Error('Build evidence needs an HTML fingerprint for every page.');
-      expected = index.seo;
-      htmlByPath = index.htmlByPath;
+      if (prepared) build = prepared.build;
+      else {
+        const bytes = await readFile(values['build-evidence']);
+        buildSha256 = sha256(bytes);
+        build = readDeploymentBuild({ data: JSON.parse(bytes.toString('utf8')), sha256: buildSha256 }, origin);
+      }
+      buildSha256 = build.sha256;
+      expected = build.index.seo;
+      htmlByPath = build.index.htmlByPath;
     } catch (error) { issue('invalid-build-evidence', { message: error.message }); }
+    if (build && changed) {
+      try {
+        if (prepared) scope = prepared.scope;
+        else {
+          const [before, redirects] = await Promise.all([readEvidence(values['changed-from']),
+            values.redirects === undefined ? undefined : readEvidence(values.redirects)]);
+          ({ scope } = scopeDeploymentBuild(build, origin, before.data, redirects?.data));
+        }
+      } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
+    }
   } else if (changed) {
     const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
     try {
@@ -135,7 +144,7 @@ export async function auditSite(values, env = process.env) {
   }
   const inputValid = changed ? scope !== undefined : (!exactBuild && values['site-index'] === undefined) || expected !== undefined;
   const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
-  const indexReport = !changed && values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
+  const indexReport = (changed && !exactBuild) || values['site-index'] !== undefined ? { expectedPages: expected?.size ?? 0 } : {};
 
   async function readOutput(url, file, type, reportIssue, fingerprint = false) {
     try {
@@ -203,7 +212,7 @@ export async function auditSite(values, env = process.env) {
       if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
     }
   }
-  const urls = scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
+  const urls = inputValid ? scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])] : [];
   const scopedUrls = scope && new Set(urls);
 
   async function auditPage(url) {

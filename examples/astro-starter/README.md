@@ -183,6 +183,24 @@ The step exits successfully only when both audits pass. The site check compares 
 
 To reproduce the site check by itself, run `npm run --silent site:audit -- --live --build-evidence .saylo/deployment-build.json --strict`. To reproduce the SSR check, run `npx --no-install saylo-catalog-release verify-deployment --receipt applied.json --endpoints deployment-targets.json`. Save the combined report on failure as well as success. Each audit observes its configured endpoints during the run. Your deployment system still controls cutover and rollback. [Catalog receipt and endpoint format](../../docs/http-catalog-releases.md#verify-deployed-pointers-and-route-boot-after-applying-a-receipt)
 
+### Verify against a reviewed deployment plan
+
+Create a plan from the intended artifacts before checking the live deployment. The command reads local files and emits `saylo-deployment-plan/v1`. Review its static origin, expected catalog release and revision, and each SSR target's URL, contract ID and route scopes. Static and SSR origins can differ. Keep the reviewed plan with the trusted CI artifacts.
+
+```sh
+npm run --silent deployment:plan -- \
+  --build .saylo/deployment-build.json \
+  --receipt applied.json --endpoints deployment-targets.json > deployment-plan.json
+npm run --silent deployment:verify -- \
+  --build .saylo/deployment-build.json \
+  --receipt applied.json --endpoints deployment-targets.json \
+  --plan deployment-plan.json > deployment-verification.json
+```
+
+Pass the same inputs and options to both commands, including `--ads` if used. The verifier checks the SHA-256 of each artifact and rejects a different combination before contacting the site or SSR endpoints. The verification report includes the approved plan ID and file digest.
+
+To limit the static HTML check to changed pages, add `--previous-build previous-deployment-build.json --previous-verification previous-deployment-verification.json` to both commands. The earlier report must show a passing full verification for those exact build bytes and the same site origin. If URLs moved, also pass `--redirects redirects.json` from the approved route plan for the two builds. The verifier checks the full live sitemap, changed HTML and its language variants, approved redirects, and every listed SSR route. The report distinguishes selected, checked, skipped and unverified HTML. Use a full verification when you need to check the current live bytes of every page.
+
 ### Bound live checks
 
 Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, URL redirects, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.

@@ -28,7 +28,7 @@ export async function verifyAstroDeployment({ directory, build, run }) {
   const contract = createReleaseContract(new CatalogRegistry('fixture', 'en', [catalog]).manifest(), 'en', undefined, false, false);
   await mkdir(path.dirname(source), { recursive: true });
 
-  await withAstroOutput(directory, async site => {
+  await withAstroOutput(directory, site => withAstroOutput(directory, async ssr => {
     await build(site);
     const buildBytes = await readFile(path.join(directory, buildEvidence));
     const evidence = JSON.parse(buildBytes);
@@ -47,14 +47,16 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     const receipt = await promote(a);
     await write(receiptFile, receipt);
     const receiptBytes = await readFile(path.join(directory, receiptFile));
-    const pointerUrl = site + '/catalog/current.json';
-    const manifestUrl = new URL(a.manifestPath, site + '/catalog/').href;
+    const pointerUrl = ssr + '/catalog/current.json';
+    const manifestUrl = new URL(a.manifestPath, ssr + '/catalog/').href;
     const release = await openHttpCatalogRelease(manifestUrl);
     const { boot } = await prepareRequestBoot({ catalogSource: release.catalogSource, revision: release.catalogRevision,
       locale: 'en', catalogNamespacesForRoute: () => ['common'] });
-    await write('dist/catalog/boot.json', { manifestUrl, boot });
+    const bootFile = 'dist/catalog/boot.json';
+    await write(bootFile, { manifestUrl, boot });
     const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [{
-      id: 'catalog-fixture', pointerUrl, routes: [{ url: site + '/catalog/boot.json', locale: 'en', namespaces: ['common'] }],
+      id: 'catalog-fixture', pointerUrl, contractId: release.catalogRevision.contractId,
+      routes: [{ url: ssr + '/catalog/boot.json', locale: 'en', namespaces: ['common'] }],
     }] };
     await write(endpointsFile, endpoints);
     const args = ['scripts/verify-deployment.mjs', '--build', buildEvidence, '--receipt', receiptFile, '--endpoints', endpointsFile];
@@ -65,9 +67,9 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     assert.equal(passed.catalog.receiptSha256, hash(receiptBytes));
     assert.equal(passed.catalog.report.expected.releaseId, a.releaseId);
 
-    async function reject() {
+    async function reject(...flags) {
       let report;
-      await assert.rejects(run(args, site), error => {
+      await assert.rejects(run([...args, ...flags], site), error => {
         report = JSON.parse(error.stdout);
         return error.code === 1 && report.passed === false;
       });
@@ -75,6 +77,63 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     }
     const home = path.join(directory, 'dist/index.html');
     const html = await readFile(home);
+
+    const planFile = '.saylo/deployment-plan.json';
+    const planned = ['--plan', planFile];
+    const plan = JSON.parse((await run([...args, '--create-plan'], site)).stdout);
+    assert.equal(plan.format, 'saylo-deployment-plan/v1');
+    assert.equal(plan.site.origin, site);
+    assert.equal(plan.catalog.targets[0].contractId, release.catalogRevision.contractId);
+    assert.equal(new URL(plan.catalog.targets[0].pointerUrl).origin, ssr);
+    await write(planFile, plan);
+    const plannedReport = JSON.parse((await run([...args, ...planned], site)).stdout);
+    assert.equal(plannedReport.format, passed.format);
+    assert.equal(plannedReport.plan.planId, plan.planId);
+    assert.equal(plannedReport.passed, true);
+
+    const anotherProfile = structuredClone(endpoints);
+    anotherProfile.targets[0].contractId = 'b'.repeat(64);
+    await write(endpointsFile, anotherProfile);
+    const wrongPlan = await reject(...planned);
+    assert.equal(wrongPlan.error.code, 'DEPLOYMENT_PLAN_REJECTED');
+    assert.equal(wrongPlan.site.skipped, true);
+    assert.equal(wrongPlan.catalog.skipped, true);
+    await write(endpointsFile, endpoints);
+
+    const wrongBoot = JSON.parse(boot);
+    wrongBoot.contractId = anotherProfile.targets[0].contractId;
+    const otherSession = a.releaseId + ':' + wrongBoot.contractId;
+    wrongBoot.snapshot.manifest.sessionId = otherSession;
+    for (const outcome of wrongBoot.snapshot.catalogOutcomes) outcome.sessionId = otherSession;
+    await write(bootFile, { manifestUrl, boot: JSON.stringify(wrongBoot) });
+    const wrongLiveProfile = await reject(...planned);
+    assert.equal(wrongLiveProfile.catalog.report.targets[0].routes[0].code, 'CATALOG_CONTRACT');
+    await write(bootFile, { manifestUrl, boot });
+
+    const previousBuild = '.saylo/previous-build.json', previousVerification = '.saylo/previous-verification.json';
+    await writeFile(path.join(directory, previousBuild), buildBytes);
+    await write(previousVerification, passed);
+    const updatedHtml = Buffer.concat([html, Buffer.from('<!-- Approved change -->')]);
+    const updatedEvidence = structuredClone(evidence);
+    updatedEvidence.routeIndex.pages.find(page => page.kind === 'home').htmlSha256 = hash(updatedHtml);
+    await write(buildEvidence, updatedEvidence);
+    await writeFile(home, updatedHtml);
+    const mixed = await reject(...planned);
+    assert.equal(mixed.error.code, 'DEPLOYMENT_PLAN_REJECTED');
+    assert.equal(mixed.site.skipped, true);
+    const scope = ['--previous-build', previousBuild, '--previous-verification', previousVerification];
+    const scopedPlan = JSON.parse((await run([...args, ...scope, '--create-plan'], site)).stdout);
+    await write(planFile, scopedPlan);
+    const scoped = JSON.parse((await run([...args, ...scope, ...planned], site)).stdout);
+    assert.equal(scoped.plan.planId, scopedPlan.planId);
+    assert.equal(scoped.site.report.coverage.sitemapChecked, true);
+    assert.deepEqual(scoped.site.report.coverage.html, { selected: 1, checked: 1, unverified: 0, skipped: evidence.routeIndex.pages.length - 1 });
+    assert.equal(scoped.catalog.report.targets[0].routes[0].outcome, 'verified');
+    await write(previousVerification, scoped);
+    await assert.rejects(run([...args, ...scope, '--create-plan'], site), /passing full deployment verification/);
+    await writeFile(path.join(directory, buildEvidence), buildBytes);
+    await writeFile(home, html);
+
     await writeFile(home, Buffer.concat([html, Buffer.from('<!-- Stale build content -->')]));
     const wrongSite = await reject();
     assert.equal(wrongSite.catalog.passed, true);
@@ -82,11 +141,15 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     await writeFile(home, html);
 
     const changed = await promote(b);
+    await write(receiptFile, changed);
+    await write(planFile, plan);
+    assert.equal((await reject(...planned)).error.code, 'DEPLOYMENT_PLAN_REJECTED');
+    await writeFile(path.join(directory, receiptFile), receiptBytes);
     const wrongRelease = await reject();
     assert.equal(wrongRelease.site.passed, true);
     assert.equal(wrongRelease.catalog.report.targets[0].pointer.code, 'CATALOG_POINTER_RELEASE');
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, changed));
     assert.equal(JSON.parse((await run(args, site)).stdout).passed, true);
-  });
-  console.log('[astro-starter] The combined gate verified both approved artifacts, rejected stale HTML and a different pointer independently, and passed after rollback.');
+  }));
+  console.log('[astro-starter] Planned full and scoped audits verified separate static and SSR origins, rejected mixed evidence and wrong SSR profiles, and preserved the legacy gate and rollback.');
 }

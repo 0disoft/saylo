@@ -303,11 +303,25 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
     durationMs: performance.now() - started };
 }
 
+function deploymentEvidence(receipt: Receipt, input: CatalogDeploymentTargets) {
+  const expected = receiptExpected(receipt);
+  return { expected, targets: readTargets(input, expected.contractIds) };
+}
+
+/** Validate receipt and targets and describe the expected deployment without contacting its endpoints. */
+export function describeCatalogDeployment(receipt: Receipt, input: CatalogDeploymentTargets):
+  { readonly expected: CatalogDeploymentVerificationReport['expected']; readonly targets: readonly CatalogDeploymentTarget[] } {
+  const { expected, targets } = deploymentEvidence(receipt, input);
+  return { expected, targets: targets.map(({ id, pointerUrl, contractId, routes }) => ({
+    id, pointerUrl: pointerUrl.href, ...(contractId === undefined ? {} : { contractId }),
+    routes: routes.map(({ url, locale, namespaces }) => ({ url: url.href, locale, namespaces })),
+  })) };
+}
+
 /** Compare applied receipt evidence with live, read-only deployment observations. */
 export async function verifyCatalogDeployment(receipt: Receipt, input: CatalogDeploymentTargets,
   options: CatalogDeploymentVerificationOptions = {}): Promise<CatalogDeploymentVerificationReport> {
-  const expected = receiptExpected(receipt);
-  const targets = readTargets(input, expected.contractIds);
+  const { expected, targets } = deploymentEvidence(receipt, input);
   const openProbe = networkFor(options);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
   const results: TargetVerification[] = [];

@@ -12,6 +12,7 @@
     "ads:check": "node scripts/check-ads.mjs",
     "site:audit": "node scripts/audit-site.mjs",
     "site:routes": "node scripts/site-routes.mjs",
+    "deployment:plan": "node scripts/verify-deployment.mjs --create-plan",
     "deployment:verify": "node scripts/verify-deployment.mjs",
     "preview": "astro preview"
   },

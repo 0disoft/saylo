@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
+import { prepareDeploymentPlan } from '../../examples/astro-starter/scripts/deployment-plan.mjs';
 import { planRouteChanges, approveRouteRedirects } from '../../examples/astro-starter/scripts/route-plan.mjs';
 
 const audit = fileURLToPath(new URL('../../examples/astro-starter/scripts/audit-site.mjs', import.meta.url));
@@ -16,6 +18,8 @@ const oldPath = '/en/articles/old/';
 const newPath = '/en/articles/new/';
 const alternatePath = '/ko/articles/%EC%82%B0%EC%B1%85/';
 const unrelatedPath = '/ja/articles/solo/';
+const html = (page, links = page.alternates) => `<html lang="${page.locale}"><head><link rel="canonical" href="${page.url}">${links
+  .map(link => `<link rel="alternate" hreflang="${link.locale}" href="${link.url}">`).join('')}</head><body></body></html>`;
 
 function indexes(origin) {
   const publication = (english, digest) => {
@@ -64,6 +68,56 @@ test('scope accepts only redirects tied to the reviewed plan and preserves v1.22
   assert.throws(() => changedAuditScope(before, after, origin, { ...approved, redirects: [] }), /differ from the reviewed route plan/);
 });
 
+test('offline deployment plans bind the fully verified baseline and reviewed redirect rules', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'saylo-deployment-plan-'));
+  t.after(async () => {
+    assert.equal(path.dirname(directory), path.resolve(tmpdir()));
+    assert.ok(path.basename(directory).startsWith('saylo-deployment-plan-'));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const origin = 'https://journeys.example.test';
+  const { before, after } = indexes(origin);
+  const build = routeIndex => ({ format: 'saylo-deployment-build/v1', routeIndex,
+    publication: { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] } });
+  const baseline = JSON.stringify(build(before));
+  const baselineHash = createHash('sha256').update(baseline).digest('hex');
+  const verification = { format: 'saylo-deployment-verification/v1', passed: true, site: { passed: true, report: {
+    format: 'saylo-site-audit/v1', origin, input: 'http', passed: true, auditedPages: before.pages.length,
+    build: { sha256: baselineHash, expectedPages: before.pages.length, publicationApproved: true },
+  } } };
+  const manifest = 'releases/' + 'c'.repeat(64) + '/manifest.json';
+  const routePlan = planRouteChanges(before, after, { status: 308 });
+  const approved = approveRouteRedirects(routePlan, routePlan.planId);
+  const values = Object.fromEntries(['build', 'receipt', 'endpoints', 'previous-build', 'previous-verification', 'redirects']
+    .map(name => [name, path.join(directory, name + '.json')]));
+  const write = (name, data) => writeFile(values[name], JSON.stringify(data));
+  await Promise.all([
+    write('build', build(after)), writeFile(values['previous-build'], baseline), write('previous-verification', verification),
+    write('redirects', approved),
+    write('receipt', { format: 'saylo-catalog-promotion-receipt/v1',
+      plan: { format: 'saylo-catalog-promotion/v1', store: 'fixture', expected: { manifest: null, revision: null },
+        manifest, contract: 'a'.repeat(64) }, current: { manifest, revision: 'applied' } }),
+    write('endpoints', { format: 'saylo-catalog-deployment-targets/v1', targets: [{
+      id: 'catalog', pointerUrl: 'https://ssr.example.test/current.json', contractId: 'a'.repeat(64),
+      routes: [{ url: 'https://ssr.example.test/boot.json', locale: 'en', namespaces: ['common'] }],
+    }] }),
+  ]);
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Planning must stay offline.'); });
+  const prepare = (options = values) => prepareDeploymentPlan(options, { SAYLO_SITE_URL: origin });
+  const { plan, siteAudit } = await prepare();
+  assert.deepEqual((await prepare()).plan, plan);
+  assert.equal(plan.artifacts.previousBuildSha256, baselineHash);
+  assert.equal(plan.artifacts.redirectsSha256, createHash('sha256').update(JSON.stringify(approved)).digest('hex'));
+  assert.deepEqual(siteAudit.scope.redirects, [{ from: origin + oldPath, to: origin + newPath, status: 308 }]);
+  await assert.rejects(prepare({ ...values, redirects: undefined }), /require --redirects/);
+  await write('redirects', { ...approved, redirects: [] });
+  await assert.rejects(prepare(), /differ from the reviewed route plan/);
+  await write('redirects', approved);
+  await writeFile(values['previous-build'], baseline + '\n');
+  await assert.rejects(prepare(), /passing full deployment verification/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('live audit checks all sitemap entries, only selected HTML, redirects without following, and shared budgets', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'saylo-audit-scope-'));
   t.after(async () => {
@@ -72,7 +126,7 @@ test('live audit checks all sitemap entries, only selected HTML, redirects witho
     await rm(directory, { recursive: true, force: true });
   });
   const seen = [];
-  let site, after, dropped, wrongSitemapAlternate, wrongRedirect, wrongHtmlAlternate;
+  let site, after, dropped, wrongSitemapAlternate, wrongRedirect, wrongHtmlAlternate, staleHtml;
   const server = createServer((request, response) => {
     seen.push(request.url);
     if (request.url === oldPath) {
@@ -89,8 +143,7 @@ test('live audit checks all sitemap entries, only selected HTML, redirects witho
       const page = after.pages.find(page => page.url === site + request.url);
       if (!page) return response.writeHead(404).end();
       const links = page.alternates.filter(link => !wrongHtmlAlternate || request.url !== alternatePath || link.locale !== 'en');
-      response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<html lang="${page.locale}"><head><link rel="canonical" href="${page.url}">${
-        links.map(link => `<link rel="alternate" hreflang="${link.locale}" href="${link.url}">`).join('')}</head><body></body></html>`);
+      response.writeHead(200, { 'Content-Type': 'text/html' }).end(html(page, links) + (staleHtml === request.url ? '<!-- stale -->' : ''));
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -154,4 +207,28 @@ test('live audit checks all sitemap entries, only selected HTML, redirects witho
   assert.equal(noChanges.coverage.sitemapChecked, true);
   assert.deepEqual(noChanges.coverage.html, { selected: 0, checked: 0, unverified: 0, skipped: 7 });
   assert.deepEqual(seen, ['/sitemap.xml']);
+
+  const buildFile = path.join(directory, 'build.json');
+  const routeIndex = structuredClone(after);
+  for (const page of routeIndex.pages) page.htmlSha256 = createHash('sha256').update(html(page)).digest('hex');
+  const before = structuredClone(fixture.before);
+  for (const page of before.pages) page.htmlSha256 = createHash('sha256').update(html(page)).digest('hex');
+  await Promise.all([
+    writeFile(buildFile, JSON.stringify({ format: 'saylo-deployment-build/v1', routeIndex,
+      publication: { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] } })),
+    writeFile(beforeFile, JSON.stringify(before)),
+  ]);
+  const exact = ['--build-evidence', buildFile, '--changed-from', beforeFile, '--redirects', approvedFile];
+  staleHtml = unrelatedPath;
+  const exactScoped = await run(...exact);
+  assert.equal(exactScoped.passed, true);
+  assert.equal(exactScoped.build.publicationApproved, true);
+  assert.deepEqual(exactScoped.coverage.html, { selected: 2, checked: 2, unverified: 0, skipped: 5 });
+  assert.deepEqual(exactScoped.coverage.redirects, { selected: 1, checked: 1, unverified: 0 });
+  assert.equal(seen.includes(unrelatedPath), false);
+
+  staleHtml = alternatePath;
+  const exactStale = await run(...exact);
+  assert.equal(exactStale.passed, false);
+  assert.deepEqual(exactStale.issues.map(issue => [issue.code, issue.url]), [['build-html-mismatch', site + alternatePath]]);
 });
