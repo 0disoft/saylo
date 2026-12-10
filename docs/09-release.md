@@ -1,6 +1,6 @@
 # 09. Release
 
-See the [1.19.0 release record](../releases/1.19.0.md) for the six npm packages and their compatibility verification. Earlier registry integrity and provenance evidence is in the [1.9.0](../releases/1.9.0.md), [1.5.0](../releases/1.5.0.md), and [0.1.4](../releases/0.1.4.md) release records.
+See the [1.29.0 release record](../releases/1.29.0.md) for the six npm packages and their compatibility verification. Earlier registry integrity and provenance evidence is in the [1.19.0](../releases/1.19.0.md), [1.9.0](../releases/1.9.0.md), [1.5.0](../releases/1.5.0.md), and [0.1.4](../releases/0.1.4.md) release records.
 
 ## Historical publication records
 

@@ -131,7 +131,7 @@ Modifiez `locales/fr/demo.json` pendant que `vite` tourne : le texte se met à j
 
 - [Index de la documentation](docs/README.md) — spécification complète, journal des décisions et benchmarks
 - [Produit et portée](docs/01-product-and-scope.md) · [Architecture](docs/02-architecture.md) · [Protocole de mise à jour](docs/08-update-protocol.md)
-- [Dernières notes de version (1.9.0)](releases/1.9.0.md) · [Procédure de publication](docs/09-release.md)
+- [Dernières notes de version (1.29.0)](releases/1.29.0.md) · [Procédure de publication](docs/09-release.md)
 
 ## Développement local
 
