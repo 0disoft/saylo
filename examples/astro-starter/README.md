@@ -127,6 +127,8 @@ Set up the provider's consent flow or a certified CMP where the provider require
 
 Place a provider-supplied file at `public/ads.txt` to copy it to the domain root when building. Use `npm run --silent ads:check` to check the file for seller records and supported referrals. When AdSense is enabled the check also looks for the configured publisher's Google `DIRECT` record. With `SAYLO_SITE_URL` set to the deployed origin, run `npm run --silent ads:check -- --live` to fetch the root `/ads.txt`, follow host redirects and check the final plain-text response. The commands report issues in JSON and exit with a nonzero status for a failed check. They leave the operator's file intact. [IAB ads.txt format](https://github.com/InteractiveAdvertisingBureau/Supply-Chain-Validation/blob/main/ads.txt%20v1.1.md) · [AdSense ads.txt setup](https://support.google.com/adsense/answer/12171612)
 
+The standalone live check has a 10-second deadline across redirects and accepts up to 8 MiB of decoded response content.
+
 ## Audit the build and deployment
 
 With `SAYLO_SITE_URL` set, run `npm run --silent site:audit` after building. The JSON report compares the directory-index pages in `dist/` with `sitemap.xml`, checks self-canonical links and confirms that HTML and sitemap `hreflang` targets exist and link back. With `--live` it reads the deployed sitemap and checks the listed same-origin pages for successful HTML responses. Add `--ads` to check the root `ads.txt` in the selected output, or `--strict` to return a failure status when the report has issues.

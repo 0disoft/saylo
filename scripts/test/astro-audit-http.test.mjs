@@ -1,10 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAuditReader } from '../../examples/astro-starter/scripts/audit-http.mjs';
+import { inspectAdsTxt } from '../../examples/astro-starter/scripts/check-ads.mjs';
 
 const origin = 'https://example.test';
 const budgets = { maxRequests: 20, maxDurationMs: 5000, maxResponseBytes: 32, maxTotalBytes: 128 };
 const accepts = contentType => contentType?.startsWith('text/plain');
+
+test('standalone ads.txt validation bounds the final decoded response after a redirect', async t => {
+  const partnerUrl = 'https://partner.example/ads.txt';
+  const chunk = new Uint8Array(1024 * 1024);
+  const headers = { 'content-type': 'text/plain' };
+  let reads = 0;
+  let canceled = false;
+  let partnerBody = new ReadableStream({
+    pull(controller) {
+      if (++reads === 12) controller.close();
+      else controller.enqueue(chunk);
+    },
+    cancel() { canceled = true; },
+  });
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === origin + '/ads.txt') return Response.redirect(partnerUrl);
+    assert.equal(url, partnerUrl);
+    return new Response(partnerBody, { headers });
+  });
+
+  const limited = await inspectAdsTxt({ origin });
+  assert.equal(limited.passed, false);
+  assert.deepEqual(limited.issues, [{ code: 'request-failed', message: 'audit-total-byte-limit' }]);
+  assert.equal(canceled, true);
+  assert.ok(reads < 12);
+
+  partnerBody = 'example.test, publisher, DIRECT';
+  const valid = await inspectAdsTxt({ origin });
+  assert.equal(valid.passed, true);
+  assert.equal(valid.finalUrl, partnerUrl);
+  assert.equal(valid.sellers, 1);
+});
 
 test('audit counts each redirect hop and keeps normal pages on their original origin', async () => {
   const requests = [];

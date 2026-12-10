@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createAuditReader } from './audit-http.mjs';
 import { articleAds, siteOrigin } from './site-config.mjs';
 
 const domain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
@@ -40,12 +41,15 @@ function checkContent(text, expectedPublisher, issues) {
 
 const isPlainText = value => value?.split(';')[0].trim().toLowerCase() === 'text/plain';
 
-async function readAds(url, accepts) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-  const contentType = response.headers.get('content-type');
-  const body = response.status === 200 && accepts(contentType) ? await response.text() : undefined;
-  if (body === undefined) await response.body?.cancel();
-  return { url: response.url, status: response.status, contentType, body };
+function readAds(url, accepts, options) {
+  const maxResponseBytes = 8 * 1024 * 1024;
+  const reader = createAuditReader({
+    maxRequests: 21,
+    maxDurationMs: 10_000,
+    maxResponseBytes,
+    maxTotalBytes: maxResponseBytes,
+  });
+  return reader.read(url, accepts, options);
 }
 
 export async function inspectAdsTxt({ origin, file, label, ads, readHttp = readAds }) {
