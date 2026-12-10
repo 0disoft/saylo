@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { scheduler } from '../../../scripts/test/helpers/scheduler.mjs';
 import { createBaseSchema, createStore, parseCatalog, freezeCatalogs as freezeCoreCatalogs } from '@0disoft/saylo-core';
 import { connectDev, freezeCatalogs } from '../dist/client.js';
 import { acceptOutcome, readManifest } from '../../core/dist/loading-registry.js';
@@ -430,24 +431,33 @@ test('stale replies have a retry bound and a later update can recover', t => {
   assert.equal(store.t('demo:hello'), '복구');
 });
 
-test('unanswered snapshots retry with a new generation and stop cancels the timer', async t => {
+test('unanswered snapshots retry with a new generation and stop cancels the reconnect timer', t => {
   const { hot, store } = fixture(t);
+  const clock = scheduler();
   const requests = [];
   const errors = [];
-  let exhausted;
-  const done = new Promise(resolve => { exhausted = resolve; });
   hot.send = (_, request) => requests.push(request);
-  const stop = connectDev(store, { hot, requestTimeoutMs: 10, onDiagnostic: d => { errors.push(d); exhausted(); } });
-  await done;
+  const stop = connectDev(store, { hot, requestTimeoutMs: 10,
+    runtime: { schedule: clock.schedule, now: clock.now }, onDiagnostic: diagnostic => errors.push(diagnostic) });
+  clock.tick(29);
+  assert.equal(requests.length, 3);
+  assert.equal(errors.length, 0);
+  clock.tick(1);
   assert.equal(requests.length, 3);
   assert.equal(new Set(requests.map(r => r.generation)).size, 3);
   assert.equal(errors.length, 1);
+  assert.equal(clock.size, 0);
   assert.equal(store.t('demo:hello'), '초기');
+
   hot.emit('vite:ws:disconnect');
   hot.emit('vite:ws:connect');
-  stop();
-  await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(requests.length, 4);
+  assert.equal(clock.size, 1);
+  stop();
+  assert.equal(clock.size, 0, 'The pending reconnect timer must be removed before it can fire.');
+  clock.tick(40);
+  assert.equal(requests.length, 4);
+  assert.equal(errors.length, 1);
   assert.equal(hot.listenerCount('vite:ws:disconnect'), 0);
   assert.equal(hot.listenerCount('vite:ws:connect'), 0);
 });
