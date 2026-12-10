@@ -112,6 +112,8 @@ saylo-catalog-release apply --store catalog-output --contract dist/saylo-catalog
 
 `rollback` creates a read-only plan to restore the previous manifest. It requires an earlier manifest in the receipt and the receipt's applied revision must still be current. An approval-enforcing app can supply the previous release's saved ledger. The local adapter coordinates Saylo writers that share the directory. Keep manual edits separate from concurrent applies. Remote or shared stores can implement atomic compare-and-swap through `CatalogPromotionStore` from `@0disoft/saylo-vite/catalog-promotion`.
 
+For the local store, `CATALOG_POINTER_WRITE_UNKNOWN` means replacement completed but the new revision could not be confirmed. `CATALOG_POINTER_CLEANUP` reports whether the pointer changed before staging or lock cleanup failed. Inspect the current pointer and resolve any leftover lock before making a new plan.
+
 ### Promote on S3
 
 In the deployment job, point `createS3CatalogPromotionStore` at the S3 bucket and key prefix containing `releases/` and `current.json`. Use the S3 data endpoint with a trailing slash, and pass the job's SigV4-authenticated fetch. The transport must preserve conditional headers and send each pointer PUT at most once. Here is an example with `aws4fetch` and temporary AWS credentials supplied to the job.

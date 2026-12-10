@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -1581,6 +1583,64 @@ test('promotion rechecks persisted plans, rejects competing changes, and support
   await assert.rejects(applyCatalogPromotion(options, plan), { code: 'CATALOG_POINTER_CHANGED' });
   await assert.rejects(planCatalogRollback(options, receipt), { code: 'CATALOG_POINTER_CHANGED' });
   assert.deepEqual((await readdir(root)).sort(), ['current.json', 'releases']);
+});
+
+test('file promotion distinguishes a failed confirmation from a failed write or lock cleanup', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'saylo-pointer-failure-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = await fs.realpath(directory);
+  const store = await createFileCatalogPromotionStore(root);
+  const pointer = path.join(root, 'current.json');
+  const lock = path.join(root, '.saylo-promotion.lock');
+  const a = 'releases/' + 'a'.repeat(64) + '/manifest.json';
+  const b = 'releases/' + 'b'.repeat(64) + '/manifest.json';
+  await writeFile(pointer, JSON.stringify({ manifest: a }));
+  const initial = await store.readPointer();
+  const ioError = Object.assign(new Error('pointer read failed'), { code: 'EIO' });
+  const lockError = Object.assign(new Error('lock removal failed'), { code: 'EBUSY' });
+  const { open, rmdir } = fs;
+  let reads = 0, failReadAt = 3, failCleanup = false;
+  const readMock = t.mock.method(fs, 'open', async (file, ...args) => {
+    if (file === pointer && ++reads === failReadAt) throw ioError;
+    return open(file, ...args);
+  });
+  const cleanupMock = t.mock.method(fs, 'rmdir', async (...args) => {
+    if (args[0] === lock && failCleanup) throw lockError;
+    return rmdir(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.compareAndSwap(initial, b),
+      error => error.code === 'CATALOG_POINTER_WRITE_UNKNOWN' && error.cause === ioError);
+    const published = await store.readPointer();
+    assert.equal(published.manifest, b);
+    assert.deepEqual(await readdir(root), ['current.json']);
+
+    reads = 0;
+    failReadAt = 2;
+    failCleanup = true;
+    await assert.rejects(store.compareAndSwap(published, a), error => {
+      assert.equal(error.code, 'CATALOG_POINTER_CLEANUP');
+      assert.match(error.message, /pointer was not updated/i);
+      assert.deepEqual(error.cause.errors, [ioError, lockError]);
+      return true;
+    });
+    assert.deepEqual(await store.readPointer(), published);
+    await rmdir(lock);
+
+    await assert.rejects(store.compareAndSwap(published, a), error => {
+      assert.equal(error.code, 'CATALOG_POINTER_CLEANUP');
+      assert.match(error.message, /pointer was updated/i);
+      assert.equal(error.cause, lockError);
+      return true;
+    });
+    assert.equal((await store.readPointer()).manifest, a);
+    await rmdir(lock);
+  } finally {
+    readMock.mock.restore();
+    cleanupMock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('catalog release CLI plans and restores a manually configured pointer', async t => {

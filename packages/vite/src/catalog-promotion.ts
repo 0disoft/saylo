@@ -449,18 +449,42 @@ export async function createFileCatalogPromotionStore(directory: string): Promis
         throw cause;
       });
       const temporary = path.join(lock, randomUUID());
+      let published = false;
+      let result: CatalogPointer | undefined;
+      const errors: unknown[] = [];
       try {
         const current = await readPointer();
         if (!samePointer(current, expected)) throw stale();
-        if (current.manifest === manifest) return current;
-        await writeFile(temporary, JSON.stringify({ manifest }) + '\n', { flag: 'wx', ...(signal ? { signal } : {}) });
-        if (!samePointer(await readPointer(), expected)) throw stale();
-        signal?.throwIfAborted();
-        await rename(temporary, pointer);
-        return await readPointer();
-      } finally {
-        try { await rm(temporary, { force: true }); } finally { await rmdir(lock); }
+        if (current.manifest === manifest) result = current;
+        else {
+          await writeFile(temporary, JSON.stringify({ manifest }) + '\n', { flag: 'wx', ...(signal ? { signal } : {}) });
+          if (!samePointer(await readPointer(), expected)) throw stale();
+          signal?.throwIfAborted();
+          await rename(temporary, pointer);
+          published = true;
+          const observed = await readPointer();
+          if (observed.manifest !== manifest) throw stale();
+          result = observed;
+        }
+      } catch (error) { errors.push(error); }
+      const operationErrors = errors.length;
+      try { await rm(temporary, { force: true }); } catch (error) { errors.push(error); }
+      try { await rmdir(lock); } catch (error) { errors.push(error); }
+      if (result && !errors.length) return result;
+
+      const cause = errors.length > 1
+        ? new AggregateError(errors, 'Local catalog promotion and cleanup encountered multiple errors.', { cause: errors[0] })
+        : errors[0];
+      const cleanup = errors.length > operationErrors ? ` Promotion lock cleanup failed at ${lock}.` : '';
+      if (published && !result) {
+        throw new CatalogLoadError('CATALOG_POINTER_WRITE_UNKNOWN',
+          'Local catalog pointer was replaced, but its revision could not be confirmed. Read the current pointer before retrying.' + cleanup, { cause });
       }
+      if (cleanup) {
+        const outcome = published ? 'Local catalog pointer was updated.' : 'Local catalog pointer was not updated.';
+        throw new CatalogLoadError('CATALOG_POINTER_CLEANUP', outcome + cleanup + ' Check the current pointer and lock before retrying.', { cause });
+      }
+      throw cause;
     },
   };
 }
