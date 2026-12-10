@@ -1,6 +1,6 @@
 # 09. Release
 
-See the [1.9.0 release record](../releases/1.9.0.md) for the Astro content starter and the six npm packages. Earlier registry integrity and provenance evidence is in the [1.5.0](../releases/1.5.0.md) and [0.1.4](../releases/0.1.4.md) release records.
+See the [1.19.0 release record](../releases/1.19.0.md) for the six npm packages and their compatibility verification. Earlier registry integrity and provenance evidence is in the [1.9.0](../releases/1.9.0.md), [1.5.0](../releases/1.5.0.md), and [0.1.4](../releases/0.1.4.md) release records.
 
 ## Historical publication records
 
@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.9.0 --tag latest
+npm run release:check -- --version 1.19.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.9.0` |
+| `version` | Exact committed version string. Default `1.19.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
