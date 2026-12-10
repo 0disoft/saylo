@@ -229,7 +229,7 @@ test('review manifest reports Crowdin and PO conflicts and requires a separate, 
   assert.equal((await approve(done.revision)).status, 409);
 });
 
-async function batchCheckpointFixture(t) {
+async function batchCheckpointFixture(t, { crowdin = false } = {}) {
   const identity = { locale: 'ko', namespace: 'common', id: 'title' };
   const f = await fixture(t, async (root, config) => {
     await writeFile(path.join(config.localesDir, 'en/help.json'), '{"label":"Help"}');
@@ -241,10 +241,19 @@ async function batchCheckpointFixture(t) {
       { ...identity, namespace: 'help', id: 'label', reason: 'add', source: 'Help', sourceHash: baseline.messages['help:label'],
         originalTranslation: null, translation: '도움말' },
     ] };
-    await writeFile(path.join(root, 'work.json'), JSON.stringify(work));
+    let manifestEntry = { file: 'work.json' };
+    if (crowdin) {
+      const { source, checkpoint } = serializeTranslationXliffExchange(work, 'ko');
+      manifestEntry = { file: 'work.xliff', xliffCheckpoint: 'work.checkpoint.json', xliffProfile: 'crowdin' };
+      const returned = source.replaceAll('state="translated"', 'state="final"');
+      await writeFile(path.join(root, manifestEntry.file), returned);
+      await writeFile(path.join(root, manifestEntry.xliffCheckpoint), JSON.stringify(checkpoint));
+    } else {
+      await writeFile(path.join(root, manifestEntry.file), JSON.stringify(work));
+    }
     await writeFile(path.join(root, 'selection.json'), JSON.stringify({ format: 'saylo-translation-selection/v1', baseLocale: 'en',
       entries: [identity, { ...identity, namespace: 'help', id: 'label' }] }));
-    await writeFile(path.join(root, 'batch.json'), JSON.stringify({ format: 'saylo-translation-batch/v1', files: [{ file: 'work.json' }] }));
+    await writeFile(path.join(root, 'batch.json'), JSON.stringify({ format: 'saylo-translation-batch/v1', files: [manifestEntry] }));
     return { batchManifest: path.join(root, 'batch.json'), batchSelectionFile: path.join(root, 'selection.json'),
       batchCheckpointFile: path.join(root, 'approval-checkpoint.json') };
   });
@@ -328,8 +337,8 @@ test('an interrupted batch exposes partial changes but leaves approval unavailab
   assert.deepEqual((await approved.json()).changes.map(entry => entry.id), ['label']);
 });
 
-test('a guarded resume preserves the original checkpoint and makes the whole applied batch available for explicit approval', async t => {
-  const f = await batchCheckpointFixture(t);
+test('a guarded Crowdin batch resume preserves both checkpoints and makes the whole applied batch available for explicit approval', async t => {
+  const f = await batchCheckpointFixture(t, { crowdin: true });
   await f.server.close();
   let replacements = 0;
   const interrupted = await f.open({ replaceBatchImport(...args) {
@@ -360,6 +369,17 @@ test('a guarded resume preserves the original checkpoint and makes the whole app
   assert.equal((await f.approve(resumed)).status, 409);
   const applyRemaining = (preview, planId = preview.planId) => resumed.post('batch-apply', { revision: preview.revision, planId, resume: true });
   assert.equal((await applyRemaining(remaining, original.planId)).status, 409);
+
+  for (const input of ['work.xliff', 'work.checkpoint.json']) {
+    const filename = path.join(f.root, input);
+    const bytes = await readFile(filename, 'utf8');
+    await writeFile(filename, bytes + '\n');
+    const changed = await resumed.state();
+    assert.equal(changed.batchCheckpointStatus, 'inputs-changed');
+    assert.equal((await resumed.post('batch-preview', { revision: changed.revision, resume: true })).status, 409);
+    assert.equal((await applyRemaining(remaining)).status, 409);
+    await writeFile(filename, bytes);
+  }
 
   const changedRecord = JSON.parse(record);
   const pendingHash = createHash('sha256').update('ko/help.json').digest('hex');

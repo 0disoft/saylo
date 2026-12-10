@@ -59,7 +59,27 @@ npx --no-install saylo import --file fr-returned.xliff --xliff-checkpoint fr.che
 
 Set `PLAN_ID` to the preview's `planId`. The opt-in profile reads file-level notes and recognizes states on the segment or target. Saylo still requires the same file ID, unit IDs, languages and source text, and checks for stale source and target data against the current catalogs. Pending targets are skipped. A target filled with the source is skipped unless the original target already matched the source. Use a regular Saylo workfile to intentionally add a translation identical to the source. Crowdin's `final` state completes a translation for importing. Record Saylo approval separately with `saylo approve` using the same pair and profile, or through the local review editor. [Crowdin offline translation](https://support.crowdin.com/offline-translation/) · [Crowdin export settings](https://support.crowdin.com/project-settings/export/)
 
-For a batch entry, set `"xliffProfile": "crowdin"` alongside `"xliffCheckpoint"`. Crowdin-shaped returns are covered by local CLI and review-server tests. An authenticated Crowdin upload and download has yet to be verified.
+For a batch entry, set `"xliffProfile": "crowdin"` alongside `"xliffCheckpoint"`. A checkpointed review can resume an interrupted apply while the returned document and its export checkpoint still match the reviewed inputs. See [local batch review](./local-review.md#review-a-batch-of-translation-workfiles).
+
+#### Reproduce the Crowdin exchange
+
+From a Saylo source checkout, build the CLI and create a synthetic English-to-French probe.
+
+```sh
+npm run build
+npm run verify:crowdin -- simulate
+npm run verify:crowdin -- prepare .release/crowdin-probe
+```
+
+In an authorized file-based Crowdin test project with English source and French target, upload `saylo-crowdin-probe.xliff` as the source file. Upload `saylo-crowdin-translations.xliff` as French translations for that file. It proposes one ICU translation and one intentional empty target. Leave `Draft not ready` and `Copy of source text` untranslated. Download the original-format French file with the full unit set, and keep `saylo-crowdin-probe.checkpoint.json` locally. [Uploading translations](https://support.crowdin.com/uploading-translations/) · [Original-format downloads](https://support.crowdin.com/offline-translation/)
+
+```sh
+npm run verify:crowdin -- verify returned.xliff .release/crowdin-probe/saylo-crowdin-probe.checkpoint.json
+```
+
+The command uses a disposable local catalog. It compares single-file and batch previews, applies the guarded batch, checks the saved catalogs and verifies separate approval. Its report includes SHA-256 digests of the returned file and checkpoint. The expected changes are the ICU translation and the completed empty target. If Crowdin leaves the empty target pending, fills it from the source, or omits it, the probe fails and reports the mismatch. Preserve the downloaded file as-is when recording the result.
+
+The simulated exchange covers pending draft text, a source-filled target, a completed empty target and an approved ICU translation. Authenticated Crowdin upload and download remain unverified.
 
 ## Import several workfiles together
 
