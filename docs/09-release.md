@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.26.0 --tag latest
+npm run release:check -- --version 1.27.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.26.0` |
+| `version` | Exact committed version string. Default `1.27.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |

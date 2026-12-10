@@ -1,5 +1,5 @@
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
-import type { CatalogKey, CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
+import type { CatalogKey, CatalogManifest, CatalogMetadata, CatalogOutcome, CatalogRevision, CatalogSource, CompactCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogArtifactUrl, releaseManifestPath } from './catalog-release-layout.js';
 import { catalogContractIdentity, readNamespaceAssets, readRevisionProfiles } from './catalog-revision-document.js';
 import type { RevisionProfile } from './catalog-revision-document.js';
@@ -7,6 +7,64 @@ import type { CatalogReleaseContract } from './catalog-release.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
 
 type Read = (url: URL, digest: string, signal?: AbortSignal, blob?: boolean) => Promise<unknown>;
+
+const maxScopedManifests = 32;
+const maxScopedMetadata = 2048;
+const manifestWeight = ({ catalogs, availableLocales, availableNamespaces }: CatalogManifest) =>
+  catalogs.length + availableLocales.length + availableNamespaces.length;
+
+/** Each eager release and contract shares only validated manifests between SSR requests. */
+export function scopeVerifiedRevision(revision: CatalogRevision, catalogSource: CatalogSource): CatalogRevision {
+  const manifest = catalogSource.readManifest();
+  const byNamespace = new Map(revision.namespaces.map(name => [name, [] as CatalogMetadata[]]));
+  for (const row of manifest.catalogs) byNamespace.get(row.key.namespace)!.push(row);
+  const recent = new Map<string, CatalogManifest>();
+  let cachedMetadata = 0;
+
+  function readScope(scope: ReadonlySet<string>): CatalogManifest {
+    if (scope.size === byNamespace.size) return manifest;
+    const names = [...scope].sort();
+    const key = JSON.stringify(names);
+    const previous = recent.get(key);
+    if (previous) {
+      recent.delete(key);
+      recent.set(key, previous);
+      return previous;
+    }
+    const scoped = validateCatalogManifest({ ...manifest, availableNamespaces: names,
+      catalogs: names.flatMap(name => byNamespace.get(name)!) });
+    const weight = manifestWeight(scoped);
+    if (weight <= maxScopedMetadata) {
+      for (const [oldKey, oldScope] of recent) {
+        if (recent.size < maxScopedManifests && cachedMetadata + weight <= maxScopedMetadata) break;
+        recent.delete(oldKey);
+        cachedMetadata -= manifestWeight(oldScope);
+      }
+      recent.set(key, scoped);
+      cachedMetadata += weight;
+    }
+    return scoped;
+  }
+
+  return Object.freeze({
+    ...revision,
+    async openScope(names: readonly string[], signal?: AbortSignal) {
+      signal?.throwIfAborted();
+      const scope = new Set(names);
+      if (!scope.size || scope.size !== names.length || names.some(name => !byNamespace.has(name)))
+        throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Unknown or duplicate revision namespace.');
+      const scoped = readScope(scope);
+      return Object.freeze({
+        readManifest: () => scoped,
+        loadCatalog(locale: string, namespace: string, signal?: AbortSignal) {
+          if (!scope.has(namespace))
+            throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Catalog is outside the opened namespace scope.');
+          return catalogSource.loadCatalog(locale, namespace, signal);
+        },
+      });
+    },
+  });
+}
 
 export async function openRevisionPayload(payload: unknown, url: URL, releaseId: string, read: Read,
   options: { readonly contract?: CatalogReleaseContract; readonly contractId?: string; readonly maxCachedCatalogs?: number;
@@ -52,11 +110,10 @@ export async function openRevisionPayload(payload: unknown, url: URL, releaseId:
     const baseUrl = base && catalogArtifactUrl('v3', base.sha256, url).href;
     return assets.map(({ locale, sha256 }) => {
       const key = { locale, namespace };
-      const asset = catalogArtifactUrl('v3', sha256, url);
-      if (baseUrl) options.recordPair?.(key, asset.href, baseUrl);
+      if (baseUrl) options.recordPair?.(key, catalogArtifactUrl('v3', sha256, url).href, baseUrl);
       const metadata = { status: 'present' as const, key, catalogVersion: 1, namespaceSchemaFingerprint: fingerprint };
       return { key, metadata, async load(signal?: AbortSignal): Promise<CatalogOutcome> {
-        const payload = await read(asset, sha256, signal, true);
+        const payload = await read(catalogArtifactUrl('v3', sha256, url), sha256, signal, true);
         const catalog = decodeCatalog(payload as CompactCatalog);
         if (catalog.locale !== locale || catalog.namespace !== namespace ||
             (locale === baseLocale && createBaseSchema(catalog).fingerprint !== fingerprint))

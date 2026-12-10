@@ -153,6 +153,8 @@ For server deployments and pointer managers on 1.1, set `incrementalVerification
 
 The first activation reads and verifies the full release. Later activations verify the new root, reuse unchanged indexes when their verified body is retained, and validate changed pairs. A changed base catalog invalidates the translation checks for its namespace even when the translation bytes are identical. When required bytes have left the cache, activation reads and checks them again. A failed attempt leaves the last verified release and its cache active. The activation metrics expose `reusedRevisionArtifacts`, `reusedRevisionPairs`, and `cachedRevisionBytes` when applicable.
 
+For SSR, an opened v3 release indexes its verified manifest by namespace. Repeated route scopes reuse immutable scoped manifests within the same release and app contract. Each release handle retains at most 32 scoped manifests and 2,048 combined catalog, locale and namespace entries. Requests keep separate locale state, lifetimes and cancellation. Browsers continue to open the namespace indexes they need on demand.
+
 Enable reuse for origins that retain immutable release artifacts for pinned clients. A warm server can serve a retained artifact without contacting the origin. Use the default `incrementalVerification: false` or restart with an empty cache to verify origin availability on each release activation. Promotion planning and apply continue to verify the destination independently.
 
 ## Roll out multiple app contracts from one pointer

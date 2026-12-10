@@ -11,7 +11,7 @@ import { createStaticCatalogSource } from './static-catalog-source.js';
 import { createActivationMeasurement, measureCatalogStage } from './http-catalog-metrics.js';
 import type { ActivationMeasurement, HttpCatalogActivationMetrics } from './http-catalog-metrics.js';
 
-import { openRevisionPayload } from './http-catalog-revision.js';
+import { openRevisionPayload, scopeVerifiedRevision } from './http-catalog-revision.js';
 import { isRevisionDocument } from './catalog-revision-document.js';
 import { stageRevisionVerification } from './catalog-revision-verification.js';
 import type { RevisionVerificationReceipt } from './catalog-revision-verification.js';
@@ -290,23 +290,8 @@ async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleas
       throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'A v3 release requires a revision boot snapshot.');
     const revision = await openRevision();
     const catalogSource = await revision.openScope(revision.namespaces, options.signal);
-    const manifest = catalogSource.readManifest();
     // SSR scopes reuse the same verified release cache as the deployment. Browsers still open only their scopes.
-    const catalogRevision: CatalogRevision = Object.freeze({
-      ...revision, async openScope(names: readonly string[], signal?: AbortSignal) {
-        signal?.throwIfAborted();
-        const scope = new Set(names);
-        if (!scope.size || scope.size !== names.length || names.some(name => !revision.namespaces.includes(name)))
-          throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Unknown or duplicate revision namespace.');
-        const scoped = validateCatalogManifest({ ...manifest, availableNamespaces: names,
-          catalogs: manifest.catalogs.filter(row => scope.has(row.key.namespace)) });
-        return Object.freeze({ readManifest: () => scoped, loadCatalog: (locale: string, namespace: string, signal?: AbortSignal) => {
-          if (!scope.has(namespace))
-            throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Catalog is outside the opened namespace scope.');
-          return catalogSource.loadCatalog(locale, namespace, signal);
-        } });
-      },
-    });
+    const catalogRevision = scopeVerifiedRevision(revision, catalogSource);
     return Object.freeze({ manifestUrl: url.href, catalogSource, catalogRevision });
   }
   if (options.contract?.messageProject)

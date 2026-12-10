@@ -198,6 +198,9 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
   assert.equal(boot.contractId, contractId);
   assert.deepEqual(boot.namespaces, ['demo', 'help']);
   assert.deepEqual(boot.snapshot.loadedNamespaces, ['demo']);
+  const serialized = JSON.parse(prepared.boot);
+  for (const namespaces of [['demo', 'demo'], ['demo', '../help'], ['help']])
+    assert.throws(() => decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, namespaces })), { code: 'INVALID_REVISION_BOOT' });
 });
 
 test('request preparation cancels before loading and owns cleanup after a factory succeeds', async t => {

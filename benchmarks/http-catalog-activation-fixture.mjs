@@ -1,11 +1,11 @@
 import { parseCatalog } from '@0disoft/saylo-core';
-import { CatalogRegistry } from '../packages/vite/dist/catalog-registry.js';
-import { buildReleaseAssets, createReleaseContract } from '../packages/vite/dist/catalog-release-build.js';
 
-export function createActivationFixture(format) {
+const vite = import.meta.resolve('@0disoft/saylo-vite');
+const { CatalogRegistry } = await import(new URL('./catalog-registry.js', vite));
+const { buildReleaseAssets, createReleaseContract } = await import(new URL('./catalog-release-build.js', vite));
+
+export function createActivationFixture(format, { namespaces = 16, messagesPerCatalog = 32 } = {}) {
   const locales = ['en', 'fr', 'ja', 'ko'];
-  const namespaces = 16;
-  const messagesPerCatalog = 32;
   function catalog(locale, namespace, update) {
     return parseCatalog(JSON.stringify(Object.fromEntries(
       Array.from({ length: messagesPerCatalog }, (_, i) => [`key${i}`,

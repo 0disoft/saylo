@@ -71,7 +71,8 @@ function requestedScope(namespaces: readonly string[], available: readonly strin
   const scope = [...namespaces].sort();
   if (scope.some(name => typeof name !== 'string' || !name || name === '.' || name === '..' || /[:/\\\x00-\x1f]/.test(name)))
     throw new RangeError('Invalid revision namespace.');
-  if (new Set(scope).size !== scope.length || scope.some(name => !available.includes(name)))
+  // A directory used as its own scope still needs syntax and uniqueness checks.
+  if (new Set(scope).size !== scope.length || (namespaces !== available && scope.some(name => !available.includes(name))))
     throw new RangeError('Revision scope must contain unique namespaces from the pinned app contract.');
   return scope;
 }

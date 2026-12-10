@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createBaseSchema, decodeBootSnapshot, createI18n, createServerI18n, parseCatalog, serializeBootSnapshot } from '@0disoft/saylo-core';
 import { createRevisionI18n, decodeRevisionBootSnapshot, hydrateRevisionI18n, serializeRevisionBootSnapshot } from '@0disoft/saylo-core';
-import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
+import { prepareRequestBoot, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
 import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
@@ -20,6 +20,9 @@ import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, col
   planCatalogPromotion, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogRetention, readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
+import { CatalogRegistry } from '../dist/catalog-registry.js';
+import { buildReleaseAssets, createReleaseContract } from '../dist/catalog-release-build.js';
+import { scopeVerifiedRevision } from '../dist/http-catalog-revision.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const origin = 'https://catalog.test/';
@@ -855,6 +858,96 @@ test('v3 releases pin one app contract and hydrate scoped boot before loading th
   const promoted = await applyCatalogPromotion(options, await planCatalogPromotion(options, b.manifestPath));
   const rolled = await applyCatalogPromotion(options, await planCatalogRollback(options, promoted));
   assert.equal(rolled.current.manifest, a.manifestPath);
+});
+
+test('verified v3 request scopes share frozen metadata within one release and evict the least recently used scope', async () => {
+  const others = Array.from({ length: 31 }, (_, i) => 'section-' + i);
+  const names = ['a,b', 'c', 'a', 'b,c', ...others];
+  const catalogs = names.map(namespace => parseCatalog(JSON.stringify({ label: namespace }), { locale: 'en', namespace }));
+  const contract = createReleaseContract(new CatalogRegistry('fixture', 'en', catalogs).manifest(), 'en', undefined, true, false);
+  const files = new Map();
+  const serve = entries => {
+    const { manifestPath, blobs, sharedBlobs } = buildReleaseAssets(entries, contract, 'v3');
+    for (const [file, text] of sharedBlobs) files.set(file, text);
+    files.set(manifestPath, blobs.get('manifest.json'));
+    return new URL(manifestPath, origin);
+  };
+  const initial = serve(catalogs);
+  const updated = serve(catalogs.map(catalog => catalog.namespace === 'c'
+    ? parseCatalog('{"label":"New copy"}', { locale: 'en', namespace: 'c' }) : catalog));
+  let block, artifactReads = 0;
+  const fetch = async (url, init) => {
+    artifactReads++;
+    const body = files.get(url.pathname.slice(1));
+    if (block && JSON.parse(body)?.locale === 'en') {
+      block.started.resolve();
+      await block.release.promise;
+      init.signal.throwIfAborted();
+    }
+    return new Response(body);
+  };
+  const { catalogSource, catalogRevision: revision } = await openHttpCatalogRelease(initial, { fetch, contract });
+  const openedReads = artifactReads;
+  const requested = ['c', 'a,b'];
+  const left = await revision.openScope(requested);
+  const leftManifest = left.readManifest();
+  const sameScope = await revision.openScope(['a,b', 'c']);
+  const right = await revision.openScope(['a', 'b,c']);
+  requested.push('a');
+  assert.notEqual(left, sameScope);
+  assert.equal(leftManifest, sameScope.readManifest());
+  assert.ok(Object.isFrozen(leftManifest.catalogs[0].key));
+  assert.deepEqual(leftManifest.availableNamespaces, ['a,b', 'c']);
+  assert.deepEqual(right.readManifest().availableNamespaces, ['a', 'b,c']);
+  assert.deepEqual(validateCatalogManifest({ ...catalogSource.readManifest(), availableNamespaces: ['a,b', 'c'],
+    catalogs: catalogSource.readManifest().catalogs.filter(row => ['a,b', 'c'].includes(row.key.namespace)) }), leftManifest);
+  assert.equal((await revision.openScope([...names].reverse())).readManifest(), catalogSource.readManifest());
+  for (const invalid of [[], ['a', 'a'], ['unknown']])
+    await assert.rejects(revision.openScope(invalid), { code: 'CATALOG_REVISION_SCOPE' });
+  assert.throws(() => left.loadCatalog('en', 'a'), { code: 'CATALOG_REVISION_SCOPE' });
+  assert.equal(artifactReads, openedReads, 'Opening request scopes uses only verified metadata');
+
+  for (const namespace of others.slice(0, 30)) await revision.openScope([namespace]);
+  assert.equal((await revision.openScope(['c', 'a,b'])).readManifest(), leftManifest);
+  await revision.openScope([others[30]]);
+  assert.equal((await revision.openScope(['c', 'a,b'])).readManifest(), leftManifest);
+  assert.notEqual((await revision.openScope(['a', 'b,c'])).readManifest(), right.readManifest());
+
+  const controller = new AbortController();
+  block = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+  const cancelled = assert.rejects(left.loadCatalog('en', 'c', controller.signal), { code: 'ABORTED' });
+  const live = sameScope.loadCatalog('en', 'c');
+  try {
+    await Promise.race([block.started.promise, live.then(() => assert.fail('Expected a deferred catalog read'))]);
+  } finally {
+    controller.abort();
+    block.release.resolve();
+  }
+  await cancelled;
+  assert.equal((await live).catalog.messages.label.source, 'c');
+  await assert.rejects(revision.openScope(['c', 'a,b'], controller.signal), { name: 'AbortError' });
+  block = undefined;
+
+  const next = await openHttpCatalogRelease(updated, { fetch, contract });
+  const nextScope = await next.catalogRevision.openScope(['a,b', 'c']);
+  assert.notEqual(nextScope.readManifest().sessionId, leftManifest.sessionId);
+  assert.equal((await nextScope.loadCatalog('en', 'c')).catalog.messages.label.source, 'New copy');
+  assert.equal((await left.loadCatalog('en', 'c')).catalog.messages.label.source, 'c');
+});
+
+test('verified scope reuse is bounded by metadata size as well as scope count', async () => {
+  const namespaces = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const locales = Array.from({ length: 256 }, (_, i) => 'en-x-l' + i);
+  const manifest = validateCatalogManifest({ sessionId: 'test', registryRevision: 0, baseLocale: locales[0],
+    availableNamespaces: namespaces, availableLocales: locales,
+    catalogs: namespaces.flatMap(namespace => locales.map(locale => ({ key: { locale, namespace },
+      status: 'present', catalogVersion: 1, namespaceSchemaFingerprint: 'fixture' }))) });
+  const revision = scopeVerifiedRevision({ releaseId: 'release', contractId: 'contract', namespaces },
+    { readManifest: () => manifest });
+  const first = (await revision.openScope(['a', 'b', 'c'])).readManifest();
+  assert.equal((await revision.openScope(['c', 'a', 'b'])).readManifest(), first);
+  await revision.openScope(['d', 'e', 'f']);
+  assert.notEqual((await revision.openScope(['a', 'b', 'c'])).readManifest(), first);
 });
 
 test('v3 incremental verification reuses available immutable artifacts and checks changed base dependencies', async t => {
