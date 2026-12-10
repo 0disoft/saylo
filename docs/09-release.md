@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.29.0 --tag latest
+npm run release:check -- --version 1.30.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,23 +67,31 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.29.0` |
+| `version` | Exact committed version string. Default `1.30.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
 | `verify_astro` | boolean. Default `false`. Verifies the same tarballs with the Astro site audit and Chromium |
 | `verify_oidc` | boolean. Default `false`. When `true`, verify the OIDC token exchange for all six release-target Trusted Publishers before validation or publication; all six exchanges passed in release run 44522926893 |
 
-A single job runs on Ubuntu, Node 24, and npm 11, on `main` in repository `0disoft/saylo`. Its environment is `npm-release` with `contents: read` and `id-token: write` permissions. After metadata validation, optional OIDC verification, dependency installation and audits, and `npm run check`, the job runs `npm run release:verify-artifacts -- --version <version> --tag <tag>`. That command verifies one set of tarballs with independent JS, TS, and SvelteKit SSR consumers and runs the publication dry run. The same SvelteKit installation verifies HTTP catalog v1, v2 and v3, including partial availability and rollback. It records the version, tag, and manifest SHA-256 in `.release/npm/release-verification.json`. The job uploads the tarballs, manifest, and verification records together. When `publish` is true, `release:publish --publish` checks the records and tarball hashes before contacting the registry. Publish order is core → react → svelte → vue → typegen → vite through OIDC.
+The publishing job runs on Ubuntu, Node 24, and npm 11, on `main` in repository `0disoft/saylo`. Its environment is `npm-release` with `contents: read` and `id-token: write` permissions. After metadata validation, optional OIDC verification, dependency installation and audits, and `npm run check`, the job runs `npm run release:verify-artifacts -- --version <version> --tag <tag>`. That command verifies one set of tarballs with independent JS, TS, and SvelteKit SSR consumers and runs the publication dry run. The same SvelteKit installation verifies HTTP catalog v1, v2 and v3, including partial availability and rollback. It records the version, tag, and manifest SHA-256 in `.release/npm/release-verification.json`. The job uploads the tarballs, manifest, and verification records together. When `publish` is true, `release:publish --publish` checks the records and tarball hashes before contacting the registry. Publish order is core → react → svelte → vue → typegen → vite through OIDC.
 
 Starting at 1.19, the release record also links to `.release/npm/release-browser-verification.json`, which records Chromium and Firefox runs of the same packed SvelteKit app. This covers hydration, language changes, lazy route namespaces, open dialog focus, and form state through navigation. The release check needs both browsers installed. For a non-default Firefox installation, set `FIREFOX_BIN`. Existing historical release records retain their original requirements.
 
-Starting at 1.20, a publishing run ends with a separate public npm check tied to the uploaded tarball manifest and consumer verification. It checks all six packages for the requested version under the dispatch tag, matching npm metadata, and matching SHA-512 hashes of the downloaded tarballs. Pending reads retry for up to two minutes across the release. A digest mismatch fails that package immediately. The step reports a failed verification separately from an unconfirmed release at the deadline.
+Starting at 1.20, the release checks all six published packages for the requested version under the dispatch tag, matching npm metadata, and matching SHA-512 hashes of the downloaded tarballs. Pending reads retry for up to two minutes across the release. A digest mismatch fails that package immediately.
 
-If publication succeeded and the public check is incomplete, download the original `saylo-npm-<version>` artifact into a local directory and run the verifier with the original version, tag, and any Nuxt or Astro flags used by the release. This command only reads the artifact directory and the public registry.
+Starting at 1.30, the [public verification workflow](../.github/workflows/verify-npm-publication.yml) runs as a separate job with Actions and contents read permissions. The upload includes `publication-source.json` with the original run, attempt, source commit, version, tag, verification profiles, and manifest SHA-256. Public verification checks the artifact's run and source commit, the original attempt's successful publish step, and the manifest before reading npm. The job summary distinguishes verified, unconfirmed, and failed outcomes.
+
+If publication succeeded and the public check is unconfirmed, dispatch the public verification workflow with the original publishing run ID while its artifact is retained. It uses the original inputs and artifact without rebuilding or publishing.
 
 ```sh
-npm run release:verify-published -- --version 1.20.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
+gh workflow run verify-npm-publication.yml --repo 0disoft/saylo --ref main -f release_run_id="$RELEASE_RUN_ID"
+```
+
+For a local check or a release without `publication-source.json`, download the original `saylo-npm-<version>` artifact and use the original version, tag, and any Nuxt or Astro flags. The CLI returns 0 when verified, 2 when public visibility is unconfirmed, and 1 on failure.
+
+```sh
+npm run release:verify-published -- --version 1.30.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
 ```
 
 The tarball check continues to run the 0.1.4 consumer and also runs the frozen 1.9.0 consumer. The latter reads three historical HTTP catalog formats and their boot payloads, then loads a lazy fallback namespace. Run `npm run verify:registry:stable` to exercise the same fixture against the approved public 1.9.0 release. Public registry reads retry a missing version and transient transport failures up to four attempts per request. Both registry metadata and the downloaded SHA-512 must match the approval before installation. An integrity mismatch fails immediately.

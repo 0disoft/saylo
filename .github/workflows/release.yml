@@ -6,7 +6,7 @@ on:
       version:
         description: Exact version already committed in all packages
         required: true
-        default: 1.29.0
+        default: 1.30.0
         type: string
       dist_tag:
         description: npm distribution tag
@@ -88,6 +88,14 @@ jobs:
           if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
           if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
           npm run release:verify-artifacts -- "${args[@]}"
+      - name: Record original publication inputs
+        id: publication
+        if: inputs.publish
+        run: |
+          args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG")
+          if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
+          if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
+          node scripts/release-publication.mjs seal .release/npm "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
           name: saylo-npm-${{ inputs.version }}
@@ -100,16 +108,19 @@ jobs:
         if: inputs.publish
         env:
           NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
+          RELEASE_MANIFEST_SHA256: ${{ steps.publication.outputs.manifest_sha256 }}
         run: |
           args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --publish)
           if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
           if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
           npm run release:publish -- "${args[@]}"
-      - name: Verify published artifacts on public npm
-        if: inputs.publish
-        timeout-minutes: 3
-        run: |
-          args=(--version "$RELEASE_VERSION" --tag "$RELEASE_TAG")
-          if [[ "$VERIFY_NUXT" == "true" ]]; then args+=(--nuxt); fi
-          if [[ "$VERIFY_ASTRO" == "true" ]]; then args+=(--astro); fi
-          npm run release:verify-published -- "${args[@]}"
+
+  verify-publication:
+    if: inputs.publish
+    needs: release
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/verify-npm-publication.yml
+    with:
+      release_run_id: ${{ github.run_id }}

@@ -9,6 +9,8 @@ import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
 import { assertReleaseVerification, astroVerificationFile, browserReportFile, nuxtVerificationFile, releaseVerificationFile,
   verifyReleaseArtifacts } from '../release-artifacts.mjs';
 import { expectedSvelteKitChecks } from '../pack-fixtures/sveltekit-scenario.mjs';
+import { checkPublication, locatePublication, sealPublication } from '../release-publication.mjs';
+import { verifyPublishedArtifacts } from '../verify-published-release.mjs';
 
 async function fixture(t, version = '0.1.0-alpha.5') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-tarballs-'));
@@ -31,6 +33,78 @@ async function fixture(t, version = '0.1.0-alpha.5') {
   await manifest();
   return { root, destination, packs, manifest };
 }
+
+test('a completed publication can resume public verification with the original artifacts after a run retry', async t => {
+  const version = '1.30.0';
+  const f = await fixture(t, version);
+  const input = { version, tag: 'latest', publish: false, nuxt: true, astro: true };
+  const repo = { full_name: '0disoft/saylo' };
+  const run = { id: 130, path: '.github/workflows/release.yml', event: 'workflow_dispatch', head_branch: 'main',
+    repository: repo, head_repository: repo, head_sha: 'a'.repeat(40), run_attempt: 2 };
+  const artifact = { id: 230, name: 'saylo-npm-1.30.0', expired: false,
+    workflow_run: { id: run.id, head_sha: run.head_sha, head_branch: 'main' } };
+  const release = { name: 'release', status: 'completed',
+    steps: [{ name: 'Publish verified artifacts through OIDC', conclusion: 'success' }] };
+  const records = {
+    'runs/130': run,
+    'runs/130/artifacts?per_page=100': { total_count: 1, artifacts: [artifact] },
+    'runs/130/attempts/1/jobs': { jobs: [release] },
+  };
+  const read = async endpoint => {
+    assert.ok(Object.hasOwn(records, endpoint), endpoint);
+    return records[endpoint];
+  };
+  const manifestSha256 = createHash('sha256').update(await readFile(path.join(f.root, 'manifest.json'))).digest('hex');
+  const checks = expectedSvelteKitChecks({ richChecks: true, supportChecks: true });
+  await verifyReleaseArtifacts({ directory: f.root, input, async check(name) {
+    if (name !== 'pack-sveltekit') return;
+    await writeFile(path.join(f.root, browserReportFile), JSON.stringify({
+      schema: 'saylo.sveltekit-browser-verification/v1', version, manifestSha256, browsers: [
+        { engine: 'chromium', userAgent: 'HeadlessChrome/150.0', checks },
+        { engine: 'firefox', userAgent: 'Firefox/150.0', checks },
+      ],
+    }));
+  } });
+  await sealPublication(f.root, input, {
+    GITHUB_REPOSITORY: repo.full_name, GITHUB_WORKFLOW_REF: `${repo.full_name}/${run.path}@refs/heads/main`,
+    GITHUB_SHA: run.head_sha, GITHUB_RUN_ID: '130', GITHUB_RUN_ATTEMPT: '1',
+  });
+  const sourcePath = path.join(f.root, 'publication-source.json');
+  const source = JSON.parse(await readFile(sourcePath, 'utf8'));
+  assert.equal(source.manifestSha256, manifestSha256);
+  assert.deepEqual(await locatePublication('130', read), { run, artifact });
+
+  let registryChecks = 0;
+  let registryStatus = 'unconfirmed';
+  const verify = (options, directory, gate) => {
+    assert.deepEqual(options, input);
+    return verifyPublishedArtifacts(options, directory, { ...gate, async verify(packs, tag) {
+      registryChecks++;
+      assert.deepEqual(packs, f.packs);
+      assert.equal(tag, 'latest');
+      return packs.map(({ name }) => ({ name, status: registryStatus }));
+    } });
+  };
+  const resume = () => checkPublication(f.root, '130', '230', read, verify);
+  assert.equal((await resume()).exitCode, 2);
+  registryStatus = 'verified';
+  const completed = await resume();
+  assert.equal(completed.exitCode, 0);
+  assert.equal(completed.source.attempt, '1');
+
+  await assert.rejects(checkPublication(f.root, '130', '999', read, verify), /downloaded artifact differs/);
+  artifact.expired = true;
+  await assert.rejects(resume(), /artifact expired/);
+  artifact.expired = false;
+  release.steps[0].conclusion = 'skipped';
+  await assert.rejects(resume(), /did not finish publishing/);
+  release.steps[0].conclusion = 'success';
+  await writeFile(sourcePath, JSON.stringify({ ...source, commit: 'b'.repeat(40) }));
+  await assert.rejects(resume(), /original run and source commit/);
+  await writeFile(sourcePath, JSON.stringify({ ...source, manifestSha256: 'b'.repeat(64) }));
+  await assert.rejects(resume(), /requires the original tarball manifest/);
+  assert.equal(registryChecks, 2);
+});
 
 test('copies exactly the verified artifacts without repacking or changing the input manifest', async t => {
   const f = await fixture(t);

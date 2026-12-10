@@ -1,0 +1,52 @@
+name: Verify public npm release
+
+on:
+  workflow_call:
+    inputs:
+      release_run_id:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: Run ID of the original release.yml publication on main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.repository == '0disoft/saylo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Locate original release artifact
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-publication.mjs locate
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run_id }}
+          artifact-ids: ${{ steps.artifact.outputs.artifact_id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/saylo-publication
+      - name: Verify original artifacts on public npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+          ARTIFACT_DIR: ${{ runner.temp }}/saylo-publication
+        run: node scripts/release-publication.mjs verify "$ARTIFACT_DIR"

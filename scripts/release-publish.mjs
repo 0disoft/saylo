@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,9 @@ if (!input.publish) {
   assert.ok(process.env.npm_execpath, 'Use npm run release:publish.');
   const provenance = process.env.NPM_CONFIG_PROVENANCE;
   assert.ok(['true', 'false'].includes(provenance), 'The workflow must set provenance according to repository visibility.');
+  if (process.env.RELEASE_MANIFEST_SHA256 !== undefined)
+    assert.equal(createHash('sha256').update(manifest).digest('hex'), process.env.RELEASE_MANIFEST_SHA256,
+      'Publication must use the original uploaded tarball manifest.');
   await assertReleaseVerification(artifacts, input, manifest);
   const exec = promisify(execFile);
   const published = new Set();
