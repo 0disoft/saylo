@@ -3,19 +3,53 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readVerifiedTarballs } from './pack-tarballs.mjs';
+import { approvedRegistryRelease } from './registry-release.mjs';
+import { expectedSvelteKitChecks, matchesSvelteKitBrowser } from './pack-fixtures/sveltekit-scenario.mjs';
 
 export const releaseVerificationFile = 'release-verification.json';
 export const nuxtVerificationFile = 'release-nuxt-verification.json';
 export const astroVerificationFile = 'release-astro-verification.json';
+export const browserReportFile = 'release-browser-verification.json';
 const consumerFiles = { nuxt: nuxtVerificationFile, astro: astroVerificationFile };
+const upgradeBaseline = '1.9.0';
+const browserChecks = expectedSvelteKitChecks({ richChecks: true, supportChecks: true });
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function requiresUpgradeProof(version) {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 1 || (major === 1 && minor >= 19);
+}
 
 function verification(input, manifest) {
   return { schema: 'saylo.release-artifacts/v1', version: input.version, tag: input.tag,
-    manifestSha256: createHash('sha256').update(manifest).digest('hex') };
+    manifestSha256: sha256(manifest) };
 }
 
 function consumerVerification(release, consumer) {
-  return { ...release, schema: 'saylo.release-consumer-verification/v1', consumer };
+  const { version, tag, manifestSha256 } = release;
+  return { schema: 'saylo.release-consumer-verification/v1', version, tag, manifestSha256, consumer };
+}
+
+async function upgradeVerification(directory, release) {
+  const bytes = await readFile(path.join(directory, browserReportFile)).catch(error => {
+    if (error.code === 'ENOENT') throw new Error('The Chromium and Firefox verification report is missing.', { cause: error });
+    throw error;
+  });
+  const report = JSON.parse(bytes);
+  assert.equal(report.schema, 'saylo.sveltekit-browser-verification/v1');
+  assert.equal(report.version, release.version, 'Browser verification belongs to a different release version.');
+  assert.equal(report.manifestSha256, release.manifestSha256, 'Browser verification belongs to a different tarball manifest.');
+  assert.deepEqual(report.browsers.map(result => result.engine), ['chromium', 'firefox']);
+  for (const { engine, userAgent, checks } of report.browsers) {
+    assert.ok(matchesSvelteKitBrowser(engine, userAgent), `Expected ${engine} in browser verification.`);
+    assert.deepEqual(checks, browserChecks, `${engine} did not complete the full SvelteKit consumer scenario.`);
+  }
+  const approval = await approvedRegistryRelease(upgradeBaseline);
+  return { browserRecord: bytes.toString('utf8'), compatibility: {
+    baseline: upgradeBaseline, baselineApprovalSha256: sha256(JSON.stringify(approval)),
+    checks: ['consumer-0.1.4', 'consumer-1.9.0', 'catalog-v1-v2-v3', 'boot-v1-v2-revision'],
+    browserReportSha256: sha256(bytes),
+  } };
 }
 
 export async function assertReleaseVerification(directory, input, manifest) {
@@ -25,6 +59,7 @@ export async function assertReleaseVerification(directory, input, manifest) {
     throw error;
   });
   const expected = verification(input, manifest);
+  if (requiresUpgradeProof(input.version)) expected.compatibility = (await upgradeVerification(directory, expected)).compatibility;
   assert.deepEqual(JSON.parse(record), expected, 'The release version, tag or tarball manifest differs from the verified artifacts.');
   for (const [consumer, filename] of Object.entries(consumerFiles)) {
     if (!input[consumer]) continue;
@@ -46,13 +81,19 @@ export async function verifyReleaseArtifacts({ directory, input, check, browser 
   if (existing) {
     assert.ok(existing.isDirectory() && await realpath(directory) === directory, 'Unsafe release artifact directory.');
     await rm(receipt, { force: true });
+    await rm(path.join(directory, browserReportFile), { force: true });
     for (const filename of Object.values(consumerFiles)) await rm(path.join(directory, filename), { force: true });
   }
   await check('pack', ['scripts/pack-smoke.mjs', '--save-release'], 'node');
   const { manifest } = await readVerifiedTarballs(directory, input.version);
   const browserArgs = browser === undefined ? [] : ['--browser', browser];
   const release = verification(input, manifest);
-  await check('pack-sveltekit', ['scripts/pack-sveltekit.mjs', '--tarballs-dir', directory, ...browserArgs], 'node');
+  const upgrade = requiresUpgradeProof(input.version);
+  const upgradeArgs = upgrade ? ['--manifest-sha256', release.manifestSha256, '--with-firefox',
+    '--browser-report', path.join(directory, browserReportFile)] : [];
+  await check('pack-sveltekit', ['scripts/pack-sveltekit.mjs', '--tarballs-dir', directory, ...browserArgs, ...upgradeArgs], 'node');
+  const proof = upgrade ? await upgradeVerification(directory, release) : undefined;
+  if (proof) release.compatibility = proof.compatibility;
   const consumers = Object.keys(consumerFiles).filter(consumer => input[consumer]);
   for (const consumer of consumers) {
     const script = consumer === 'nuxt' ? 'scripts/pack-nuxt.mjs' : 'scripts/verify-astro-starter.mjs';
@@ -71,5 +112,5 @@ export async function verifyReleaseArtifacts({ directory, input, check, browser 
     consumerRecords[`${consumer}Record`] = proof;
   }
   await writeFile(receipt, record, { flag: 'wx' });
-  return { ...verified, record, ...consumerRecords };
+  return { ...verified, record, ...(proof ? { browserRecord: proof.browserRecord } : {}), ...consumerRecords };
 }

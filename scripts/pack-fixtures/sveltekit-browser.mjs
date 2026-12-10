@@ -26,6 +26,7 @@ if (new URL(location.href).searchParams.has('pack-check')) {
   };
   const checks = [];
   const query = new URL(location.href).searchParams;
+  const resultUrl = '/__saylo_pack_result?browser=' + query.get('pack-browser');
   const richChecks = query.has('rich-check');
   const aboutCatalog = query.get('about-catalog');
   const aboutRequests = () => performance.getEntriesByName(new URL(aboutCatalog, location.href).href, 'resource').length;
@@ -137,9 +138,9 @@ if (new URL(location.href).searchParams.has('pack-check')) {
         check(element('#rich-preview a').getAttribute('href') === '#order-form', 'Re-entry lost app-owned rich link');
       }
       checks.push('exit-reentry');
-      await fetch('/__saylo_pack_result', { method: 'POST', body: JSON.stringify({ ok: true, checks, errors, browser: navigator.userAgent }) });
+      await fetch(resultUrl, { method: 'POST', body: JSON.stringify({ ok: true, checks, errors, browser: navigator.userAgent }) });
     } catch (error) {
-      await fetch('/__saylo_pack_result', { method: 'POST', body: JSON.stringify({ ok: false, error: String(error), checks, errors }) });
+      await fetch(resultUrl, { method: 'POST', body: JSON.stringify({ ok: false, error: String(error), checks, errors }) });
     }
   })();
 }

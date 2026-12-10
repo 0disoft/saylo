@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { access, cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -8,16 +7,26 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { packageIds, repository } from './release-check.mjs';
-import { approvedRegistryRelease } from './registry-release.mjs';
+import { approvedRegistryRelease, downloadApprovedRegistryRelease } from './registry-release.mjs';
 import { registryConsumerContract } from './registry-consumer-contract.mjs';
 import { copyVerifiedTarballs } from './pack-tarballs.mjs';
+import { expectedSvelteKitChecks, matchesSvelteKitBrowser } from './pack-fixtures/sveltekit-scenario.mjs';
 
-const { values } = parseArgs({ options: { browser: { type: 'string' }, 'registry-version': { type: 'string' },
-  'consumer-fixture': { type: 'string' }, 'tarballs-dir': { type: 'string' } } });
+const { values } = parseArgs({ options: { browser: { type: 'string' }, 'with-firefox': { type: 'boolean' },
+  firefox: { type: 'string' }, 'browser-report': { type: 'string' }, 'registry-version': { type: 'string' },
+  'consumer-fixture': { type: 'string' }, 'tarballs-dir': { type: 'string' }, 'manifest-sha256': { type: 'string' } } });
 assert.ok(!values['registry-version'] || !values['tarballs-dir'], 'Choose registry artifacts or a local tarball directory.');
 const approved = values['registry-version'] ? await approvedRegistryRelease(values['registry-version']) : undefined;
 assert.ok(!approved || !values['consumer-fixture'], 'Registry contracts cannot be overridden.');
 assert.ok(!values['consumer-fixture'] || ['legacy', 'support'].includes(values['consumer-fixture']), 'Unknown consumer fixture.');
+if (values['manifest-sha256'] !== undefined) {
+  assert.ok(values['tarballs-dir'], '--manifest-sha256 requires --tarballs-dir.');
+  assert.match(values['manifest-sha256'], /^[a-f0-9]{64}$/);
+}
+if (values['browser-report']) {
+  assert.ok(values['manifest-sha256'] && (values['with-firefox'] || values.firefox) && !values['consumer-fixture'],
+    '--browser-report requires hash-pinned candidate tarballs, both browsers and the full consumer.');
+}
 const contract = approved ? registryConsumerContract(values['registry-version']) : undefined;
 const supportChecks = contract ? contract.support : values['consumer-fixture'] !== 'legacy';
 const npmCli = process.env.npm_execpath;
@@ -39,16 +48,22 @@ async function npm(args, cwd) {
     throw new Error(`npm ${args.join(' ')} failed\n${error.stdout ?? ''}\n${error.stderr ?? ''}`, { cause: error });
   }
 }
-async function browserExecutable() {
-  if (values.browser) { await access(values.browser); return path.resolve(values.browser); }
-  const candidates = process.platform === 'win32' ? [
+async function browserExecutable(engine, supplied) {
+  if (supplied) { await access(supplied); return path.resolve(supplied); }
+  const candidates = engine === 'firefox' ? (
+    process.platform === 'win32' ? [
+      path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Mozilla Firefox/firefox.exe'),
+      path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Mozilla Firefox/firefox.exe'),
+    ] : process.platform === 'darwin' ? ['/Applications/Firefox.app/Contents/MacOS/firefox'] : ['/usr/bin/firefox', '/usr/local/bin/firefox']
+  ) : process.platform === 'win32' ? [
     path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
     path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
   ] : process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
     : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
   for (const candidate of candidates) { try { await access(candidate); return candidate; } catch {} }
-  throw new Error('No installed Chromium browser found; pass --browser <executable>.');
+  throw new Error(engine === 'firefox' ? 'No installed Firefox found; pass --firefox <executable> or set FIREFOX_BIN.'
+    : 'No installed Chromium browser found; pass --browser <executable>.');
 }
 async function stopBrowser(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
@@ -65,11 +80,13 @@ async function stopBrowser(child) {
 }
 
 // Fail before an expensive install if this machine has no browser.
-const executable = await browserExecutable();
+const executable = await browserExecutable('chromium', values.browser);
+const firefox = values['with-firefox'] || values.firefox
+  ? await browserExecutable('firefox', values.firefox ?? process.env.FIREFOX_BIN) : undefined;
 const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-pack-sveltekit-'));
 const app = path.join(root, 'examples', 'sveltekit');
 const packs = path.join(root, 'packs');
-let server, browser, timer, rejectBrowser;
+let server, browser, timer, rejectBrowser, resolveBrowser;
 const interrupted = () => {
   cancellation.abort();
   rejectBrowser?.(new Error('SvelteKit pack verification interrupted.'));
@@ -79,19 +96,14 @@ process.once('SIGTERM', interrupted);
 try {
   assert.ok(!inside(repository, root), 'Consumer must live outside the repository.');
   await mkdir(packs);
-  const source = approved ? ['--workspaces=false', ...approved.map(pack => `${pack.name}@${pack.version}`),
-    '--registry', 'https://registry.npmjs.org/'] : packageIds.map(id => `--workspace=@0disoft/saylo-${id}`);
-  const metadata = values['tarballs-dir'] ? await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packs)
-    : JSON.parse(await npm(['pack', ...source, '--ignore-scripts', '--json', '--pack-destination', packs], repository));
+  if (approved) await downloadApprovedRegistryRelease(approved, packs);
+  const source = packageIds.map(id => `--workspace=@0disoft/saylo-${id}`);
+  const metadata = approved ?? (values['tarballs-dir']
+    ? await copyVerifiedTarballs(path.resolve(values['tarballs-dir']), packs, values['manifest-sha256'])
+    : JSON.parse(await npm(['pack', ...source, '--ignore-scripts', '--json', '--pack-destination', packs], repository)));
   const packed = Array.isArray(metadata) ? metadata : Object.values(metadata);
   const expectedNames = approved ? approved.map(pack => pack.name) : packageIds.map(id => `@0disoft/saylo-${id}`);
   assert.deepEqual(packed.map(pack => pack.name).sort(), expectedNames.sort());
-  if (approved) for (const pack of packed) {
-    const expected = approved.find(entry => entry.name === pack.name);
-    assert.equal(pack.version, expected.version);
-    const integrity = `sha512-${createHash('sha512').update(await readFile(path.join(packs, pack.filename))).digest('base64')}`;
-    assert.equal(integrity, expected.integrity, `${pack.name}: registry artifact differs from approved release`);
-  }
   // Copy only app inputs. Never carry node_modules, build outputs or the file:-based lockfile.
   await mkdir(app, { recursive: true });
   // Registry smoke exercises the published contract. The evolving local demo
@@ -139,22 +151,20 @@ try {
   console.log((await npm(['run', 'build'], app)).trim());
   console.log((await npm(['run', 'verify:ssr'], app)).trim());
 
-  let resolveBrowser;
-  const completed = new Promise((resolve, reject) => { resolveBrowser = resolve; rejectBrowser = reject; });
-  // Observe errors immediately, including a browser exit while the HTTP probe is running.
-  void completed.catch(() => {});
   let handler;
+  let resultPath;
   server = createServer((req, res) => {
-    if (req.url === '/__saylo_pack_result' && req.method === 'POST') {
+    if (resultPath && req.url === resultPath && req.method === 'POST') {
+      const resolve = resolveBrowser, reject = rejectBrowser;
       let body = '';
       req.on('data', chunk => {
         body += chunk;
-        if (body.length > 65536) { rejectBrowser(new Error('Browser report exceeds limit.')); req.destroy(); }
+        if (body.length > 65536) { reject(new Error('Browser report exceeds limit.')); req.destroy(); }
       });
-      req.on('error', rejectBrowser);
+      req.on('error', reject);
       req.on('end', () => {
-        try { resolveBrowser(JSON.parse(body)); res.writeHead(200).end('ok'); }
-        catch (error) { rejectBrowser(error); res.writeHead(400).end(); }
+        try { resolve(JSON.parse(body)); res.writeHead(200).end('ok'); }
+        catch (error) { reject(error); res.writeHead(400).end(); }
       });
     } else handler(req, res);
   });
@@ -173,31 +183,51 @@ try {
     browserUrl.searchParams.set('about-catalog', `/${assets['virtual:saylo/catalog/ko/about'].file}`);
   }
   if (supportChecks) { browserUrl.searchParams.set('support-check', '1'); browserUrl.searchParams.set('focus-check', '1'); }
-  browser = spawn(executable, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', `--user-data-dir=${path.join(root, 'browser-profile')}`,
-    browserUrl.href], { windowsHide: true, stdio: 'ignore' });
-  browser.once('error', error => rejectBrowser?.(error));
-  browser.once('exit', code => rejectBrowser?.(new Error(`Chromium exited before completion (${code}).`)));
-  timer = setTimeout(() => rejectBrowser?.(new Error('Browser verification timed out after 30s.')), 30000);
-  const report = await completed;
-  assert.equal(report.ok, true, report.error);
-  assert.deepEqual(report.errors, [], 'Browser reported runtime errors or warnings.');
-  assert.deepEqual(report.checks, ['hydration', ...(richChecks ? ['rich-hydration', 'rich-input'] : []), 'ko-en-ko',
-    ...(richChecks ? ['scoped-catalog-omitted'] : []), ...(supportChecks ? ['support-report'] : []),
-    ...(richChecks ? ['scoped-catalog-loaded'] : []), ...(supportChecks ? ['modal-navigation-focus'] : []), 'shared-layout',
-    ...(richChecks ? ['rapid-route-scope'] : []), 'exit-reentry']);
+  const expectedChecks = expectedSvelteKitChecks({ richChecks, supportChecks });
+  async function verifyBrowser(engine, binary) {
+    const profile = path.join(root, `${engine}-profile`);
+    await mkdir(profile);
+    const args = engine === 'firefox' ? ['-headless', '-no-remote', '-profile', profile] :
+      ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        '--disable-background-networking', `--user-data-dir=${profile}`];
+    browserUrl.searchParams.set('pack-browser', engine);
+    resultPath = '/__saylo_pack_result?browser=' + engine;
+    const completed = new Promise((resolve, reject) => { resolveBrowser = resolve; rejectBrowser = reject; });
+    const reject = rejectBrowser;
+    browser = spawn(binary, [...args, browserUrl.href], { windowsHide: true, stdio: 'ignore' });
+    browser.once('error', reject);
+    browser.once('exit', code => reject(new Error(`${engine} exited before completion (${code}).`)));
+    timer = setTimeout(() => reject(new Error(`${engine} verification timed out after 30s.`)), 30000);
+    try {
+      const report = await completed;
+      assert.equal(report.ok, true, `${engine}: ${report.error}`);
+      assert.deepEqual(report.errors, [], `${engine} reported runtime errors or warnings.`);
+      assert.deepEqual(report.checks, expectedChecks);
+      assert.ok(matchesSvelteKitBrowser(engine, report.browser), `Expected ${engine}, got ${report.browser}.`);
+      console.log(`[pack:sveltekit] ${engine} ${report.browser}: hydration, ko/en/ko switching, shared-layout state and exit/re-entry passed.`);
+      return { engine, userAgent: report.browser, checks: report.checks };
+    } finally {
+      clearTimeout(timer);
+      resultPath = undefined;
+      resolveBrowser = rejectBrowser = undefined;
+      await stopBrowser(browser);
+      browser = undefined;
+    }
+  }
+  const browserChecks = [await verifyBrowser('chromium', executable)];
+  if (firefox) browserChecks.push(await verifyBrowser('firefox', firefox));
   if (supportChecks) console.log('[pack:sveltekit] Navigation inside the shared modal retained the focused link.');
   if (supportChecks) console.log('[pack:sveltekit] Support report generation, private form content exclusion, review/reset and input preservation passed.');
-  console.log(`[pack:sveltekit] Chromium ${report.browser}: hydration, ko/en/ko switching, shared-layout state and exit/re-entry passed.`);
-  clearTimeout(timer);
-  rejectBrowser = undefined;
-  await stopBrowser(browser);
   if (richChecks) {
     for (const format of ['v1', 'v2', 'v3']) {
       console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', format, '--browser', executable], app)).trim());
     }
     console.log((await npm(['run', 'verify:http-catalogs', '--', '--release-format', 'v2', '--background-refresh'], app)).trim());
   }
+  if (values['browser-report']) await writeFile(values['browser-report'], JSON.stringify({
+    schema: 'saylo.sveltekit-browser-verification/v1', version: packed[0].version,
+    manifestSha256: values['manifest-sha256'], browsers: browserChecks,
+  }, null, 2) + '\n', { flag: 'wx' });
   console.log(`[pack:sveltekit] ${packed.length} tarballs: independent install, typecheck, client/SSR build, dev lifecycle and production HTTP/browser passed.`);
 } finally {
   clearTimeout(timer);

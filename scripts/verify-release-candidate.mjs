@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { releaseInput } from './release-check.mjs';
 import { inspectCandidateSource } from './release-candidate-source.mjs';
-import { astroVerificationFile, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from './release-artifacts.mjs';
+import { astroVerificationFile, browserReportFile, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from './release-artifacts.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const { values } = parseArgs({ options: { candidate: { type: 'string' }, browser: { type: 'string' }, nuxt: { type: 'boolean' }, astro: { type: 'boolean' } } });
@@ -59,26 +59,28 @@ try {
   await check('check', ['run', 'check']);
   await check('release-metadata', ['run', 'release:check', '--', '--version', version, '--tag', tag]);
   // This output belongs to the isolated source tree, never the original .release/npm.
-  const { packs: artifacts, files, manifest, record, nuxtRecord, astroRecord } = await verifyReleaseArtifacts({
+  const { packs: artifacts, files, manifest, record, browserRecord, nuxtRecord, astroRecord } = await verifyReleaseArtifacts({
     directory: path.join(source, '.release', 'npm'), input: { version, tag, nuxt: values.nuxt, astro: values.astro }, check,
     ...(values.browser === undefined ? {} : { browser: path.resolve(values.browser) }),
   });
   for (const { filename, bytes } of files) await writeFile(path.join(output, filename), bytes, { flag: 'wx' });
   await writeFile(path.join(output, 'manifest.json'), manifest);
   await writeFile(path.join(output, releaseVerificationFile), record);
+  if (browserRecord !== undefined) await writeFile(path.join(output, browserReportFile), browserRecord);
   if (nuxtRecord !== undefined) await writeFile(path.join(output, nuxtVerificationFile), nuxtRecord);
   if (astroRecord !== undefined) await writeFile(path.join(output, astroVerificationFile), astroRecord);
   assert.deepEqual(await inspectCandidateSource(repository, source, descriptor.sourceCommit, version), inputs,
     'Candidate inputs changed while validating; prepare and validate a fresh snapshot.');
   const evidence = { schema: 'saylo.release-candidate-validation/v1', sourceCommit: descriptor.sourceCommit,
     proposedVersion: version, tag, sourceArchiveSha256, checkedAt: new Date().toISOString(), checks, inputs,
-    artifacts, ...(nuxtRecord === undefined ? {} : { nuxtVerificationSha256: hash(nuxtRecord) }),
+    artifacts, ...(browserRecord === undefined ? {} : { browserVerificationSha256: hash(browserRecord) }),
+    ...(nuxtRecord === undefined ? {} : { nuxtVerificationSha256: hash(nuxtRecord) }),
     ...(astroRecord === undefined ? {} : { astroVerificationSha256: hash(astroRecord) }),
     state: 'local candidate validated; not published',
     limits: ['No source version bump, push, OIDC exchange or workflow dispatch.',
       'source.zip is the original Git archive; all six public package versions and internal dependency refs use the proposed version.',
       'Publication labels describe the existing published release. Update release documentation before publication.',
-      'Local JS/TS, SvelteKit SSR/Chromium and HTTP catalog v1/v2 checks used the same tarballs. Registry and assistive-technology checks are separate.'] };
+      'Local JS/TS, SvelteKit SSR and HTTP catalogs used the same tarballs. Registry and assistive-technology checks are separate.'] };
   await writeFile(path.join(output, 'validation.json'), JSON.stringify(evidence, null, 2) + '\n');
   descriptor.state = evidence.state;
   descriptor.validationDirectory = output;

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { parseArgs, promisify } from 'node:util';
-import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkRelease, packageIds, releaseInput } from './release-check.mjs';
-import { approvedRegistryRelease, verifyRegistryVersion } from './registry-release.mjs';
+import { approvedRegistryRelease, assertRegistryTarball, downloadApprovedRegistryRelease } from './registry-release.mjs';
 import { packageDocPaths, verifyPackageDocs } from './build-package-docs.mjs';
 import { registryConsumerContract } from './registry-consumer-contract.mjs';
 import { verifyVueInit } from './pack-fixtures/verify-vue-init.mjs';
@@ -29,6 +28,7 @@ const bootstrap = fromRegistry ? await approvedRegistryRelease(values['registry-
 const supportChecks = !fromRegistry || registryConsumerContract(values['registry-version']).support;
 // Run the same consumer with the published baseline and every local release candidate.
 const checkStableConsumer = !fromRegistry || values['registry-version'] === '0.1.4';
+const checkV190Consumer = !fromRegistry || values['registry-version'] === '1.9.0';
 // Historical registry checks use their approved package set, excluding unpublished additions.
 const names = fromRegistry ? bootstrap.map(pack => pack.name) : Object.keys(packages);
 const hasSvelte = names.includes('@0disoft/saylo-svelte');
@@ -63,26 +63,23 @@ async function npm(args, cwd) {
 try {
   assert.ok(!inside(repository, root), 'Consumer must live outside the repository.');
   await mkdir(packs);
-  const registryVersions = new Map();
+  let registryVersions = new Map();
+  let source = packageIds.map(id => `--workspace=@0disoft/saylo-${id}`);
   if (fromRegistry) {
-    for (const pack of bootstrap) {
-      const name = pack.name;
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(30000) });
-      assert.ok(response.ok, `${name}: public registry HTTP ${response.status}`);
-      const metadata = await response.json();
-      const version = verifyRegistryVersion(pack, metadata);
-      registryVersions.set(name, version);
-    }
-    console.log(`[registry] All ${names.length} approved ${values['registry-version']} artifacts match published integrity; current dist-tags are independent.`);
+    const downloads = path.join(root, 'registry');
+    await mkdir(downloads);
+    registryVersions = new Map(await downloadApprovedRegistryRelease(bootstrap, downloads));
+    source = ['--workspaces=false', ...bootstrap.map(pack => path.join(downloads, pack.filename))];
+    console.log(`[registry] Downloaded and verified ${names.length} approved ${values['registry-version']} artifacts.`);
   }
   const supportsAstRuntime = !fromRegistry || Boolean(registryVersions.get('@0disoft/saylo-core')?.exports?.['./runtime']);
-  const source = fromRegistry ? ['--workspaces=false', ...names.map(name => `${name}@${registryVersions.get(name).version}`), '--registry', 'https://registry.npmjs.org/'] : packageIds.map(id => `--workspace=@0disoft/saylo-${id}`);
   const metadata = JSON.parse(await npm(['pack', ...source, '--ignore-scripts', '--json', '--pack-destination', packs], repository));
   const packed = Array.isArray(metadata) ? metadata : Object.values(metadata);
   assert.deepEqual(packed.map(pack => pack.name).sort(), [...names].sort());
   if (fromRegistry) for (const pack of packed) {
-    const integrity = `sha512-${createHash('sha512').update(await readFile(path.join(packs, pack.filename))).digest('base64')}`;
-    assert.equal(integrity, registryVersions.get(pack.name).dist.integrity, `${pack.name}: downloaded tarball integrity differs`);
+    const approved = bootstrap.find(entry => entry.name === pack.name);
+    assert.equal(pack.filename, approved.filename);
+    assertRegistryTarball(approved, await readFile(path.join(packs, pack.filename)));
   }
   if (saveRelease) {
     const core = JSON.parse(await readFile(path.join(repository, 'packages/core/package.json'), 'utf8'));
@@ -124,9 +121,12 @@ try {
   }
   for (const language of ['js', 'ts']) {
     const app = path.join(root, language);
-    const stableConsumer = checkStableConsumer && language === 'ts';
+    const frozenConsumers = language === 'ts' ? [
+      ...(checkStableConsumer ? ['consumer-0.1.4'] : []),
+      ...(checkV190Consumer ? ['consumer-1.9.0'] : []),
+    ] : [];
     await cp(path.join(fixtures, 'shared'), app, { recursive: true });
-    if (stableConsumer) await cp(path.join(fixtures, 'consumer-0.1.4'), path.join(app, 'consumer-0.1.4'), { recursive: true });
+    for (const name of frozenConsumers) await cp(path.join(fixtures, name), path.join(app, name), { recursive: true });
     if (fromRegistry && !supportsAstRuntime) await cp(path.join(fixtures, 'registry-smoke.mjs'), path.join(app, 'smoke.mjs'));
     await cp(path.join(fixtures, language), path.join(app, 'src'), { recursive: true });
     // Published alpha.1 predates the runtime subpath; exercise it only in local tarballs.
@@ -149,7 +149,7 @@ try {
       module: 'NodeNext', moduleResolution: 'NodeNext', lib: ['ES2022', 'DOM'], strict: true,
       allowJs: true, checkJs: true, noEmit: true, jsx: 'react-jsx', types: ['node', 'vite/client', '@0disoft/saylo-vite/virtual'] },
       include: [`src/**/*.${language}`, ...(hasSvelte ? ['src/consumer-svelte*.js'] : []),
-        ...(hasVue ? ['src/consumer-vue.js'] : []), ...(stableConsumer ? ['consumer-0.1.4/*.ts'] : []),
+        ...(hasVue ? ['src/consumer-vue.js'] : []), ...frozenConsumers.map(name => `${name}/*.ts`),
         'readme-*.ts', 'readme-*.tsx', 'generated.d.ts', 'vite.config.mjs'] }, null, 2));
     console.log(`[pack] ${language}: installing tarballs and declared peer/tool major ranges outside the workspace`);
     await npm(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--workspaces=false'], app);
@@ -360,11 +360,17 @@ if (createTranslator({ locale: 'en', baseCatalogs: [catalog] }).t('demo:hello', 
     }
     console.log((await npm(['run', 'typegen'], app)).trim());
     assert.match(await readFile(path.join(app, 'generated.d.ts'), 'utf8'), /"demo:items": \{ "count": number;/);
-    if (stableConsumer) {
+    for (const name of frozenConsumers) {
       const typegen = packageDocs.get('@0disoft/saylo-typegen').manifest;
-      const cli = path.join(app, 'node_modules', typegen.name, typegen.bin.saylo);
-      const result = await exec(process.execPath, ['verify.mjs', cli], { cwd: path.join(app, 'consumer-0.1.4'),
-        windowsHide: true, env: childEnv });
+      const bin = path.join(app, 'node_modules', typegen.name);
+      const runOptions = { cwd: path.join(app, name), windowsHide: true, env: childEnv };
+      const verification = ['verify.mjs'];
+      if (name === 'consumer-0.1.4') verification.push(path.join(bin, typegen.bin.saylo));
+      else {
+        await exec(process.execPath, [path.join(bin, typegen.bin['saylo-typegen']), '--locales-dir', 'locales',
+          '--base-locale', 'en', '--out-file', 'generated.d.ts'], runOptions);
+      }
+      const result = await exec(process.execPath, verification, runOptions);
       console.log(result.stdout.trim());
     }
     await npm(['run', 'typecheck'], app);

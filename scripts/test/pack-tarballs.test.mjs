@@ -6,9 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { packageIds } from '../release-check.mjs';
 import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
-import { assertReleaseVerification, astroVerificationFile, nuxtVerificationFile, releaseVerificationFile, verifyReleaseArtifacts } from '../release-artifacts.mjs';
+import { assertReleaseVerification, astroVerificationFile, browserReportFile, nuxtVerificationFile, releaseVerificationFile,
+  verifyReleaseArtifacts } from '../release-artifacts.mjs';
+import { expectedSvelteKitChecks } from '../pack-fixtures/sveltekit-scenario.mjs';
 
-async function fixture(t) {
+async function fixture(t, version = '0.1.0-alpha.5') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-tarballs-'));
   t.after(async () => {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
@@ -19,7 +21,7 @@ async function fixture(t) {
   await mkdir(destination);
   const packs = [];
   for (const id of packageIds) {
-    const bytes = Buffer.from(`frozen ${id}`), version = '0.1.0-alpha.5';
+    const bytes = Buffer.from(`frozen ${id}`);
     const filename = `0disoft-saylo-${id}-${version}.tgz`;
     packs.push({ name: `@0disoft/saylo-${id}`, version, filename,
       integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}` });
@@ -177,6 +179,42 @@ test('a failed consumer check invalidates the previous seal and prevents the pub
   } }), /SvelteKit rejected release/);
   assert.deepEqual(calls, ['pack', 'pack-sveltekit']);
   await assert.rejects(assertReleaseVerification(f.root, input, previous.manifest), /Run release:verify-artifacts/);
+});
+
+test('1.19 seals the same candidate with both browser results and rejects missing or altered upgrade evidence', async t => {
+  const f = await fixture(t, '1.19.0');
+  const input = { version: '1.19.0', tag: 'latest' };
+  const checks = expectedSvelteKitChecks({ richChecks: true, supportChecks: true });
+  const browsers = [
+    { engine: 'chromium', userAgent: 'HeadlessChrome/150.0', checks },
+    { engine: 'firefox', userAgent: 'Firefox/150.0', checks },
+  ];
+  const manifest = await readFile(path.join(f.root, 'manifest.json'));
+  const manifestSha256 = createHash('sha256').update(manifest).digest('hex');
+  const proof = { schema: 'saylo.sveltekit-browser-verification/v1', version: input.version, manifestSha256, browsers };
+  const reportFile = path.join(f.root, browserReportFile);
+  const expect = ['scripts/pack-sveltekit.mjs', '--tarballs-dir', f.root, '--manifest-sha256', manifestSha256,
+    '--with-firefox', '--browser-report', reportFile];
+  const check = browserProof => async (name, args) => {
+    if (name === 'pack-sveltekit') {
+      assert.deepEqual(args, expect);
+      await writeFile(reportFile, JSON.stringify(browserProof));
+    }
+  };
+  const valid = await verifyReleaseArtifacts({ directory: f.root, input, check: check(proof) });
+  const evidence = JSON.parse(valid.record).compatibility;
+  assert.equal(evidence.baseline, '1.9.0');
+  assert.ok(evidence.checks.includes('consumer-0.1.4') && evidence.checks.includes('consumer-1.9.0'));
+  assert.deepEqual(await readFile(reportFile, 'utf8'), valid.browserRecord);
+  await assertReleaseVerification(f.root, input, manifest);
+  await writeFile(reportFile, JSON.stringify({ ...proof, browsers: [{ ...browsers[0], userAgent: 'Chrome/151.0' }, browsers[1]] }));
+  await assert.rejects(assertReleaseVerification(f.root, input, manifest), /differs from the verified artifacts/);
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, check: check({
+    ...proof, manifestSha256: '0'.repeat(64),
+  }) }), /different tarball manifest/);
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, check: check({ ...proof, browsers: [browsers[0]] }) }));
+  await assert.rejects(verifyReleaseArtifacts({ directory: f.root, input, async check() {} }), /report is missing/);
+  await assert.rejects(assertReleaseVerification(f.root, input, manifest), /Run release:verify-artifacts/);
 });
 
 test('a matching replacement manifest and tarball cannot replace the set verified by the consumers', async t => {
