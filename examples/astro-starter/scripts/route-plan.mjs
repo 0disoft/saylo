@@ -29,14 +29,14 @@ const absolutePage = origin => value => {
   if (path) return origin + path;
 };
 
-function readRouteIndex(index, origin) {
+export function readRouteIndex(index, origin) {
   if (index?.format !== indexFormat || index.origin !== origin || !Array.isArray(index.pages) || !index.pages.length) {
     throw new Error(`Expected a nonempty ${indexFormat} for ${origin}.`);
   }
   const seo = parseSitePages(index.pages, absolutePage(origin));
-  const pages = new Map(), byPath = new Map(), groups = new Map();
+  const pages = new Map(), byPath = new Map(), groups = new Map(), htmlByPath = new Map();
   for (const row of index.pages) {
-    const { kind, locale, articleId, contentSha256, url } = row;
+    const { kind, locale, articleId, contentSha256, htmlSha256, url } = row;
     const path = url.slice(origin.length);
     const depth = path.split('/').length - 2;
     if (Intl.getCanonicalLocales(locale)[0] !== locale ||
@@ -51,6 +51,10 @@ function readRouteIndex(index, origin) {
     if (pages.has(identity(page)) || byPath.has(pathKey(path))) throw new Error(`Duplicate route identity or canonical path: ${path}.`);
     pages.set(identity(page), page);
     byPath.set(pathKey(path), page);
+    if (htmlSha256 !== undefined) {
+      if (typeof htmlSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(htmlSha256)) throw new Error(`Invalid HTML fingerprint for ${path}.`);
+      htmlByPath.set(path, htmlSha256);
+    }
     if (kind !== 'home') {
       const members = groups.get(group(page)) ?? new Map();
       members.set(locale.toLowerCase(), url);
@@ -63,7 +67,8 @@ function readRouteIndex(index, origin) {
       throw new Error(`Alternate URLs do not match the route identity for ${page.path}.`);
     }
   }
-  return { pages, byPath, digest: hash([...pages].sort(([left], [right]) => compare(left, right))) };
+  // Keep the route approval digest independent of the HTML used to select audit coverage.
+  return { pages, byPath, seo, htmlByPath, digest: hash([...pages].sort(([left], [right]) => compare(left, right))) };
 }
 
 function describeChanges(previous, current) {
@@ -81,6 +86,10 @@ function describeChanges(previous, current) {
 }
 
 export function planRouteChanges(before, after, { aliases = [], status = 301 } = {}) {
+  return compareRouteIndexes(before, after, { aliases, status }).plan;
+}
+
+export function compareRouteIndexes(before, after, { aliases = [], status = 301 } = {}) {
   if (status !== 301 && status !== 308) throw new Error('Redirect status must be 301 or 308.');
   if (!Array.isArray(aliases) || aliases.some(row => !row || typeof row.from !== 'string' || typeof row.to !== 'string' ||
     Object.keys(row).length !== 2)) throw new Error('Aliases must be an array of {from, to} paths.');
@@ -137,7 +146,7 @@ export function planRouteChanges(before, after, { aliases = [], status = 301 } =
   issues.sort((left, right) => compare(JSON.stringify(left), JSON.stringify(right)));
   const plan = { format: planFormat, origin, baseline: legacy ? 'site-index/v1' : indexFormat,
     beforeSha256, afterSha256: current.digest, status, changes, redirects, issues, blocked: issues.length > 0 };
-  return { ...plan, planId: hash(plan) };
+  return { previous, current, plan: { ...plan, planId: hash(plan) } };
 }
 
 export function approveRouteRedirects(plan, expectedPlanId) {

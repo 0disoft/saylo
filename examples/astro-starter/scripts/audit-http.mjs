@@ -61,7 +61,7 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
           ? await readBody(response.body) : undefined;
         if (body === undefined) await response.body?.cancel();
         if (!followRedirects || !redirectStatuses.has(response.status) || !location) {
-          return { url: response.url || url, status: response.status, contentType, body };
+          return { url: response.url || url, status: response.status, contentType, body, ...(location ? { location } : {}) };
         }
         if (hop >= 20) throw new Error('Too many ads.txt redirects.');
         url = new URL(location, url).href;
@@ -74,5 +74,5 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
     }
   }
 
-  return { read, get stopped() { return stopped; } };
+  return { read, get stopped() { return stopped; }, get requests() { return requests; }, get bytes() { return bytes; } };
 }

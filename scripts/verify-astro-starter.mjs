@@ -412,6 +412,11 @@ async function verifyDeploymentAudit() {
     assert.deepEqual(routes.pages.map(({ locale, url, alternates }) => ({ locale, url, alternates })), JSON.parse(savedIndex).pages);
     assert.equal(routes.pages.some(page => page.articleId === 'kyoto-morning' && page.locale === 'ja'), false);
     assert.ok(routes.pages.filter(page => page.kind === 'article').every(page => /^[a-f0-9]{64}$/.test(page.contentSha256)));
+    for (const { url, htmlSha256 } of routes.pages) {
+      const relative = decodeURIComponent(new URL(url).pathname).slice(1);
+      const bytes = await readFile(path.join(directory, 'dist', relative, 'index.html'));
+      assert.equal(htmlSha256, createHash('sha256').update(bytes).digest('hex'));
+    }
     await assert.rejects(lstat(path.join(directory, 'dist/__saylo-build-site-index.json')), { code: 'ENOENT' });
     await assert.rejects(lstat(path.join(directory, 'dist/__saylo-build-route-index.json')), { code: 'ENOENT' });
     await npm(['run', '--silent', 'publication:report'], origin, { SAYLO_SITE_INDEX: '1', SAYLO_ROUTE_INDEX: '1' });
@@ -458,6 +463,26 @@ async function verifyDeploymentAudit() {
     }
     if (browserCheck) await verifyAstroBrowser({ directory, origin: site, enArticle, koArticle,
       browser: values.browser, maxShift, maxCatalogBytes });
+
+    const beforeFile = path.join(directory, '.saylo/before-audit.json');
+    await writeFile(beforeFile, savedRoutes);
+    const scopedArgs = [...options, '--changed-from', beforeFile, '--route-index', routeIndex];
+    const unchanged = JSON.parse((await audit(site, scopedArgs)).stdout);
+    assert.deepEqual(unchanged.coverage.html, { selected: 0, checked: 0, unverified: 0, skipped: routes.pages.length });
+    const sourceFile = path.join(directory, 'src/content/articles/en/kyoto-morning.md');
+    const originalSource = await readFile(sourceFile, 'utf8');
+    try {
+      await writeFile(sourceFile, originalSource + '\n\nA small change to this article.\n');
+      await astroBuild({ ...adSense, SAYLO_ROUTE_INDEX: '1' }, site);
+      const changed = JSON.parse((await audit(site, scopedArgs)).stdout);
+      assert.deepEqual(changed.coverage.html, { selected: 2, checked: 2, unverified: 0, skipped: routes.pages.length - 2 });
+      assert.equal(changed.sitemapPages, routes.pages.length);
+      assert.equal(changed.coverage.requests, 4); // Sitemap, two language variants and ads.txt.
+    } finally {
+      await writeFile(sourceFile, originalSource);
+      await astroBuild({ ...adSense, SAYLO_ROUTE_INDEX: '1' }, site);
+    }
+    console.log('[astro-starter] Scoped deployment audit checked the whole sitemap and both language variants of the changed article.');
 
     await rm(koPage);
     await assert.rejects(audit(site, options), error => {

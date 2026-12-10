@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
 import { articleAds, publicationRoutes, siteOrigin } from './scripts/site-config.mjs';
+import { recordBuiltHtml } from './scripts/route-index-html.mjs';
 
 const configFile = fileURLToPath(new URL('./saylo.config.json', import.meta.url));
 const config = loadProjectConfig(configFile);
@@ -14,9 +15,10 @@ const indexes = [
   route: `__saylo-build-${name}.json`, entrypoint: new URL(`./src/${name}.ts`, import.meta.url), file: `${name}.json`,
 }));
 const privateDirectory = new URL('./.saylo/', import.meta.url);
+const origin = siteOrigin(process.env.SAYLO_SITE_URL);
 
 export default defineConfig({
-  site: siteOrigin(process.env.SAYLO_SITE_URL),
+  site: origin,
   output: 'static',
   trailingSlash: 'always',
   integrations: [{
@@ -32,7 +34,11 @@ export default defineConfig({
         if (!indexes.length) return;
         try {
           await mkdir(privateDirectory, { recursive: true });
-          for (const { route, file } of indexes) await rename(new URL(route, dir), new URL(file, privateDirectory));
+          for (const { route, file } of indexes) {
+            const staged = new URL(route, dir);
+            if (file === 'route-index.json') await recordBuiltHtml(dir, staged, origin);
+            await rename(staged, new URL(file, privateDirectory));
+          }
         } finally {
           await Promise.all(indexes.map(({ route }) => rm(new URL(route, dir), { force: true })));
         }

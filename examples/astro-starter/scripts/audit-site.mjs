@@ -6,6 +6,7 @@ import { parse } from 'parse5';
 import { SaxesParser } from 'saxes';
 import { AuditLimitError, createAuditReader } from './audit-http.mjs';
 import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
+import { changedAuditScope } from './audit-scope.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
 import { articleAds, siteOrigin } from './site-config.mjs';
 
@@ -65,7 +66,7 @@ const numericOptions = {
   'max-total-bytes': [256 * 1024 * 1024, Number.MAX_SAFE_INTEGER],
 };
 const { values } = parseArgs({ options: { live: { type: 'boolean' }, strict: { type: 'boolean' }, ads: { type: 'boolean' },
-  'site-index': { type: 'string' },
+  'site-index': { type: 'string' }, 'changed-from': { type: 'string' }, 'route-index': { type: 'string' }, redirects: { type: 'string' },
   ...Object.fromEntries(Object.keys(numericOptions).map(name => [name, { type: 'string' }])) } });
 function budgetOption(name) {
   const [fallback, maximum] = numericOptions[name];
@@ -86,20 +87,32 @@ const outDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const issues = [];
 const issue = (code, details = {}) => issues.push({ code, ...details });
 const sharedLimits = new Set(['audit-request-limit', 'audit-time-limit', 'audit-total-byte-limit']);
+const changed = values['changed-from'] !== undefined || values['route-index'] !== undefined || values.redirects !== undefined;
+if (changed && (!values.live || !values['changed-from'] || !values['route-index'] || values['site-index'] !== undefined)) {
+  throw new Error('Changed audit requires --live, --changed-from and --route-index. Use --site-index for the full audit.');
+}
 
 function pageUrl(value) {
   const url = typeof value === 'string' ? URL.parse(value) : undefined;
   return url?.origin === origin && !url.username && !url.password && !url.search && !url.hash ? url.href : undefined;
 }
 
-let expected;
-if (values['site-index'] !== undefined) {
+let expected, scope;
+if (changed) {
+  const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
+  try {
+    const [before, after, redirects] = await Promise.all([readJson(values['changed-from']), readJson(values['route-index']),
+      values.redirects === undefined ? undefined : readJson(values.redirects)]);
+    scope = changedAuditScope(before, after, origin, redirects);
+    expected = scope.expected;
+  } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
+} else if (values['site-index'] !== undefined) {
   try { expected = await readSiteIndex(values['site-index'], origin, pageUrl); }
   catch (error) { issue('invalid-site-index', { message: error.message }); }
 }
-const inputValid = values['site-index'] === undefined || expected !== undefined;
+const inputValid = changed ? scope !== undefined : values['site-index'] === undefined || expected !== undefined;
 const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
-const indexReport = values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
+const indexReport = !changed && values['site-index'] === undefined ? {} : { expectedPages: expected?.size ?? 0 };
 
 async function readOutput(url, file, type, reportIssue) {
   try {
@@ -128,6 +141,7 @@ function alternates(links, url, source, reportIssue = issue) {
 const sitemapUrl = new URL('/sitemap.xml', origin).href;
 const sitemap = inputValid ? await readOutput(sitemapUrl, path.join(outDir, 'sitemap.xml'), /^(?:text|application)\/xml(?:\s*;|$)/i, issue) : undefined;
 const listed = new Map();
+let sitemapChecked = false;
 if (sitemap !== undefined) {
   try {
     for (const { locations, links } of sitemapRows(sitemap)) {
@@ -137,6 +151,7 @@ if (sitemap !== undefined) {
       else listed.set(url, alternates(links, url, 'sitemap'));
     }
     if (!listed.size) issue('empty-sitemap', { url: sitemapUrl });
+    sitemapChecked = true;
   } catch (error) { issue('invalid-sitemap', { url: sitemapUrl, message: error.message }); }
 }
 
@@ -156,7 +171,7 @@ if (!values.live && inputValid) {
 
 const pages = new Map();
 const htmlType = /^text\/html(?:\s*;|$)/i;
-if (expected) {
+if (expected && (!changed || sitemapChecked)) {
   for (const [url, page] of expected) {
     if (!listed.has(url)) issue('expected-page-missing-from-sitemap', { url });
     else if (!linksMatch(listed.get(url), page.links)) issue('index-hreflang-mismatch', { url, source: 'sitemap' });
@@ -165,7 +180,8 @@ if (expected) {
     if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
   }
 }
-const urls = [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
+const urls = scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])];
+const scopedUrls = scope && new Set(urls);
 
 async function auditPage(url) {
   const findings = [];
@@ -192,15 +208,19 @@ async function auditPage(url) {
   return { findings, page: { locale: page.locale, links } };
 }
 
-const results = [];
-let next = 0;
-async function auditPages() {
-  while (!http?.stopped && next < urls.length) {
-    const index = next++;
-    results[index] = await auditPage(urls[index]);
+async function auditTargets(targets, audit) {
+  const results = [];
+  let next = 0;
+  async function auditBatch() {
+    while (!http?.stopped && next < targets.length) {
+      const index = next++;
+      results[index] = await audit(targets[index]);
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(targets.length, http ? concurrency : 1) }, auditBatch));
+  return results;
 }
-await Promise.all(Array.from({ length: Math.min(urls.length, http ? concurrency : 1) }, auditPages));
+const results = await auditTargets(urls, auditPage);
 for (const [index, { findings, page }] of results.entries()) {
   for (const finding of findings) issues.push(finding);
   if (page) pages.set(urls[index], page);
@@ -209,13 +229,32 @@ for (const [index, { findings, page }] of results.entries()) {
 for (const [url, page] of pages) {
   for (const [locale, target] of page.links) {
     const linked = pages.get(target);
-    if (!linked && !http?.stopped) issue('unavailable-alternate', { url, locale, target });
+    if (!linked && !http?.stopped && (!scopedUrls || scopedUrls.has(target) || !expected.has(target)))
+      issue('unavailable-alternate', { url, locale, target });
     else if (linked) {
       if (locale !== 'x-default' && linked.locale !== locale) issue('alternate-language-mismatch', { url, locale, target });
       if (linked.links.get(page.locale) !== url) issue('missing-reciprocal-hreflang', { url, locale, target });
     }
   }
 }
+
+async function auditRedirect({ from, to, status }) {
+  try {
+    const response = await http.read(from, () => false);
+    const target = typeof response.location === 'string' ? pageUrl(URL.parse(response.location, from)?.href) : undefined;
+    if ((status === undefined ? ![301, 308].includes(response.status) : response.status !== status) || target !== to) {
+      return { checked: true, issue: { code: 'unexpected-route-redirect', url: from, status: response.status,
+        expectedUrl: to, expectedStatus: status ?? [301, 308], ...(target === undefined ? {} : { foundUrl: target }) } };
+    }
+    return { checked: true };
+  } catch (error) {
+    const code = error instanceof AuditLimitError ? error.code : 'redirect-unreadable';
+    return { checked: false, issue: { code, url: from } };
+  }
+}
+const redirectResults = scope ? await auditTargets(scope.redirects, auditRedirect) : [];
+for (const result of redirectResults) if (result.issue) issues.push(result.issue);
+const checkedRedirects = redirectResults.filter(result => result.checked).length;
 
 let ads;
 if (values.ads && inputValid) {
@@ -235,6 +274,10 @@ if (values.ads && inputValid) {
   if (!ads.passed) issue('ads-txt-check-failed', { url: new URL('/ads.txt', origin).href });
 }
 const passed = issues.length === 0;
+const coverage = changed ? { mode: scope?.mode ?? 'unverified', ...(scope?.reason ? { reason: scope.reason } : {}), sitemapChecked,
+  html: { selected: urls.length, checked: pages.size, unverified: urls.length - pages.size, skipped: (expected?.size ?? 0) - urls.length },
+  redirects: { selected: scope?.redirects.length ?? 0, checked: checkedRedirects, unverified: (scope?.redirects.length ?? 0) - checkedRedirects },
+  requests: http?.requests ?? 0, responseBytes: http?.bytes ?? 0 } : undefined;
 const seenLimits = new Set();
 const findings = issues.filter(({ code }) => {
   if (!sharedLimits.has(code)) return true;
@@ -243,5 +286,6 @@ const findings = issues.filter(({ code }) => {
   return true;
 });
 console.log(JSON.stringify({ format: 'saylo-site-audit/v1', origin, input: values.live ? 'http' : 'dist',
-  sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(ads ? { ads } : {}), passed, issues: findings }, null, 2));
+  sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(coverage ? { coverage } : {}),
+  ...(ads ? { ads } : {}), passed, issues: findings }, null, 2));
 if (values.strict && !passed) process.exitCode = 1;

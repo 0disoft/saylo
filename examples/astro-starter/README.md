@@ -35,7 +35,7 @@ This example places a Portuguese article at `/br/guias/<slug>/`. Prefixes must b
 
 ### Preview changes to public URLs
 
-Build with `SAYLO_ROUTE_INDEX=1` and keep `.saylo/route-index.json` from the version you deploy. Save that copy before building the next release with the same option and site origin. The private `saylo-route-index/v1` records published article IDs, locales, canonical URLs, alternate links, and a fingerprint of each article's title, description, and normalized body. It also records the home and locale index pages. Builds without the option follow the usual route and sitemap configuration. You can enable `SAYLO_SITE_INDEX=1` in the same build to keep the v1 deployment audit index as well.
+Build with `SAYLO_ROUTE_INDEX=1` and keep `.saylo/route-index.json` from the version you deploy. Save that copy before building the next release with the same option and site origin. The private `saylo-route-index/v1` records published article IDs, locales, canonical URLs, alternate links, and a fingerprint of each article's title, description, and normalized body. It also records the home and locale index pages and, from Saylo 1.23, fingerprints the generated HTML of each page. You can enable `SAYLO_SITE_INDEX=1` in the same build to keep the v1 deployment audit index as well.
 
 ```sh
 SAYLO_SITE_URL=https://www.example.com SAYLO_ROUTE_INDEX=1 npm run build
@@ -147,8 +147,21 @@ SAYLO_SITE_URL=https://www.example.com npm run --silent site:audit -- --live --s
 
 The index must match the audit origin. With `--site-index`, the audit checks for missing and extra sitemap URLs, compares language tags and alternates against the build, and looks for expected pages even when their sitemap entries are absent. The same option works with the local `dist/` audit.
 
+### Audit changed pages on a deployed site
+
+Keep the route indexes for the previous deployment and the new build. The changed audit compares the entire live sitemap with the new index, then inspects the HTML of changed pages and their reciprocal language variants. It uses generated HTML fingerprints to detect changes from shared layouts or UI text as well as article edits. If either index lacks complete HTML fingerprints, the audit checks all indexed pages and reports the fallback in `coverage`.
+
+```sh
+SAYLO_SITE_URL=https://www.example.com npm run --silent site:audit -- --live --strict \
+  --changed-from deployed-route-index.json --route-index .saylo/route-index.json
+```
+
+The audit checks moved URLs with one request and verifies a direct 301 or 308 to the current canonical URL. Add `--redirects redirects.json` to check the exact status and approved aliases from `site:routes --approve-plan`. This also verifies that the redirect export matches the two indexes. Add `--ads` for `ads.txt`.
+
+`coverage` reports HTML selected, checked, skipped, and unverified, plus redirect counts and HTTP request and response-byte totals. A passing changed audit covers the selected HTML, redirects, and the full sitemap. Run the full audit to check all live HTML, including pages whose built HTML did not change. `--site-index` belongs to the full audit. The changed audit uses `--route-index` and `--changed-from` together.
+
 ### Bound live checks
 
-Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the existing JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.
+Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, URL redirects, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.
 
 Run `npm run verify:starter:astro` from the Saylo checkout to check the exported starter in an independent installation. For Chromium checks, build the Saylo packages first and run `npm run verify:pack:astro`. It uses mocked ads on mobile and desktop, exercises the language switch and measures layout shift after ad fill. The initial catalog budget uses the encoded response bytes of same-origin scripts, JSON resources, and Fetch/XHR requests started before ad fill as an upper bound for separate catalog downloads. Translations already in the initial HTML are part of the document. Override the synthetic budgets with `--max-layout-shift` and `--max-catalog-bytes` after the npm argument separator. The defaults are `0.01` and `0` bytes.
