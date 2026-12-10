@@ -1111,6 +1111,26 @@ test('deployment verification separates a stale pointer, stale route and wrong b
   assert.equal(lateRoute.targets[1].pointer.outcome, 'verified');
   assert.equal(lateRoute.targets[1].routes[0].observed.bootReleaseId, bridge.releaseId);
   const freshWest = await boot(desired.manifestPath, newId);
+  const wrongAddress = url('mirror/' + desired.manifestPath);
+  responses.set('/west/home', { ...freshWest, manifestUrl: wrongAddress });
+  const addressDrift = await verifyCatalogDeployment(rollout, manifest);
+  assert.equal(addressDrift.outcome, 'rejected');
+  assert.equal(addressDrift.targets[1].pointer.outcome, 'verified');
+  const addressRoute = addressDrift.targets[1].routes[0];
+  assert.equal(addressRoute.observed.bootReleaseId, desired.releaseId);
+  assert.equal(addressRoute.observed.releaseId, desired.releaseId);
+  assert.equal(addressRoute.observed.manifestUrl, wrongAddress);
+  assert.equal(addressRoute.code, 'CATALOG_BOOT_RELEASE');
+
+  responses.set('/west/home', await boot(desired.manifestPath, oldId));
+  const profileDrift = await verifyCatalogDeployment(rollout, manifest);
+  assert.equal(profileDrift.outcome, 'rejected');
+  assert.equal(profileDrift.targets[1].pointer.outcome, 'verified');
+  const profileRoute = profileDrift.targets[1].routes[0];
+  assert.equal(profileRoute.observed.manifestUrl, freshWest.manifestUrl);
+  assert.equal(profileRoute.observed.contractId, oldId);
+  assert.equal(profileRoute.code, 'CATALOG_CONTRACT');
+
   const decoded = decodeRevisionBootSnapshot(freshWest.boot);
   const previous = decodeRevisionBootSnapshot(oldWest.boot).snapshot.catalogOutcomes;
   const altered = { ...decoded, snapshot: { ...decoded.snapshot, catalogOutcomes: decoded.snapshot.catalogOutcomes.map((pair, i) =>
