@@ -10,7 +10,8 @@ import { readTranslationBatchManifest } from './catalog-work-batch.js';
 import { prepareTranslationImportInputs } from './catalog-import-inputs.js';
 import type { PreparedTranslationImportInputs } from './catalog-import-inputs.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
-import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
+import { planTranslationImport, translationImportPlanId } from './catalog-import.js';
+import { applyPreparedTranslationImport, planPreparedTranslationBatch, readBatchRecovery, selectBatchResume } from './catalog-import-batch.js';
 import { createImportDiff } from './catalog-diff.js';
 import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
 import type { TranslationApplyOptions } from './catalog-apply.js';
@@ -28,8 +29,7 @@ import { createReviewRows, indexReviewRows, listReviewRows, reviewConflictVersio
 import type { ReviewRowCache } from './review-state.js';
 import { openReviewResolutions, reviewResolutionVersion } from './review-resolutions.js';
 import type { ReviewResolution, ReviewResolutionsSnapshot } from './review-resolutions.js';
-import { canResumeBatch, checkpointedBatchWriteOptions, openReviewBatchCheckpoint, planBatchResume,
-  recoverBatchCheckpoint, workForBatchApproval } from './review-batch-checkpoint.js';
+import { openReviewBatchCheckpoint, workForBatchApproval } from './review-batch-checkpoint.js';
 import type { BatchRecovery, ReviewBatchCheckpointSnapshot } from './review-batch-checkpoint.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { SayloProjectConfig } from './config.js';
@@ -205,14 +205,11 @@ export async function startReviewServer(config: SayloProjectConfig,
       { approvals: ledger.approvals, ...(drafts ? { work: drafts } : {}), ...(usage ? { usage } : {}) }, index) : undefined;
     const rows = createReviewRows(work, report.diagnostics, review, drafts, resolved?.relocations, reuse ? displayRows : undefined);
     const catalogs = new Map(inspection.files.map(file => [file.file, file.catalog]));
-    let batchRecovery: ReviewState['batchRecovery'];
-    if (batchCheckpoint?.checkpoint && batch) {
-      batchRecovery = recoverBatchCheckpoint(batchCheckpoint.checkpoint, batch.checkpoint?.fingerprint, inspection, batch.workfiles, config.baseLocale);
-      if (batchRecovery.status === 'ready') {
-        const preview = planReviewApproval(inspection, report, batchRecovery.work, ledger).report;
-        if (preview.blocked) batchRecovery = { status: 'catalogs-changed' };
-        else if (!preview.changes.length) batchRecovery = { status: 'approved' };
-      }
+    let batchRecovery: ReviewState['batchRecovery'] = readBatchRecovery(batchCheckpoint, batch, inspection, config.baseLocale);
+    if (batchRecovery?.status === 'ready') {
+      const preview = planReviewApproval(inspection, report, batchRecovery.work, ledger).report;
+      if (preview.blocked) batchRecovery = { status: 'catalogs-changed' };
+      else if (!preview.changes.length) batchRecovery = { status: 'approved' };
     }
     return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
   }
@@ -267,14 +264,13 @@ export async function startReviewServer(config: SayloProjectConfig,
     if (batchAction) {
       requireRevision(body, current.revision);
       if (body.resume !== undefined && typeof body.resume !== 'boolean') throw new RequestError(400, 'Invalid batch resume option.');
-      const { workfiles, selection, fingerprint, relocations, checkpoint } = current.batch!;
-      const recovery = current.batchRecovery;
-      const resume = body.resume === true && canResumeBatch(recovery) ? recovery : undefined;
+      const inputs = current.batch!;
+      const { workfiles, selection, fingerprint, relocations } = inputs;
       const previousCheckpoint = current.batchCheckpoint;
-      if (body.resume === true && (!resume || !previousCheckpoint?.source))
+      const resume = selectBatchResume(body.resume === true, previousCheckpoint, current.batchRecovery);
+      if (body.resume === true && !resume)
         throw new RequestError(409, 'The batch checkpoint cannot be resumed. Refresh the review.');
-      const plan = resume ? planBatchResume(resume, previousCheckpoint!.source!, workfiles, current.inspection, current.report, config, selection)
-        : planTranslationImportBatch(current.inspection, current.report, config, workfiles, selection, fingerprint);
+      const plan = planPreparedTranslationBatch(current.inspection, current.report, config, inputs, resume);
       const planId = translationImportPlanId(plan, selection);
       if (action === 'batch-preview') return { ...plan.report, revision: current.revision,
         planId, diff: createImportDiff(plan), ...(relocations.length ? { relocations } : {}) };
@@ -282,19 +278,14 @@ export async function startReviewServer(config: SayloProjectConfig,
         throw new RequestError(400, 'Preview the batch before applying it.');
       if (plan.report.blocked) throw new RequestError(409, 'The batch is blocked. Generate a new preview.');
       if (body.planId !== planId) throw new RequestError(409, 'Translation import plan changed. Generate a new preview before applying.');
-      const reviewed = !resume && fingerprint !== undefined && plan.report.changes.length > 0
+      const reviewed = !batchPersistence && fingerprint !== undefined && plan.report.changes.length > 0
         ? { fingerprint, work: workForBatchApproval(workfiles, plan.report, config.baseLocale) } : undefined;
       canQueryCachedView = false;
       try {
-        const registry = current.ledger.managed?.registry;
-        const assertRegistry = registry ? () => registry.assertCurrent(signal) : undefined;
-        const writeOptions = batchPersistence && checkpoint && (resume || reviewed)
-          ? checkpointedBatchWriteOptions(plan, body.planId, { persistence: batchPersistence, previous: previousCheckpoint!,
-            inputs: checkpoint, resume, work: reviewed?.work, signal, assertRegistry })
-          : { signal, ...(assertRegistry ? { assertInputs: assertRegistry } : {}) };
-        const result = await applyTranslationImport(plan, { ...writeOptions, expectPlan: body.planId,
-          ...(selection ? { selection } : {}),
-          ...(options.replaceBatchImport ? { replace: options.replaceBatchImport } : {}) });
+        const result = await applyPreparedTranslationImport(plan, inputs, config.baseLocale, {
+          signal, expectPlan: body.planId, registry: current.ledger.managed?.registry, resume, replace: options.replaceBatchImport,
+          checkpoint: batchPersistence && previousCheckpoint ? { persistence: batchPersistence, previous: previousCheckpoint } : undefined,
+        });
         if (!batchPersistence) appliedBatch = reviewed;
         return relocations.length ? { ...result, relocations } : result;
       } catch (error) {

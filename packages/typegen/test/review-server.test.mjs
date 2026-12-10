@@ -335,6 +335,9 @@ test('the CLI resumes a partial Crowdin batch from the editor with the same plan
   assert.deepEqual(preview.changes.map(({ id }) => id), ['label']);
   const apply = (status, planId) => f.runImport(status, '--resume', '--apply', '--expect-plan', planId);
   assert.equal((await apply(1, original.planId)).diagnostics[0].code, 'IMPORT_PLAN_CHANGED');
+  const staleApply = await f.post('batch-apply', { revision: ui.revision, planId: original.planId, resume: true });
+  assert.equal(staleApply.status, 409);
+  assert.match((await staleApply.json()).error, /Translation import plan changed/);
   for (const input of ['selection.json', 'work.xliff', 'work.checkpoint.json']) {
     const file = path.join(f.root, input);
     const before = await readFile(file, 'utf8');
@@ -361,6 +364,11 @@ test('the CLI resumes a partial Crowdin batch from the editor with the same plan
   assert.equal(await readFile(pendingFile, 'utf8'), '{}');
   assert.equal(await readFile(f.checkpoint, 'utf8'), record);
   await assert.rejects(readFile(f.ledger), { code: 'ENOENT' });
+  const changed = await f.state();
+  assert.equal(changed.batchCheckpointStatus, 'catalogs-changed');
+  const rejectedResume = await f.post('batch-preview', { revision: changed.revision, resume: true });
+  assert.equal(rejectedResume.status, 409);
+  assert.match((await rejectedResume.json()).error, /The batch checkpoint cannot be resumed/);
   await writeFile(firstFile, saved);
 
   const applied = await apply(0, preview.planId);

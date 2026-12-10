@@ -11,11 +11,11 @@ import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-wo
 import { prepareTranslationImportInputs } from './catalog-import-inputs.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { encodeManagedSelection, readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
-import { planTranslationImport, planTranslationImportBatch, translationImportPlanId } from './catalog-import.js';
+import { planTranslationImport, translationImportPlanId } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
-import { applyTranslationImport, TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
-import { canResumeBatch, checkpointedBatchWriteOptions, openReviewBatchCheckpoint, planBatchResume,
-  recoverBatchCheckpoint, workForBatchApproval } from './review-batch-checkpoint.js';
+import { TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
+import { applyPreparedTranslationImport, planPreparedTranslationBatch, readBatchRecovery, selectBatchResume } from './catalog-import-batch.js';
+import { openReviewBatchCheckpoint } from './review-batch-checkpoint.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { planReviewApproval } from './catalog-approve.js';
 import { writeReviewApproval, ReviewApprovalWriteError } from './review-write.js';
@@ -157,39 +157,34 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     } else if (command === 'import') {
       const manifest = values['batch-manifest'], checkpointFile = values['batch-checkpoint'];
       const signal = cancellation?.signal;
-      const { workfiles, relocations, selection, fingerprint, checkpoint } = await prepareTranslationImportInputs({
+      const inputs = await prepareTranslationImportInputs({
         baseLocale: config.baseLocale, files: invocation.files, manifest, selectionFile: values.selection,
         xliffCheckpoint, xliffProfile, registry, signal, mode: checkpointFile === undefined ? 'cli' : 'checkpoint',
       });
+      const { workfiles, relocations, selection, checkpoint } = inputs;
       cancellation?.throwIfCancelled();
       const persistence = checkpointFile === undefined ? undefined
         : await openReviewBatchCheckpoint(checkpointFile, config, manifest!, [filename, config.baseline, config.messageRegistry,
           config.reviews ?? path.join(path.dirname(config.localesDir), '.saylo-reviews.json'),
           ...checkpoint!.inputDigests.map(input => input.file)]);
       const previous = await persistence?.read(signal);
-      const recovery = previous?.checkpoint && recoverBatchCheckpoint(previous.checkpoint, checkpoint?.fingerprint,
-        inspected.inspection, workfiles, config.baseLocale);
+      const recovery = readBatchRecovery(previous, inputs, inspected.inspection, config.baseLocale);
       let checkpointStatus = persistence && (recovery?.status ?? 'missing');
-      const resume = values.resume && canResumeBatch(recovery) ? recovery : undefined;
+      const resume = selectBatchResume(values.resume === true, previous, recovery);
       const blockedCheckpoint = values.resume && !resume ? 'The batch checkpoint cannot be resumed.'
         : previous?.checkpoint && !values.resume ? 'A batch checkpoint already exists. Resume it or choose a new checkpoint file.' : undefined;
-      let plan = resume ? planBatchResume(resume, previous!.source!, workfiles, inspected.inspection, report, config, selection)
-        : manifest === undefined && workfiles.length === 1 && !registry
-          ? planTranslationImport(inspected.inspection, report, config, workfiles[0]!.work, selection)
-          : planTranslationImportBatch(inspected.inspection, report, config, workfiles, selection, fingerprint);
+      let plan = manifest === undefined && workfiles.length === 1 && !registry
+        ? planTranslationImport(inspected.inspection, report, config, workfiles[0]!.work, selection)
+        : planPreparedTranslationBatch(inspected.inspection, report, config, inputs, resume);
       if (blockedCheckpoint) plan = { ...plan, files: [], report: { ...plan.report, blocked: true, changes: [],
         diagnostics: [{ code: 'BATCH_CHECKPOINT_UNAVAILABLE', message: `${blockedCheckpoint} Status: ${checkpointStatus}.` }] } };
       let result = plan.report;
       if (values.apply && !result.blocked) {
         try {
-          const assertRegistry = registry ? () => registry.assertCurrent(signal) : undefined;
-          const writeOptions = persistence && plan.files.length
-            ? checkpointedBatchWriteOptions(plan, values['expect-plan']!, { persistence, previous: previous!, inputs: checkpoint!,
-              resume, work: resume ? undefined : workForBatchApproval(workfiles, plan.report, config.baseLocale),
-              signal: signal!, assertRegistry })
-            : { signal: signal!, ...(assertRegistry ? { assertInputs: assertRegistry } : {}) };
-          result = await applyTranslationImport(plan, { ...writeOptions,
-            ...(values['expect-plan'] === undefined ? {} : { expectPlan: values['expect-plan'], ...(selection ? { selection } : {}) }) });
+          result = await applyPreparedTranslationImport(plan, inputs, config.baseLocale, {
+            signal: signal!, expectPlan: values['expect-plan'], registry, resume,
+            checkpoint: persistence && previous ? { persistence, previous } : undefined,
+          });
           if (persistence && result.writtenFiles.length) checkpointStatus = 'ready';
         } catch (error) {
           if (!(error instanceof TranslationImportPlanChangedError)) throw error;
