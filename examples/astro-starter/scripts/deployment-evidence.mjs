@@ -21,8 +21,9 @@ export function readDeploymentBuild({ data, sha256 }, origin) {
   return { index, routeIndex: data.routeIndex, sha256 };
 }
 
-export function scopeDeploymentBuild(build, origin, previousRouteIndex, redirects) {
-  return { build, ...(previousRouteIndex === undefined ? {} : {
-    scope: changedAuditScope(previousRouteIndex, build.routeIndex, origin, redirects),
+export function scopeDeploymentBuild(build, origin, previous, redirects) {
+  return { build, ...(previous === undefined ? {} : {
+    scope: changedAuditScope(previous.routeIndex, build.routeIndex, origin, redirects,
+      { previous: previous.index, current: build.index }),
   }) };
 }

@@ -32,7 +32,7 @@ export async function prepareDeploymentPlan(values, env = process.env) {
   const build = readDeploymentBuild(buildEvidence, origin);
   const previous = previousEvidence && readDeploymentBuild(previousEvidence, origin);
   if (previous) assertVerifiedBuild(verification.data, previous, origin);
-  const siteAudit = scopeDeploymentBuild(build, origin, previous?.routeIndex, redirects?.data);
+  const siteAudit = scopeDeploymentBuild(build, origin, previous, redirects?.data);
   if (siteAudit.scope?.redirects.length && redirects === undefined)
     throw new Error('Moved or aliased URLs require --redirects with the approved route plan.');
 

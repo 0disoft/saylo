@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { approveRouteRedirects, compareRouteIndexes } from './route-plan.mjs';
 
-export function changedAuditScope(before, after, origin, approval) {
+export function changedAuditScope(before, after, origin, approval, parsed) {
   if (before?.format !== 'saylo-route-index/v1' || after?.format !== 'saylo-route-index/v1' ||
       before.origin !== origin || after.origin !== origin) {
     throw new Error('Changed audit requires two route indexes for SAYLO_SITE_URL.');
@@ -11,10 +11,10 @@ export function changedAuditScope(before, after, origin, approval) {
   }
   const aliases = approval?.redirects.map(rule => ({ from: rule?.from, to: rule?.to }));
   const status = approval?.redirects[0]?.status ?? 301;
-  let { previous, current, plan } = compareRouteIndexes(before, after, { aliases, status });
+  let { previous, current, plan } = compareRouteIndexes(before, after, { aliases, status }, parsed);
   if (approval && !approval.redirects.length && approval.planId !== plan.planId) {
     // An empty v1 redirect export carries the selected status only in the plan ID.
-    ({ plan } = compareRouteIndexes(before, after, { aliases, status: 308 }));
+    ({ plan } = compareRouteIndexes(before, after, { aliases, status: 308 }, { previous, current }));
   }
   if (plan.blocked) throw new Error(`Resolve route plan issues before auditing: ${[...new Set(plan.issues.map(issue => issue.code))].join(', ')}.`);
   if (approval && !isDeepStrictEqual(approval, approveRouteRedirects(plan, approval.planId))) {

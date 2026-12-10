@@ -89,15 +89,16 @@ export function planRouteChanges(before, after, { aliases = [], status = 301 } =
   return compareRouteIndexes(before, after, { aliases, status }).plan;
 }
 
-export function compareRouteIndexes(before, after, { aliases = [], status = 301 } = {}) {
+// A deployment audit can pass the indexes it already validated from these same documents.
+export function compareRouteIndexes(before, after, { aliases = [], status = 301 } = {}, parsed) {
   if (status !== 301 && status !== 308) throw new Error('Redirect status must be 301 or 308.');
   if (!Array.isArray(aliases) || aliases.some(row => !row || typeof row.from !== 'string' || typeof row.to !== 'string' ||
     Object.keys(row).length !== 2)) throw new Error('Aliases must be an array of {from, to} paths.');
   const origin = siteOrigin(after?.origin);
-  const current = readRouteIndex(after, origin);
+  const current = parsed?.current ?? readRouteIndex(after, origin);
   const legacy = before?.format === 'saylo-site-index/v1';
   if (before?.origin !== origin) throw new Error('Both indexes must use the same site origin.');
-  const previous = legacy ? undefined : readRouteIndex(before, origin);
+  const previous = legacy ? undefined : (parsed?.previous ?? readRouteIndex(before, origin));
   const legacyPages = legacy ? parseSiteIndex(before, origin, absolutePage(origin)) : undefined;
   if (legacy && !aliases.length) throw new Error('A v1 site index has no stable route identities. Supply explicit aliases or start from a route index.');
 

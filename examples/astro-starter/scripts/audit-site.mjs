@@ -126,7 +126,7 @@ export async function auditSite(values, env = process.env, prepared) {
         else {
           const [before, redirects] = await Promise.all([readEvidence(values['changed-from']),
             values.redirects === undefined ? undefined : readEvidence(values.redirects)]);
-          ({ scope } = scopeDeploymentBuild(build, origin, before.data, redirects?.data));
+          ({ scope } = scopeDeploymentBuild(build, origin, { routeIndex: before.data }, redirects?.data));
         }
       } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
     }

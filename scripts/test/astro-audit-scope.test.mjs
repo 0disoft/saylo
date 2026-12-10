@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
 import { prepareDeploymentPlan } from '../../examples/astro-starter/scripts/deployment-plan.mjs';
-import { planRouteChanges, approveRouteRedirects } from '../../examples/astro-starter/scripts/route-plan.mjs';
+import { planRouteChanges, approveRouteRedirects, readRouteIndex } from '../../examples/astro-starter/scripts/route-plan.mjs';
 
 const audit = fileURLToPath(new URL('../../examples/astro-starter/scripts/audit-site.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -53,7 +53,7 @@ test('scope includes reciprocal pages and HTML-only edits, with full fallback fo
   assert.equal(changedAuditScope(before, after, origin).urls.length, after.pages.length);
 });
 
-test('scope accepts only redirects tied to the reviewed plan and preserves v1.22 plan IDs', () => {
+test('scope accepts only redirects tied to the reviewed plan and preserves v1.22 plan IDs', t => {
   const origin = 'https://journeys.example.test';
   const { before, after } = indexes(origin);
   const plan = planRouteChanges(before, after, { status: 308 });
@@ -63,7 +63,13 @@ test('scope accepts only redirects tied to the reviewed plan and preserves v1.22
   assert.equal(planRouteChanges(clean.before, clean.after, { status: 308 }).planId, plan.planId);
   assert.deepEqual(changedAuditScope(before, after, origin, approved).redirects, [{ from: origin + oldPath, to: origin + newPath, status: 308 }]);
   const empty = planRouteChanges(after, after, { status: 308 });
+  const canonical = t.mock.method(Intl, 'getCanonicalLocales');
+  readRouteIndex(after, origin);
+  const oneIndex = canonical.mock.callCount();
+  canonical.mock.resetCalls();
   assert.deepEqual(changedAuditScope(after, after, origin, approveRouteRedirects(empty, empty.planId)).urls, []);
+  assert.equal(canonical.mock.callCount(), 2 * oneIndex, 'checking the empty 308 plan must reuse both parsed indexes');
+  canonical.mock.restore();
   assert.throws(() => changedAuditScope(before, after, origin, { ...approved, planId: 'stale' }), /differs from the reviewed plan/);
   assert.throws(() => changedAuditScope(before, after, origin, { ...approved, redirects: [] }), /differ from the reviewed route plan/);
 });
@@ -104,7 +110,14 @@ test('offline deployment plans bind the fully verified baseline and reviewed red
   ]);
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Planning must stay offline.'); });
   const prepare = (options = values) => prepareDeploymentPlan(options, { SAYLO_SITE_URL: origin });
+  const canonical = t.mock.method(Intl, 'getCanonicalLocales');
+  readRouteIndex(before, origin);
+  readRouteIndex(after, origin);
+  const bothIndexes = canonical.mock.callCount();
+  canonical.mock.resetCalls();
   const { plan, siteAudit } = await prepare();
+  assert.equal(canonical.mock.callCount(), bothIndexes + 1, 'the plan must only validate each build index and the target locale once');
+  canonical.mock.restore();
   assert.deepEqual((await prepare()).plan, plan);
   assert.equal(plan.artifacts.previousBuildSha256, baselineHash);
   assert.equal(plan.artifacts.redirectsSha256, createHash('sha256').update(JSON.stringify(approved)).digest('hex'));
