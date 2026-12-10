@@ -1246,9 +1246,12 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   const receipt = await applyCatalogPromotion(options, await planCatalogPromotion(options, shared.manifestPath));
   let selected = first.current.manifest;
   let currentBoot, redirected = false, stall = false, requestCount = 0;
+  const responseStatuses = new Map();
   const origin = await listenOnLoopback(t, async (request, response) => {
     requestCount++;
     if (request.url === '/redirect-destination') throw new Error('Verifier followed a redirect.');
+    const status = responseStatuses.get(request.url);
+    if (status) return response.writeHead(status).end();
     if (request.url === '/current.json') return response.end(JSON.stringify({ manifest: selected }));
     if (request.url === '/home') {
       if (redirected) return response.writeHead(302, { location: '/redirect-destination' }).end();
@@ -1312,6 +1315,23 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   redirected = false;
   stall = true;
   assert.equal((await verifyCatalogDeployment(receipt, endpoints, { timeoutMs: 250 })).targets[0].routes[0].code, 'TIMEOUT');
+  stall = false;
+  responseStatuses.set('/current.json', 503);
+  responseStatuses.set('/home', 403);
+  await assert.rejects(invoke(), failure => {
+    const [result] = JSON.parse(failure.stdout).targets;
+    assert.equal(failure.code, 1);
+    assert.deepEqual(result.pointer, { outcome: 'unavailable', code: 'CATALOG_HTTP_STATUS', httpStatus: 503 });
+    assert.equal(result.routes[0].code, 'CATALOG_HTTP_STATUS');
+    assert.equal(result.routes[0].httpStatus, 403);
+    return true;
+  });
+  responseStatuses.clear();
+  responseStatuses.set('/' + shared.manifestPath, 404);
+  const [missingManifest] = (await verifyCatalogDeployment(receipt, endpoints)).targets;
+  assert.equal(missingManifest.pointer.code, 'CATALOG_HTTP_STATUS');
+  assert.equal(missingManifest.pointer.httpStatus, 404);
+  assert.equal(missingManifest.pointer.observed.releaseId, shared.releaseId);
   assert.deepEqual(await store.readPointer(), receipt.current);
 });
 

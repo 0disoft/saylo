@@ -57,7 +57,7 @@ interface ObservedBoot {
 
 type Observation<T> = { readonly observed?: T } & (
   | { readonly outcome: 'verified' }
-  | { readonly outcome: 'mismatch' | 'unavailable'; readonly code: string }
+  | { readonly outcome: 'mismatch' | 'unavailable'; readonly code: string; readonly httpStatus?: number }
 );
 
 interface TargetVerification {
@@ -88,6 +88,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const hasOnly = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const error = (code: string, message: string) => new CatalogLoadError(code, message);
+
+class DeploymentHttpStatusError extends CatalogLoadError {
+  constructor(readonly httpStatus: number) {
+    super('CATALOG_HTTP_STATUS', 'Deployment endpoint returned HTTP ' + httpStatus + '.');
+  }
+}
 
 function httpUrl(value: unknown) {
   const url = typeof value === 'string' ? URL.parse(value) : null;
@@ -186,11 +192,11 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
       stats.requests++;
       const response = await request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
         referrerPolicy: 'no-referrer', signal: lifetime });
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw new DeploymentHttpStatusError(response.status);
+      }
       try {
-        if (!response.ok) {
-          void response.body?.cancel().catch(() => {});
-          return new Response(null, { status: response.status });
-        }
         const body = response.body ? await budget.read(response, lifetime) : null;
         lifetime.throwIfAborted();
         return new Response(body, { status: response.status });
@@ -201,16 +207,16 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
     };
     const json = async (url: URL) => {
       const response = await fetch(url);
-      if (!response.ok) throw error('CATALOG_HTTP_STATUS', 'Deployment endpoint returned HTTP ' + response.status + '.');
       try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await response.arrayBuffer())) as unknown; }
       catch { throw error('CATALOG_DEPLOYMENT_JSON', 'Deployment endpoint needs UTF-8 JSON.'); }
     };
-    const failure = (cause: unknown) => ({
-      outcome: 'unavailable' as const,
-      code: stop.signal.aborted ? (stop.signal.reason as CatalogLoadError).code
+    const failure = (cause: unknown) => {
+      const code = stop.signal.aborted ? (stop.signal.reason as CatalogLoadError).code
         : deadline.aborted ? 'TIMEOUT' : options.signal?.aborted ? 'ABORTED'
-        : cause instanceof CatalogLoadError ? cause.code : 'CATALOG_HTTP',
-    });
+        : cause instanceof CatalogLoadError ? cause.code : 'CATALOG_HTTP';
+      return { outcome: 'unavailable' as const, code,
+        ...(code === 'CATALOG_HTTP_STATUS' && cause instanceof DeploymentHttpStatusError ? { httpStatus: cause.httpStatus } : {}) };
+    };
     return { fetch, signal, timeoutMs, json, stats, failure };
   };
 }
