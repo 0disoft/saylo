@@ -28,7 +28,10 @@ export async function verifyAstroDeployment({ directory, build, run }) {
   const contract = createReleaseContract(new CatalogRegistry('fixture', 'en', [catalog]).manifest(), 'en', undefined, false, false);
   await mkdir(path.dirname(source), { recursive: true });
 
-  await withAstroOutput(directory, site => withAstroOutput(directory, async ssr => {
+  await withAstroOutput(directory, (site, siteServer) => withAstroOutput(directory, async (ssr, ssrServer) => {
+    const siteRequests = [], ssrRequests = [];
+    siteServer.on('request', request => siteRequests.push(request.url));
+    ssrServer.on('request', request => ssrRequests.push(request.url));
     await build(site);
     const buildBytes = await readFile(path.join(directory, buildEvidence));
     const evidence = JSON.parse(buildBytes);
@@ -66,6 +69,9 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     assert.equal(passed.site.report.build.sha256, hash(buildBytes));
     assert.equal(passed.catalog.receiptSha256, hash(receiptBytes));
     assert.equal(passed.catalog.report.expected.releaseId, a.releaseId);
+    assert.ok(siteRequests.includes('/sitemap.xml'));
+    assert.ok(ssrRequests.includes('/catalog/current.json'));
+    assert.ok(ssrRequests.includes('/catalog/boot.json'));
 
     async function reject(...flags) {
       let report;
@@ -74,6 +80,16 @@ export async function verifyAstroDeployment({ directory, build, run }) {
         return error.code === 1 && report.passed === false;
       });
       return report;
+    }
+
+    async function rejectPlan(...flags) {
+      const siteStart = siteRequests.length, ssrStart = ssrRequests.length;
+      const report = await reject(...flags);
+      assert.equal(report.error.code, 'DEPLOYMENT_PLAN_REJECTED');
+      assert.equal(report.site.skipped, true);
+      assert.equal(report.catalog.skipped, true);
+      assert.deepEqual(siteRequests.slice(siteStart), [], 'The rejected plan must not contact the static site');
+      assert.deepEqual(ssrRequests.slice(ssrStart), [], 'The rejected plan must not contact the SSR server');
     }
     const home = path.join(directory, 'dist/index.html');
     const html = await readFile(home);
@@ -94,10 +110,7 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     const anotherProfile = structuredClone(endpoints);
     anotherProfile.targets[0].contractId = 'b'.repeat(64);
     await write(endpointsFile, anotherProfile);
-    const wrongPlan = await reject(...planned);
-    assert.equal(wrongPlan.error.code, 'DEPLOYMENT_PLAN_REJECTED');
-    assert.equal(wrongPlan.site.skipped, true);
-    assert.equal(wrongPlan.catalog.skipped, true);
+    await rejectPlan(...planned);
     await write(endpointsFile, endpoints);
 
     const wrongBoot = JSON.parse(boot);
@@ -118,9 +131,7 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     updatedEvidence.routeIndex.pages.find(page => page.kind === 'home').htmlSha256 = hash(updatedHtml);
     await write(buildEvidence, updatedEvidence);
     await writeFile(home, updatedHtml);
-    const mixed = await reject(...planned);
-    assert.equal(mixed.error.code, 'DEPLOYMENT_PLAN_REJECTED');
-    assert.equal(mixed.site.skipped, true);
+    await rejectPlan(...planned);
     const scope = ['--previous-build', previousBuild, '--previous-verification', previousVerification];
     const scopedPlan = JSON.parse((await run([...args, ...scope, '--create-plan'], site)).stdout);
     await write(planFile, scopedPlan);
@@ -143,7 +154,7 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     const changed = await promote(b);
     await write(receiptFile, changed);
     await write(planFile, plan);
-    assert.equal((await reject(...planned)).error.code, 'DEPLOYMENT_PLAN_REJECTED');
+    await rejectPlan(...planned);
     await writeFile(path.join(directory, receiptFile), receiptBytes);
     const wrongRelease = await reject();
     assert.equal(wrongRelease.site.passed, true);

@@ -26,7 +26,7 @@ export async function withAstroOutput(directory, verify) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  try { return await verify(`http://127.0.0.1:${server.address().port}`); }
+  try { return await verify(`http://127.0.0.1:${server.address().port}`, server); }
   finally { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 }
 
