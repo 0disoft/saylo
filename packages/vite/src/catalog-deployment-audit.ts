@@ -1,13 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { CatalogLoadError, decodeBootSnapshot, decodeRevisionBootSnapshot, encodeCatalog } from '@0disoft/saylo-core/runtime';
 import type { CatalogRevision, CatalogSource } from '@0disoft/saylo-core/runtime';
-import { assertPointer, assertPromotionManifest } from './catalog-promotion-pointer.js';
-import type { CatalogPromotionReceipt, CatalogRolloutReceipt } from './catalog-promotion.js';
-import { deploymentTargetsDocument, readDeploymentHttpUrl, readDeploymentTargets } from './catalog-deployment-targets.js';
-import type { CatalogDeploymentRoute, CatalogDeploymentTarget, CatalogDeploymentTargets } from './catalog-deployment-targets.js';
-import { readTransitionContractIds, validateCatalogTransitionReceipt } from './catalog-transition-plan.js';
-import type { CatalogTransitionReceipt } from './catalog-transition-plan.js';
-import { releaseManifestDigest, releaseManifestPath, SHA256 } from './catalog-release-layout.js';
+import { readCatalogDeploymentEvidence } from './catalog-deployment-evidence.js';
+import type { CatalogDeploymentExpectation, CatalogDeploymentReceipt } from './catalog-deployment-evidence.js';
+import { readDeploymentHttpUrl } from './catalog-deployment-targets.js';
+import type { CatalogDeploymentRoute, CatalogDeploymentTargets } from './catalog-deployment-targets.js';
+import { releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 import { cancelHttpResponse, createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
@@ -66,14 +64,12 @@ interface TargetVerification {
 export interface CatalogDeploymentVerificationReport {
   readonly format: 'saylo-catalog-deployment-verification/v1';
   readonly outcome: 'verified' | 'rejected';
-  readonly expected: { readonly manifest: string; readonly releaseId: string; readonly pointerRevision: string;
-    readonly contractIds?: readonly string[] };
+  readonly expected: CatalogDeploymentExpectation;
   readonly targets: readonly TargetVerification[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const error = (code: string, message: string) => new CatalogLoadError(code, message);
 
 class DeploymentHttpStatusError extends CatalogLoadError {
@@ -88,33 +84,6 @@ function immutableAddress(url: URL) {
       !url.pathname.endsWith('/' + releaseManifestPath(releaseId)))
     throw error('CATALOG_RELEASE_URL', 'Expected an immutable catalog release URL.');
   return { manifestUrl: url.href, releaseId };
-}
-
-type Receipt = CatalogPromotionReceipt | CatalogRolloutReceipt | CatalogTransitionReceipt;
-
-function receiptExpected(receipt: Receipt) {
-  let manifest: string;
-  let contractIds: readonly string[] | undefined;
-  if (receipt?.format === 'saylo-catalog-transition-receipt/v1') {
-    const verified = validateCatalogTransitionReceipt(receipt, receipt.plan?.store);
-    manifest = verified.plan.manifest;
-    contractIds = verified.plan.targetContractIds;
-  } else {
-    const { plan, current, format } = receipt ?? {};
-    if (format === 'saylo-catalog-promotion-receipt/v1' && plan?.format === 'saylo-catalog-promotion/v1') {
-      if (typeof plan.contract !== 'string' || !SHA256.test(plan.contract)) throw new TypeError('Invalid promotion receipt contract.');
-    } else if (format === 'saylo-catalog-rollout-receipt/v1' && plan?.format === 'saylo-catalog-rollout/v1') {
-      contractIds = readTransitionContractIds(plan.contractIds, 'Receipt contractIds');
-    } else throw new TypeError('Expected an applied catalog promotion, rollout or transition receipt.');
-    if (!text(plan.store)) throw new TypeError('Invalid receipt store.');
-    assertPointer(plan.expected);
-    assertPointer(current);
-    assertPromotionManifest(plan.manifest);
-    if (current.manifest !== plan.manifest) throw new TypeError('Catalog receipt does not match its applied root.');
-    manifest = plan.manifest;
-  }
-  return { manifest, releaseId: releaseManifestDigest(manifest)!, pointerRevision: receipt.current.revision!,
-    ...(contractIds ? { contractIds } : {}) };
 }
 
 export function readDeploymentRequestConcurrency(value: number, name: string) {
@@ -265,7 +234,7 @@ async function matchBoot(source: CatalogSource, snapshot: ReturnType<typeof deco
   return true;
 }
 
-async function auditTarget(target: ReturnType<typeof readDeploymentTargets>[number], expected: ReturnType<typeof receiptExpected>,
+async function auditTarget(target: ReturnType<typeof readCatalogDeploymentEvidence>['targets'][number], expected: CatalogDeploymentExpectation,
   probe: ReturnType<ReturnType<typeof networkFor>>, routeConcurrency: number): Promise<TargetVerification> {
   const { id, pointerUrl, contractId } = target;
   const started = performance.now();
@@ -329,22 +298,10 @@ async function auditTarget(target: ReturnType<typeof readDeploymentTargets>[numb
     durationMs: performance.now() - started };
 }
 
-function deploymentEvidence(receipt: Receipt, input: CatalogDeploymentTargets) {
-  const expected = receiptExpected(receipt);
-  return { expected, targets: readDeploymentTargets(input, expected.contractIds) };
-}
-
-/** Validate receipt and targets and describe the expected deployment without contacting its endpoints. */
-export function describeCatalogDeployment(receipt: Receipt, input: CatalogDeploymentTargets):
-  { readonly expected: CatalogDeploymentVerificationReport['expected']; readonly targets: readonly CatalogDeploymentTarget[] } {
-  const { expected, targets } = deploymentEvidence(receipt, input);
-  return { expected, targets: deploymentTargetsDocument(targets).targets };
-}
-
 /** Compare applied receipt evidence with live, read-only deployment observations. */
-export async function verifyCatalogDeployment(receipt: Receipt, input: CatalogDeploymentTargets,
+export async function verifyCatalogDeployment(receipt: CatalogDeploymentReceipt, input: CatalogDeploymentTargets,
   options: CatalogDeploymentVerificationOptions = {}): Promise<CatalogDeploymentVerificationReport> {
-  const { expected, targets } = deploymentEvidence(receipt, input);
+  const { expected, targets } = readCatalogDeploymentEvidence(receipt, input);
   const openProbe = networkFor(options);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
   const routeConcurrency = readCatalogVerificationConcurrency(options.routeConcurrency ?? defaultRouteConcurrency, 'routeConcurrency');

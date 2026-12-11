@@ -31,7 +31,8 @@ export type { CatalogPromotionReadLimits, CatalogPromotionVerificationOptions, C
 export type { CatalogTransitionIntent, CatalogTransitionPlan, CatalogTransitionReceipt } from './catalog-transition-plan.js';
 export { collectFileCatalogStorageListing, collectS3CatalogStorageListing } from './catalog-storage-listing.js';
 export type { S3CatalogStorageListingOptions, S3CatalogStoragePage } from './catalog-storage-listing.js';
-export { describeCatalogDeployment, verifyCatalogDeployment } from './catalog-deployment-audit.js';
+export { verifyCatalogDeployment } from './catalog-deployment-audit.js';
+export { describeCatalogDeployment } from './catalog-deployment-evidence.js';
 export { createCatalogDeploymentTargets } from './catalog-deployment-targets.js';
 export { getCatalogRevisionContractId } from './catalog-contract-id.js';
 export type { CatalogDeploymentApp, CatalogDeploymentRouteMapping, CatalogDeploymentRoute, CatalogDeploymentTarget,

@@ -1,4 +1,4 @@
-import { describeCatalogDeployment } from '../catalog-deployment-audit.js';
+import { describeCatalogDeployment } from '../catalog-deployment-evidence.js';
 import { readDeploymentBuild, readEvidence, scopeDeploymentBuild, sha256 } from './deployment-evidence.mjs';
 import { htmlEvidencePolicy, previousHtmlObservations } from './html-evidence.mjs';
 
