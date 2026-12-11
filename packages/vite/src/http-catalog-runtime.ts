@@ -215,12 +215,13 @@ export function connectHttpCatalogRevision(manifestUrl: string | URL, boot: Revi
   return Object.freeze({
     releaseId: boot.releaseId, contractId: boot.contractId, namespaces: boot.namespaces,
     async openScope(names, signal) {
+      signal?.throwIfAborted();
       opened ??= openHttpCatalogRevision(url, { ...options, contractId: boot.contractId }).then(revision => {
         if (JSON.stringify(revision.namespaces) !== JSON.stringify(boot.namespaces))
           throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'Browser namespace directory differs from the SSR release.');
         return revision;
       }).catch(error => { opened = undefined; throw error; });
-      const revision = await opened;
+      const revision = await (signal ? untilAborted(opened, signal) : opened);
       return revision.openScope(names, signal);
     },
   } satisfies CatalogRevision);

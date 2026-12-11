@@ -908,6 +908,50 @@ test('hydrated v3 navigation keeps the latest scope when an earlier index arrive
   assert.deepEqual(client.getRevisionBootSnapshot().snapshot.loadedNamespaces, ['help']);
 });
 
+test('a connected v3 scope can cancel its wait for a shared root without cancelling other callers', { timeout: 5_000 }, async t => {
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath, blobs, sharedBlobs } = fixture.release();
+  const url = new URL(manifestPath, origin);
+  const fetchArtifact = async asset => new Response(asset.href === url.href
+    ? blobs.get('manifest.json') : sharedBlobs.get(asset.pathname.slice(1)));
+  const revision = await openHttpCatalogRevision(url, { contract: fixture.contract, fetch: fetchArtifact });
+  const server = await createRevisionI18n({ revision, locale: 'fr', initialNamespaces: ['section-0'] });
+  t.after(() => server.dispose());
+  const boot = decodeRevisionBootSnapshot(serializeRevisionBootSnapshot(server.getRevisionBootSnapshot()));
+
+  const started = Promise.withResolvers();
+  const root = Promise.withResolvers();
+  t.after(() => root.resolve(new Response(blobs.get('manifest.json'))));
+  let roots = 0;
+  const connected = connectHttpCatalogRevision(url, boot, {
+    timeoutMs: 10_000,
+    fetch: async asset => {
+      if (asset.href !== url.href) return fetchArtifact(asset);
+      roots++;
+      started.resolve();
+      return root.promise;
+    },
+  });
+  const reason = new Error('Navigation cancelled');
+  await assert.rejects(connected.openScope(['section-0'], AbortSignal.abort(reason)), error => error === reason);
+  assert.equal(roots, 0);
+
+  const caller = new AbortController();
+  const cancelled = assert.rejects(connected.openScope(['section-0'], caller.signal), error => error === reason);
+  await started.promise;
+  const continuing = connected.openScope(['section-0']);
+  caller.abort(reason);
+  await cancelled;
+  assert.equal(roots, 1);
+
+  root.resolve(await fetchArtifact(url));
+  const source = await continuing;
+  const outcome = await source.loadCatalog('fr', 'section-0');
+  assert.equal(outcome.status, 'present');
+  assert.equal(outcome.catalog.messages.key0.source, 'fr section-0 0 • Original for {name}');
+  assert.equal(roots, 1);
+});
+
 test('verified v3 request scopes share frozen metadata within one release and evict the least recently used scope', async () => {
   const others = Array.from({ length: 31 }, (_, i) => 'section-' + i);
   const names = ['a,b', 'c', 'a', 'b,c', ...others];
