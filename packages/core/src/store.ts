@@ -5,7 +5,7 @@ import { createTextFormatter } from './formatters.js';
 import { createBaseSchema, validateTranslation } from './schema.js';
 import { createBoundTranslator } from './translator.js';
 import { captureErrorPolicy } from './translation-policy.js';
-import { catalogSignature } from './snapshot-signature.js';
+import { catalogSignature, sameLoadedSignature } from './snapshot-signature.js';
 import { createSnapshotPublisher } from './snapshot-publisher.js';
 import { readPseudoLocale } from './pseudo-locale.js';
 import { createDevSchemaRecovery } from './dev-schema-recovery.js';
@@ -58,12 +58,12 @@ function validateRegistry(catalogs: readonly ParsedCatalog[], baseLocale: string
 }
 
 function visibleSignature(registry: Registry, baseLocale: string, locale: string,
-  fallbackLocales: readonly string[], pseudoLocale?: PseudoLocaleMode): string {
+  fallbackLocales: readonly string[], pseudoLocale?: PseudoLocaleMode) {
   const locales = new Set(fallbackLocaleChain(locale, fallbackLocales, baseLocale));
   const catalogs = registry.catalogs.filter(c => locales.has(c.locale));
   catalogs.sort((a, b) => JSON.stringify([a.locale, a.namespace]).localeCompare(JSON.stringify([b.locale, b.namespace])));
   const scope = JSON.stringify([locale, registry.locales, registry.namespaces, ...(pseudoLocale ? [pseudoLocale] : [])]);
-  return `${scope.slice(0, -1)},[${catalogs.map(catalogSignature).join(',')}]]`;
+  return { scope, catalogs: catalogs.map(catalogSignature) };
 }
 
 /** Validate an eager catalog input without constructing a translator or store. */
@@ -114,7 +114,8 @@ export function createStore<S extends Schema = Schema>(options: StoreOptions): S
   function assertActive() { if (disposed) throw new Error('Store is disposed.'); }
   function publish(nextRegistry: Registry, nextLocale: string, nextPseudoLocale: PseudoLocaleMode | undefined) {
     const nextSignature = visibleSignature(nextRegistry, baseLocale, nextLocale, fallbackLocales, nextPseudoLocale);
-    const next = nextSignature === signature ? planned : snapshot(nextRegistry, nextLocale, nextRevision(planned.stateRevision), nextPseudoLocale);
+    const next = sameLoadedSignature(signature, nextSignature) ? planned
+      : snapshot(nextRegistry, nextLocale, nextRevision(planned.stateRevision), nextPseudoLocale);
     registry = nextRegistry;
     locale = nextLocale;
     pseudoLocale = nextPseudoLocale;
