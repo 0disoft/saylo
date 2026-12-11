@@ -22,6 +22,10 @@ export function readActivationLimits(limits: HttpCatalogActivationReadLimits | u
 
 type ResolvedLimits = NonNullable<ReturnType<typeof readActivationLimits>>;
 
+export function cancelHttpResponse(response: Response): Promise<void> | undefined {
+  return response.body?.cancel().catch(() => {});
+}
+
 export function createActivationReadBudget(limits: ResolvedLimits,
   metrics?: Pick<ActivationMeasurement, 'receivedBytes' | 'readLimitExceeded'>) {
   let total = 0;

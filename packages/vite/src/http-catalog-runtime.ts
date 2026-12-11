@@ -4,7 +4,7 @@ import { catalogId, matches } from './catalog-outcome.js';
 import { assertReleaseCompatibility, readCatalogReleaseDocument, readCatalogReleasePairs } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { catalogArtifactUrl, releaseManifestDigest, releaseManifestPath } from './catalog-release-layout.js';
-import { timeoutDuration } from './scheduling.js';
+import { timeoutDuration, untilAborted } from './scheduling.js';
 import { createStaticCatalogSource } from './static-catalog-source.js';
 import { measureCatalogStage } from './http-catalog-metrics.js';
 import type { ActivationMeasurement } from './http-catalog-metrics.js';
@@ -12,7 +12,7 @@ import type { ActivationMeasurement } from './http-catalog-metrics.js';
 import { openRevisionPayload, scopeVerifiedRevision } from './http-catalog-revision.js';
 import { isRevisionDocument } from './catalog-revision-document.js';
 import type { stageRevisionVerification } from './catalog-revision-verification.js';
-import type { createActivationReadBudget } from './http-catalog-read-budget.js';
+import { cancelHttpResponse, createActivationReadBudget } from './http-catalog-read-budget.js';
 
 export type { HttpCatalogActivationReadLimits } from './http-catalog-read-budget.js';
 export type { CatalogReleaseContract } from './catalog-release.js';
@@ -86,6 +86,15 @@ async function matchesDigest(bytes: ArrayBuffer, digest: string, signal?: AbortS
   }
 }
 
+async function readArtifactBody(response: Response, signal?: AbortSignal): Promise<ArrayBuffer> {
+  if (!signal) return response.arrayBuffer();
+  if (response.arrayBuffer === Response.prototype.arrayBuffer)
+    return createActivationReadBudget({ maxArtifactBytes: undefined, maxTotalBytes: undefined }).read(response, signal);
+  // A custom fetch may provide its own body reader. Preserve it and bound the caller's wait.
+  try { return await untilAborted(response.arrayBuffer(), signal); }
+  finally { if (signal.aborted) void cancelHttpResponse(response); }
+}
+
 async function readArtifact(url: URL, digest: string, request: typeof fetch, signal?: AbortSignal,
   metrics?: ActivationMeasurement, revalidation?: BlobRevalidation, budget?: Activation['budget']): Promise<ArrayBuffer> {
   const urlKey = url.href;
@@ -96,18 +105,19 @@ async function readArtifact(url: URL, digest: string, request: typeof fetch, sig
     const started = metrics ? performance.now() : undefined;
     if (metrics) metrics.requests++;
     try {
-      const response = await request(url, { signal: signal ?? null, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      const pending = request(url, { signal: signal ?? null, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         ...(revalidation ? { cache: 'no-store' as const } : {}),
         ...(etag ? { headers: { 'If-None-Match': etag } } : {}) });
+      const response = await (signal ? untilAborted(pending, signal, cancelHttpResponse) : pending);
       if (response.status === 304 && revalidation) {
         if (metrics) metrics.notModifiedResponses = (metrics.notModifiedResponses ?? 0) + 1;
         return { response };
       }
       if (!response.ok) {
-        try { await response.body?.cancel(); } catch { /* Keep the HTTP status. */ }
+        void cancelHttpResponse(response);
         throw new CatalogLoadError('CATALOG_HTTP_STATUS', `Catalog release request returned HTTP ${response.status}.`);
       }
-      const bytes = await (budget ? budget.read(response, signal) : response.arrayBuffer());
+      const bytes = await (budget ? budget.read(response, signal) : readArtifactBody(response, signal));
       if (metrics && !budget) metrics.receivedBytes += bytes.byteLength;
       return { response, bytes };
     } finally {
@@ -124,7 +134,7 @@ async function readArtifact(url: URL, digest: string, request: typeof fetch, sig
         revalidation?.stage(urlKey, cached);
         return cached.bytes;
       }
-      try { await downloaded.response.body?.cancel(); } catch { /* Retry without the validator. */ }
+      void cancelHttpResponse(downloaded.response);
       downloaded = await download();
     }
     const { bytes, response } = downloaded;

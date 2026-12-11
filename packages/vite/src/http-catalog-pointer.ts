@@ -2,7 +2,8 @@ import { CatalogLoadError } from '@0disoft/saylo-core/runtime';
 import { createHttpCatalogDeployment } from './http-catalog-deployment.js';
 import type { HttpCatalogDeploymentOptions } from './http-catalog-deployment.js';
 import type { CatalogReleaseContract, HttpCatalogActivationMetrics, HttpCatalogRelease } from './http-catalog-runtime.js';
-import { timeoutDuration } from './scheduling.js';
+import { timeoutDuration, untilAborted } from './scheduling.js';
+import { cancelHttpResponse } from './http-catalog-read-budget.js';
 import { pointerBodyLimit, readHttpCatalogPointer, resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 
 export type { HttpCatalogActivationMetrics } from './http-catalog-source.js';
@@ -98,14 +99,15 @@ export function createHttpCatalogPointer(contract: CatalogReleaseContract, point
       if (!['http:', 'https:'].includes(pointer.protocol) || pointer.username || pointer.password)
         throw new CatalogLoadError('CATALOG_POINTER_URL', 'Catalog pointer needs an absolute HTTP(S) URL.');
       const signal = AbortSignal.timeout(timeout);
-      const response = await request(pointer, { cache: 'no-store', redirect: 'error', credentials: 'omit', signal,
+      const pending = request(pointer, { cache: 'no-store', redirect: 'error', credentials: 'omit', signal,
         ...(verifiedEtag ? { headers: { 'If-None-Match': verifiedEtag } } : {}) });
+      const response = await untilAborted(pending, signal, cancelHttpResponse);
       if (response.status === 304 && verifiedEtag) {
         observe('unchanged', startedAt);
         return deployment.readActive();
       }
       if (!response.ok) {
-        try { await response.body?.cancel(); } catch { /* The HTTP status remains authoritative. */ }
+        void cancelHttpResponse(response);
         throw new CatalogLoadError('CATALOG_POINTER_STATUS', `Catalog release pointer returned HTTP ${response.status}.`);
       }
       const document = await readHttpCatalogPointer(response, limit, signal);

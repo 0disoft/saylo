@@ -2205,6 +2205,67 @@ test('catalog release CLI plans and restores a manually configured pointer', asy
   assert.equal(JSON.parse(await readFile(pointer, 'utf8')).manifest, a.manifestPath);
 });
 
+test('pointer deadlines release a stalled refresh and discard a late response', { timeout: 5_000 }, async t => {
+  const f = await fixture(t);
+  const watchdog = setTimeout(() => {}, 6000);
+  t.after(() => clearTimeout(watchdog));
+  const pointerUrl = new URL('current.json', origin);
+  const late = Promise.withResolvers();
+  const discarded = Promise.withResolvers();
+  const errors = [];
+  let held = false;
+  let manifest = new URL(f.a).pathname.slice(1);
+  const pointer = createHttpCatalogPointer(f.contract, pointerUrl, {
+    pointerTimeoutMs: 100,
+    onError: error => errors.push(error),
+    fetch: async url => url.href === pointerUrl.href
+      ? (held ? late.promise : Response.json({ manifest }))
+      : new Response(f.blobs.get(url.href)),
+  });
+  const original = await pointer.select();
+  assert.equal(original.manifestUrl, f.a);
+  held = true;
+  assert.equal(await pointer.refresh(), original);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].name, 'TimeoutError');
+
+  await f.save('en', 'demo', { headline: 'B English {name}' });
+  const nextUrl = await f.add(await f.publish());
+  held = false;
+  manifest = new URL(nextUrl).pathname.slice(1);
+  const next = await pointer.refresh();
+  assert.equal(next.manifestUrl, nextUrl);
+  late.resolve(new Response(new ReadableStream({ cancel: () => discarded.resolve() })));
+  await discarded.promise;
+  assert.equal(pointer.readActive(), next);
+});
+
+test('manifest deadlines stop waiting for headers and cancel a stalled body without read limits', { timeout: 5_000 }, async t => {
+  const watchdog = setTimeout(() => {}, 6000);
+  t.after(() => clearTimeout(watchdog));
+  const { manifestPath } = createActivationFixture('v1').release();
+  const url = new URL(manifestPath, origin);
+  const late = Promise.withResolvers();
+  const lateDiscarded = Promise.withResolvers();
+  await assert.rejects(openHttpCatalogRelease(url, { timeoutMs: 50, fetch: () => late.promise }), { code: 'TIMEOUT' });
+  late.resolve(new Response(new ReadableStream({ cancel: () => lateDiscarded.resolve() })));
+  await lateDiscarded.promise;
+
+  const bodyDiscarded = Promise.withResolvers();
+  const body = new ReadableStream({ cancel: reason => bodyDiscarded.resolve(reason) });
+  await assert.rejects(openHttpCatalogRelease(url, { timeoutMs: 50, fetch: async () => new Response(body) }), { code: 'TIMEOUT' });
+  assert.equal((await bodyDiscarded.promise).name, 'TimeoutError');
+  assert.equal(body.locked, false);
+
+  const customDiscarded = Promise.withResolvers();
+  const custom = new Response(new ReadableStream({ cancel: () => customDiscarded.resolve() }));
+  const bytes = Promise.withResolvers();
+  custom.arrayBuffer = () => bytes.promise;
+  await assert.rejects(openHttpCatalogRelease(url, { timeoutMs: 50, fetch: async () => custom }), { code: 'TIMEOUT' });
+  await customDiscarded.promise;
+  bytes.resolve(new ArrayBuffer(0));
+});
+
 test('HTTP sources pin boot and lazy reads, reject malformed assets, and switch or roll back atomically', async t => {
   const f = await fixture(t);
   const requests = [];
