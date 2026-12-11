@@ -33,7 +33,7 @@ try {
   browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chrome', headless: true });
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(server.url);
+  await page.goto(server.launchUrl);
   await page.getByRole('button', { name: /ko checkout:total/ }).waitFor();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ko');
   await page.getByRole('combobox', { name: 'Namespace', exact: true }).selectOption('common');

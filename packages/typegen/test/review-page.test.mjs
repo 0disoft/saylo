@@ -20,8 +20,9 @@ async function wait(condition) {
   }
   assert.fail('Review page did not settle');
 }
-function mount(t, html, fetch, clock) {
-  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'dangerously', beforeParse(window) {
+const fixtureLaunchUrl = 'http://localhost/#' + 'a'.repeat(64);
+function mount(t, html, fetch, clock, url = fixtureLaunchUrl) {
+  const dom = new JSDOM(html, { url, runScripts: 'dangerously', beforeParse(window) {
     window.fetch = fetch;
     // The HTTP bridge uses Node fetch, which requires a Node AbortSignal.
     window.AbortController = AbortController;
@@ -43,10 +44,18 @@ function mount(t, html, fetch, clock) {
   return { window, element, input, protectedDraft };
 }
 
+test('the review shell opened without a launch fragment does not request catalogs', async t => {
+  const f = mount(t, reviewPage('fixture-nonce'), () => assert.fail('Unexpected review request'), undefined, 'http://localhost/');
+  await settle();
+  assert.match(f.element('status').textContent, /Open the full review link/);
+  assert.equal(f.element('reload').disabled, true);
+  assert.equal(f.element('list').children.length, 0);
+});
+
 test('the batch panel previews and confirms a checkpoint resume explicitly', async t => {
   const calls = [];
   let completed = false;
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), async (url, options) => {
     if (options.method === 'GET') return response({ ...state(completed ? 'after' : 'interrupted'), batchAvailable: true,
       batchCheckpointStatus: completed ? 'ready' : 'partially-applied', ...(completed ? { batchApprovalCount: 2 } : {}) });
     calls.push([url, JSON.parse(options.body)]);
@@ -70,7 +79,7 @@ test('the batch panel renders a text diff and applies only that preview without 
   const calls = [];
   let revision = 'before', blocked = true;
   const diff = '+++ b/ko/demo.json\n+<em>Sample text</em>';
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), async (url, options) => {
     if (options.method === 'GET') return response({ ...state(revision), batchAvailable: true });
     calls.push({ url, body: JSON.parse(options.body) });
     if (url === '/api/batch-preview') return response(blocked
@@ -112,7 +121,7 @@ test('the manifest panel shows applied changes and requires an explicit attribut
   const calls = [];
   const relocations = [{ locale: 'ko', from: 'common:previous', to: 'demo:title' }];
   let revision = 'before';
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), async (url, options) => {
     if (options.method === 'GET') return response({ ...state(revision, [{ ...row(), movedFrom: relocations[0].from }]), batchAvailable: true,
       ...(revision === 'applied' ? { batchApprovalCount: 1 } : {}) });
     calls.push({ url, body: JSON.parse(options.body) });
@@ -155,7 +164,7 @@ test('review page pages the queue, displays checkpoints, and submits an explicit
   const requests = [], mutations = [];
   const imported = { ...row(), workDraft: 'Work-file draft', source: 'Current source', originalTranslation: 'Current translation',
     conflict: { code: 'SOURCE_CONFLICT', previous: { source: 'Previous source', originalTranslation: 'Previous translation' } } };
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), async (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), async (url, options) => {
     if (options.method === 'POST') { mutations.push({ url, body: JSON.parse(options.body) }); return response({ blocked: false }); }
     const params = new URL(url, 'http://localhost').searchParams;
     requests.push(params);
@@ -194,7 +203,7 @@ test('review page pages the queue, displays checkpoints, and submits an explicit
 for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits, selection and the original save revision`, async t => {
   const reads = [], writes = [];
   let initial = true;
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), (url, options) => {
     if (options.method === 'POST') { writes.push(JSON.parse(options.body)); return Promise.resolve(response({ blocked: false })); }
     if (initial) { initial = false; return Promise.resolve(response(state())); }
     return new Promise(resolve => reads.push({ url, resolve: value => resolve(response(value)) }));
@@ -240,7 +249,7 @@ for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits
 test('selection changes during a read survive its response and older errors cannot replace newer results', async t => {
   let initial = true;
   const reads = [];
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), () => {
+  const f = mount(t, reviewPage('fixture-nonce'), () => {
     if (initial) { initial = false; return Promise.resolve(response(state())); }
     return new Promise((resolve, reject) => reads.push({ resolve: value => resolve(response(value)), reject }));
   });
@@ -271,7 +280,7 @@ test('selection changes during a read survive its response and older errors cann
 test('a new search cancels the previous read at the debounce boundary', async t => {
   const clock = scheduler(), reads = [];
   let active = 0, peak = 0;
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), (url, { signal }) => {
+  const f = mount(t, reviewPage('fixture-nonce'), (url, { signal }) => {
     const pending = Promise.withResolvers();
     peak = Math.max(peak, ++active);
     const abort = () => { active--; pending.reject(signal.reason); };
@@ -302,7 +311,7 @@ test('a new search cancels the previous read at the debounce boundary', async t 
 
 test('a write cancels an obsolete list read and reports a genuine current read error', async t => {
   const reads = [], writes = [];
-  const f = mount(t, reviewPage('fixture-token', 'fixture-nonce'), (url, options) => {
+  const f = mount(t, reviewPage('fixture-nonce'), (url, options) => {
     if (options.method === 'POST') {
       writes.push(options);
       return Promise.resolve(response({ blocked: false }));
@@ -350,7 +359,7 @@ test('preserved drafts still conflict with external catalog changes instead of o
     const result = await fetch(new URL(url, server.url), { ...options, headers: { ...options.headers, Origin: server.url } });
     if (options.method === 'GET' && ++reads === 2) await new Promise(resolve => { release = resolve; });
     return result;
-  });
+  }, undefined, server.launchUrl);
   await wait(() => f.element('list').children.length === 1);
   f.element('list').firstChild.click();
   await writeFile(target, '{"title":"External edit"}');

@@ -1,8 +1,8 @@
-export function reviewPage(token: string, nonce: string): string {
+export function reviewPage(nonce: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Saylo translation review</title><style nonce="${nonce}">
 body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#fafafa}button,input,textarea{font:inherit;padding:.55rem}button{cursor:pointer}button:disabled{cursor:default}header,nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}main{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:1.5rem;margin-top:1rem}#list{max-height:70vh;overflow:auto}#list button{display:block;width:100%;text-align:left;margin-bottom:.3rem}textarea{box-sizing:border-box;width:100%;min-height:8rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{white-space:pre-wrap}label{display:block;margin:.8rem 0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4464db}@media(max-width:650px){main{grid-template-columns:1fr}#list{max-height:30vh}}</style></head>
-<body><header><h1>Translation review</h1><button id="reload">Refresh catalogs</button></header>
+<body><header><h1>Translation review</h1><button id="reload" disabled>Refresh catalogs</button></header>
 <p>Changes stay local. Saving a translation and approving it are separate actions.</p>
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
 <nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
@@ -31,7 +31,7 @@ body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#
 <nav><button id="validate" disabled>Validate draft</button><button id="save" disabled>Save translation</button><button id="approve" disabled>Approve saved translation</button></nav>
 <pre id="result" role="status" aria-live="polite"></pre></section></main>
 <script nonce="${nonce}">
-const token=${JSON.stringify(token)};
+const token=location.hash.slice(1);
 const element=id=>document.getElementById(id);
 let state,selected,selectedRevision,activeRead,searchTimer,dirty=false,busy=false,editGeneration=0,page=1;
 let batchPreview;
@@ -175,6 +175,9 @@ element('batch-approve').onclick=()=>void approveBatch();
 element('batch-preview').onclick=()=>void batchAction(false);
 element('batch-apply').onclick=()=>void batchAction(true);
 addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
-void load();
+if(/^[a-f0-9]{64}$/.test(token)){
+ element('reload').disabled=false;
+ void load();
+}else element('status').textContent='Open the full review link printed in your terminal.';
 </script></body></html>`;
 }

@@ -1,6 +1,6 @@
 # Local translation review
 
-Included in the alpha.8 build. Run `saylo review --config saylo.config.json [--metadata notes.json] [--port 0]` and open the printed local URL. The server binds only to `127.0.0.1`; Ctrl+C closes connections and cancels owned operations. It does not start a hosted service or open the browser automatically.
+Included in the alpha.8 build. Run `saylo review --config saylo.config.json [--metadata notes.json] [--port 0]` and open the full local link printed in your terminal. Its fragment grants API access for that run. Keep the link private. The server binds only to `127.0.0.1`; Ctrl+C closes connections and cancels owned operations. It does not start a hosted service or open the browser automatically.
 
 Search current source, translation or keys and narrow the list by language, namespace or review queue. The filters can be combined and results keep catalog order in pages of 200. Select a message to see its source, current translation, argument and tag context, optional metadata and approval status. Validate a draft without writing, save it through the guarded importer, and approve the saved translation separately. Unsaved drafts require confirmation before switching or refreshing.
 

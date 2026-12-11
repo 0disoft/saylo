@@ -26,7 +26,7 @@ const exec = promisify(execFile);
 
 async function connectReview(server) {
   const html = await (await fetch(server.url)).text();
-  const token = /const token="([a-f0-9]+)"/.exec(html)[1];
+  const token = new URL(server.launchUrl).hash.slice(1);
   const headers = { Authorization: 'Bearer ' + token, Origin: server.url, 'Content-Type': 'application/json' };
   const state = async (parameters = {}) => (await fetch(server.url + '/api/state?' + new URLSearchParams(parameters), { headers })).json();
   const post = (action, data, extra = {}) => fetch(server.url + '/api/' + action,
@@ -85,6 +85,12 @@ function resolveConflict(session, state, id, choice, translation) {
 test('local review authenticates API requests, rejects foreign origins/hosts, and bounds bodies', async t => {
   const f = await fixture(t);
   assert.match(f.html, /Translation review/);
+  const launch = new URL(f.server.launchUrl);
+  assert.equal(launch.origin, f.server.url);
+  assert.match(launch.hash, /^#[a-f0-9]{64}$/);
+  assert.ok(!f.html.includes(launch.hash.slice(1)));
+  assert.equal((await fetch(f.server.url + '/api/save', { method: 'POST',
+    headers: { Origin: f.server.url, 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
   assert.equal((await fetch(f.server.url + '/api/state')).status, 403);
   const current = await f.state();
   assert.equal((await f.post('save', draft(current, '안녕 {name}'), { Origin: 'https://evil.test' })).status, 403);

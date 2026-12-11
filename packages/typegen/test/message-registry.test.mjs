@@ -98,8 +98,7 @@ test('a managed review follows an explicit move and keeps a retired identity out
   const previous = await f.read('ids.json');
   const old = previous.entries.find(row => row.key === 'common:kept').messageId;
   const server = await startReviewServer(config);
-  const html = await (await fetch(server.url)).text();
-  const headers = { Authorization: 'Bearer ' + /const token="([a-f0-9]+)"/.exec(html)[1], Origin: server.url, 'Content-Type': 'application/json' };
+  const headers = { Authorization: 'Bearer ' + new URL(server.launchUrl).hash.slice(1), Origin: server.url, 'Content-Type': 'application/json' };
   try {
     const state = await (await fetch(server.url + '/api/state', { headers })).json();
     const entry = state.rows.find(row => row.id === 'kept');
@@ -165,8 +164,7 @@ test('in-flight v4 XLIFF follows a cross-namespace move through guarded preview,
     reviews: f.absolute('reviews.json'), messageRegistry: f.absolute('moved.json') },
   { workFile: f.absolute('work.json'), batchManifest: f.absolute('batch.json') });
   t.after(() => server.close());
-  const html = await (await fetch(server.url)).text();
-  const headers = { Authorization: 'Bearer ' + /const token="([a-f0-9]+)"/.exec(html)[1], Origin: server.url, 'Content-Type': 'application/json' };
+  const headers = { Authorization: 'Bearer ' + new URL(server.launchUrl).hash.slice(1), Origin: server.url, 'Content-Type': 'application/json' };
   const state = async (query = '') => (await fetch(server.url + '/api/state' + query, { headers })).json();
   const action = async (name, body) => (await fetch(server.url + '/api/' + name,
     { method: 'POST', headers, body: JSON.stringify(body) })).json();

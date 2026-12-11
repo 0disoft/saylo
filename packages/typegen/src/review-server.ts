@@ -359,7 +359,7 @@ export async function startReviewServer(config: SayloProjectConfig,
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
           'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
           'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
-        response.end(reviewPage(token, nonce)); return;
+        response.end(reviewPage(nonce)); return;
       }
       const action = authorizeReviewApi(request.headers, expected, origin, request.method, url.pathname);
       if (pending >= REVIEW_LIMITS.pendingRequests) throw new RequestError(503, 'Review queue is busy.');
@@ -392,5 +392,5 @@ export async function startReviewServer(config: SayloProjectConfig,
   origin = `http://127.0.0.1:${address.port}`;
   options.signal?.addEventListener('abort', onAbort, { once: true });
   if (options.signal?.aborted) { await close(); options.signal.throwIfAborted(); }
-  return { url: origin, close };
+  return { url: origin, launchUrl: `${origin}/#${token}`, close };
 }

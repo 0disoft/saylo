@@ -51,7 +51,7 @@ export async function runReview(args: readonly string[]): Promise<void> {
       ...(values.selection === undefined ? {} : { batchSelectionFile: values.selection }),
       ...(values.resolutions === undefined ? {} : { resolutionsFile: values.resolutions }),
       ...(values['key-usage'] === undefined ? {} : { keyUsageFile: values['key-usage'] }) });
-    console.log(`[saylo:review] Open ${server.url}; Ctrl+C to stop.`);
+    console.log(`[saylo:review] Open ${server.launchUrl} in your browser. Ctrl+C to stop.`);
     await new Promise<void>(resolve => {
       if (cancellation.signal.aborted) { resolve(); return; }
       cancellation.signal.addEventListener('abort', () => resolve(), { once: true });
