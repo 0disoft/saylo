@@ -12,7 +12,7 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
-import { timeoutDuration } from './scheduling.js';
+import { timeoutDuration, untilAborted } from './scheduling.js';
 
 export interface CatalogDeploymentVerificationOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -20,6 +20,8 @@ export interface CatalogDeploymentVerificationOptions {
   readonly concurrency?: number;
   /** Maximum concurrent route checks within each target. Defaults to 1. */
   readonly routeConcurrency?: number;
+  /** Maximum in-flight HTTP GETs across all targets, including response body reads. */
+  readonly requestConcurrency?: number;
   readonly timeoutMs?: number;
   readonly maxRequests?: number;
   readonly maxArtifactBytes?: number;
@@ -115,6 +117,45 @@ function receiptExpected(receipt: Receipt) {
     ...(contractIds ? { contractIds } : {}) };
 }
 
+function readRequestConcurrency(value: number, name: string) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(name + ' must be a positive safe integer.');
+  return value;
+}
+
+function createRequestLimit(capacity: number) {
+  let active = 0;
+  const queued = new Set<() => void>();
+  const release = () => {
+    const next = queued.values().next().value;
+    if (next) next();
+    else active--;
+  };
+
+  return async (signal: AbortSignal): Promise<() => void> => {
+    signal.throwIfAborted();
+    if (active < capacity) {
+      active++;
+      return release;
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        queued.delete(resume);
+        signal.removeEventListener('abort', abort);
+      };
+      const resume = () => {
+        cleanup();
+        resolve(release);
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      queued.add(resume);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  };
+}
+
 function networkFor(options: CatalogDeploymentVerificationOptions) {
   const maxRequests = options.maxRequests ?? 128;
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1) throw new RangeError('maxRequests must be a positive safe integer.');
@@ -122,33 +163,45 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
     maxTotalBytes: options.maxTotalBytes ?? 16 * 1024 * 1024 })!;
   const timeoutMs = timeoutDuration(options.timeoutMs ?? 15_000);
   const request = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const acquire = options.requestConcurrency === undefined ? undefined
+    : createRequestLimit(readRequestConcurrency(options.requestConcurrency, 'requestConcurrency'));
   return () => {
     const deadline = AbortSignal.timeout(timeoutMs);
     const stop = new AbortController();
     const signal = AbortSignal.any([deadline, stop.signal, ...(options.signal ? [options.signal] : [])]);
     const stats = { requests: 0, receivedBytes: 0 };
     const budget = createActivationReadBudget(limits, stats);
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      const lifetime = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
+    const assertCanRequest = (lifetime: AbortSignal) => {
       lifetime.throwIfAborted();
       if (stats.requests >= maxRequests) {
         stop.abort(error('CATALOG_REQUEST_LIMIT', 'Deployment verification exceeded its request budget.'));
         throw stop.signal.reason;
       }
-      stats.requests++;
-      const response = await request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
-        referrerPolicy: 'no-referrer', signal: lifetime });
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        throw new DeploymentHttpStatusError(response.status);
-      }
+    };
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const lifetime = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
+      assertCanRequest(lifetime);
+      const release = acquire ? await acquire(lifetime) : undefined;
       try {
-        const body = response.body ? await budget.read(response, lifetime) : null;
-        lifetime.throwIfAborted();
-        return new Response(body, { status: response.status });
-      } catch (cause) {
-        if (cause instanceof CatalogLoadError) stop.abort(cause);
-        throw cause;
+        if (release) assertCanRequest(lifetime);
+        stats.requests++;
+        const response = await request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
+          referrerPolicy: 'no-referrer', signal: lifetime });
+        if (!response.ok) {
+          const cancellation = response.body?.cancel().catch(() => {});
+          if (release && cancellation) await untilAborted(cancellation, lifetime);
+          throw new DeploymentHttpStatusError(response.status);
+        }
+        try {
+          const body = response.body ? await budget.read(response, lifetime) : null;
+          lifetime.throwIfAborted();
+          return new Response(body, { status: response.status });
+        } catch (cause) {
+          if (cause instanceof CatalogLoadError) stop.abort(cause);
+          throw cause;
+        }
+      } finally {
+        release?.();
       }
     };
     const json = async (url: URL) => {
@@ -176,6 +229,11 @@ const defaultRouteConcurrency = 1;
 export function parseDeploymentRouteConcurrency(value: string | undefined): number {
   if (value === undefined) return defaultRouteConcurrency;
   return readCatalogVerificationConcurrency(/^\d+$/.test(value) ? Number(value) : NaN, '--verification-route-concurrency');
+}
+
+export function parseDeploymentRequestConcurrency(value: string | undefined): number | undefined {
+  if (value === undefined) return;
+  return readRequestConcurrency(/^\d+$/.test(value) ? Number(value) : NaN, '--verification-request-concurrency');
 }
 
 async function verifyConcurrently<Input, Result>(items: readonly Input[], concurrency: number,

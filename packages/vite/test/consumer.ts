@@ -21,7 +21,7 @@ declare const receipt: CatalogPromotionReceipt;
 const deploymentApp: CatalogDeploymentApp = { id: 'demo', contract, releaseFormat: 'v3',
   origin: 'https://app.example', pointerUrl: 'https://catalog.example/current.json',
   routeCatalogScopes: { routes: { '/demo': ['demo'] } }, routes: [{ routeId: '/demo', path: '/ko/demo?__saylo_audit=1', locale: 'ko' }] };
-void verifyCatalogDeployment(receipt, createCatalogDeploymentTargets([deploymentApp]));
+void verifyCatalogDeployment(receipt, createCatalogDeploymentTargets([deploymentApp]), { requestConcurrency: 2 });
 const revisionInputs: PrepareCatalogRevisionOptions = { profiles: [
   { localesDir: 'locales', contract }, { localesDir: 'next-locales', contract: { ...contract, initialLocale: 'fr' } },
 ] };

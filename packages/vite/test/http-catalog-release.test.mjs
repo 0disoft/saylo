@@ -1382,6 +1382,65 @@ test('deployment verification separates a stale pointer, stale route and wrong b
   assert.deepEqual(await store.readPointer(), rollout.current);
 });
 
+test('deployment audit holds shared request slots through body reads and cancels queued targets', { timeout: 5_000 }, async () => {
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath } = fixture.release();
+  const receipt = {
+    format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract: getCatalogRevisionContractId(fixture.contract), store: 'fixture',
+      expected: { manifest: null, revision: null }, manifest: manifestPath },
+    current: { manifest: manifestPath, revision: 'published' },
+  };
+  const ids = ['a', 'b', 'c'];
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: ids.map(id => ({
+    id, pointerUrl: new URL(id + '/pointer', origin).href,
+    routes: [{ url: new URL(id + '/boot', origin).href, locale: 'fr', namespaces: ['section-0'] }],
+  })) };
+
+  const arrivals = [];
+  const bodies = new Map();
+  const fetch = async input => {
+    const { pathname } = new URL(input);
+    arrivals.push(pathname);
+    if (pathname === '/a/pointer' || pathname === '/b/pointer') {
+      return new Response(new ReadableStream({ start: controller => bodies.set(pathname, controller) }));
+    }
+    return new Response(null, { status: 429 });
+  };
+  const controller = new AbortController();
+  const check = verifyCatalogDeployment(receipt, endpoints, {
+    fetch, requestConcurrency: 2, signal: controller.signal,
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(arrivals, ['/a/pointer', '/b/pointer'], 'Returning headers must keep both slots occupied.');
+    bodies.get('/b/pointer').close();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(arrivals[2], '/c/pointer', 'An older queued target uses the released slot.');
+    assert.equal(arrivals.includes('/a/boot'), false, 'The first target is still reading its pointer.');
+  } finally {
+    controller.abort();
+  }
+  const report = await check;
+  assert.deepEqual(report.targets.map(target => target.id), ids);
+  assert.deepEqual(report.targets.map(target => target.requests), [1, 2, 2]);
+  assert.equal(report.targets[0].pointer.code, 'ABORTED');
+  assert.equal(report.targets[0].routes[0].code, 'ABORTED');
+  assert.equal(report.targets[2].pointer.httpStatus, 429);
+
+  arrivals.length = 0;
+  const abortQueued = new AbortController();
+  const pending = verifyCatalogDeployment(receipt, endpoints, {
+    fetch, requestConcurrency: 1, signal: abortQueued.signal,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  abortQueued.abort();
+  const aborted = await pending;
+  assert.deepEqual(arrivals, ['/a/pointer']);
+  assert.deepEqual(aborted.targets.map(target => target.requests), [1, 0, 0]);
+  assert.deepEqual(aborted.targets.map(target => target.pointer.code), ['ABORTED', 'ABORTED', 'ABORTED']);
+});
+
 test('deployment audit verifies overlapping v3 route scopes over HTTP', async t => {
   const fixture = createActivationFixture('v3', { namespaces: 9, messagesPerCatalog: 4 });
   const { manifestPath, blobs, sharedBlobs } = fixture.release();
@@ -1436,7 +1495,7 @@ test('deployment audit verifies overlapping v3 route scopes over HTTP', async t 
   trace.length = 0;
   const blocked = { release: Promise.withResolvers(), refilled: Promise.withResolvers() };
   blockFirst = blocked;
-  const check = verifyCatalogDeployment(receipt, endpoints, { routeConcurrency: 3, timeoutMs: 8_000 });
+  const check = verifyCatalogDeployment(receipt, endpoints, { routeConcurrency: 3, requestConcurrency: 2, timeoutMs: 8_000 });
   try {
     assert.equal(await Promise.race([blocked.refilled.promise.then(() => true), check.then(() => false)]), true,
       'Another worker must continue while the first route is held.');
@@ -1453,13 +1512,13 @@ test('deployment audit verifies overlapping v3 route scopes over HTTP', async t 
   assert.deepEqual(trace.filter(file => file === manifestPath || file.startsWith('blobs/')).sort(), [...artifacts].sort());
 
   const [requestLimited] = (await verifyCatalogDeployment(receipt, endpoints, {
-    routeConcurrency: 3, maxRequests: target.requests - 1,
+    routeConcurrency: 3, requestConcurrency: 2, maxRequests: target.requests - 1,
   })).targets;
   assert.equal(requestLimited.requests, target.requests - 1);
   assert.deepEqual(requestLimited.routes.map(route => route.url), endpoints.targets[0].routes.map(route => route.url));
   assert.ok(requestLimited.routes.some(route => route.code === 'CATALOG_REQUEST_LIMIT'));
   const [byteLimited] = (await verifyCatalogDeployment(receipt, endpoints, {
-    routeConcurrency: 3, maxTotalBytes: target.receivedBytes - 1,
+    routeConcurrency: 3, requestConcurrency: 2, maxTotalBytes: target.receivedBytes - 1,
   })).targets;
   assert.ok(byteLimited.routes.some(route => route.code === 'CATALOG_ACTIVATION_LIMIT'));
 
@@ -1590,7 +1649,7 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   const verified = JSON.parse(stdout);
   assert.equal(verified.outcome, 'verified');
   await writeFile(path.join(f.root, files[1]), JSON.stringify({ ...endpoints, targets: [multiple] }));
-  const parallel = JSON.parse((await invoke('--verification-route-concurrency', '2')).stdout);
+  const parallel = JSON.parse((await invoke('--verification-route-concurrency', '2', '--verification-request-concurrency', '1')).stdout);
   assert.equal(parallel.outcome, 'verified');
   assert.deepEqual(parallel.targets[0].routes.map(route => route.url), multiple.routes.map(route => route.url));
   await writeFile(path.join(f.root, files[1]), JSON.stringify(endpoints));
@@ -1609,6 +1668,8 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   const beforeInvalid = requestCount;
   await assert.rejects(invoke('--verification-route-concurrency', '33'), /--verification-route-concurrency/);
   await assert.rejects(verifyCatalogDeployment(receipt, endpoints, { routeConcurrency: 1.5 }), /routeConcurrency/);
+  await assert.rejects(invoke('--verification-request-concurrency', '0'), /--verification-request-concurrency/);
+  await assert.rejects(verifyCatalogDeployment(receipt, endpoints, { requestConcurrency: 2 ** 53 }), /requestConcurrency/);
   await assert.rejects(verifyCatalogDeployment(receipt, { ...endpoints, targets: [target, target] }), /unique id/);
   await assert.rejects(invoke('--store', root), /requires --receipt and --endpoints/);
   assert.equal(requestCount, beforeInvalid, 'Invalid input is rejected before fetching endpoints.');
@@ -1628,6 +1689,11 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   redirected = false;
   stall = true;
   assert.equal((await verifyCatalogDeployment(receipt, endpoints, { timeoutMs: 250 })).targets[0].routes[0].code, 'TIMEOUT');
+  const [timedOut] = (await verifyCatalogDeployment(receipt, { ...endpoints, targets: [multiple] }, {
+    timeoutMs: 500, routeConcurrency: 2, requestConcurrency: 1,
+  })).targets;
+  assert.deepEqual(timedOut.routes.map(route => route.code), ['TIMEOUT', 'TIMEOUT']);
+  assert.equal(timedOut.requests, 3, 'Only the pointer, root and first route dispatched a GET.');
   stall = false;
   responseStatuses.set('/current.json', 503);
   responseStatuses.set('/home', 403);

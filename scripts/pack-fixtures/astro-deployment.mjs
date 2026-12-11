@@ -148,7 +148,8 @@ export async function verifyAstroDeployment({ directory, build, run }) {
       const requestsBeforePlanning = [siteRequests.length, ssrRequests.length];
       assert.deepEqual(JSON.parse((await cli([...input, '--create-plan'])).stdout), plan);
       assert.deepEqual([siteRequests.length, ssrRequests.length], requestsBeforePlanning);
-      const report = JSON.parse((await cli([...input, '--plan', file(planFile), '--verification-route-concurrency', '2'])).stdout);
+      const report = JSON.parse((await cli([...input, '--plan', file(planFile), '--verification-route-concurrency', '2',
+        '--verification-request-concurrency', '1'])).stdout);
       assert.deepEqual(stableVerification(report), stableVerification(plannedReport));
       assert.deepEqual(ssrRequests.slice(requestsBeforePlanning[1]).filter(url => url.endsWith('boot.json')).sort(),
         ['/catalog/about-boot.json', '/catalog/boot.json']);
