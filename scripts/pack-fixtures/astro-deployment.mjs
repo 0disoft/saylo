@@ -160,6 +160,72 @@ export async function verifyAstroDeployment({ directory, build, run }) {
         return true;
       });
       assert.deepEqual([siteRequests.length, ssrRequests.length], requestsBeforeRejection);
+
+      const carryInput = [...input, '--carry-html-evidence'];
+      const carryPlan = file('.saylo/html-carry-plan.json');
+      const priorBuild = file('.saylo/html-carry-build.json');
+      const priorReport = file('.saylo/html-carry-verification.json');
+      const urls = evidence.routeIndex.pages.map(page => page.url);
+      async function verifyCarry(scope, measuredUrls) {
+        const args = [...carryInput, ...scope];
+        const siteStart = siteRequests.length, ssrStart = ssrRequests.length;
+        const planned = await cli([...args, '--create-plan']);
+        assert.deepEqual([siteRequests.length, ssrRequests.length], [siteStart, ssrStart]);
+        await writeFile(carryPlan, planned.stdout);
+        const result = JSON.parse((await cli([...args, '--plan', carryPlan])).stdout);
+        assert.equal(result.passed, true);
+        assert.equal(result.htmlEvidence.format, 'saylo-html-verification-evidence/v1');
+        assert.equal(result.htmlEvidence.origin, site);
+        assert.equal(result.htmlEvidence.buildSha256, hash(await readFile(file(buildEvidence))));
+        assert.deepEqual(result.htmlEvidence.pages.map(row => row.url).sort(), [...urls].sort());
+        assert.equal(result.site.report.coverage.html.inherited, urls.length - measuredUrls.length);
+        assert.equal(result.site.report.coverage.html.checked, measuredUrls.length);
+        assert.deepEqual(siteRequests.slice(siteStart).sort(),
+          ['/sitemap.xml', ...measuredUrls.map(url => new URL(url).pathname)].sort());
+        assert.ok(ssrRequests.slice(ssrStart).includes('/catalog/current.json'));
+        assert.ok(ssrRequests.slice(ssrStart).includes('/catalog/boot.json'));
+        return result;
+      }
+      const first = await verifyCarry([], urls);
+      const latest = structuredClone(evidence);
+      const article = latest.routeIndex.pages.find(page => page.kind === 'article' && page.alternates.length > 1);
+      const articlePath = file('dist' + decodeURIComponent(new URL(article.url).pathname) + 'index.html');
+      const articleHtml = await readFile(articlePath);
+      const homePage = latest.routeIndex.pages.find(page => page.kind === 'home');
+      const checkpoint = async report => {
+        await writeFile(priorBuild, await readFile(file(buildEvidence)));
+        await writeFile(priorReport, JSON.stringify(report));
+        return ['--previous-build', priorBuild, '--previous-verification', priorReport];
+      };
+      const edit = async (page, output, original) => {
+        const updated = Buffer.concat([original, Buffer.from('<!-- Next deployment -->')]);
+        page.htmlSha256 = hash(updated);
+        await writeFile(output, updated);
+        await write(buildEvidence, latest);
+      };
+      const record = (result, url) => result.htmlEvidence.pages.find(row => row.url === url);
+      try {
+        const expired = latest.routeIndex.pages.find(page => page.kind === 'locale');
+        const aged = structuredClone(first);
+        record(aged, expired.url).verifiedAt = 0;
+        const secondScope = await checkpoint(aged);
+        await edit(homePage, home, html);
+        const second = await verifyCarry(secondScope, [homePage.url, expired.url]);
+        assert.ok(record(second, homePage.url).verifiedAt > record(first, homePage.url).verifiedAt);
+        assert.ok(record(second, expired.url).verifiedAt > record(aged, expired.url).verifiedAt);
+        assert.deepEqual(record(second, article.url), record(first, article.url));
+
+        const thirdScope = await checkpoint(second);
+        await edit(article, articlePath, articleHtml);
+        const third = await verifyCarry(thirdScope, article.alternates.map(row => row.url));
+        assert.deepEqual(record(third, homePage.url), record(second, homePage.url));
+        const unchanged = latest.routeIndex.pages.find(page => page.kind === 'locale' && page.url !== expired.url);
+        assert.deepEqual(record(third, unchanged.url), record(first, unchanged.url));
+      } finally {
+        await writeFile(home, html);
+        await writeFile(articlePath, articleHtml);
+        await writeFile(file(buildEvidence), buildBytes);
+      }
     });
 
     const anotherProfile = structuredClone(endpoints);
@@ -217,5 +283,5 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, changed));
     assert.equal(JSON.parse((await run(args, site)).stdout).passed, true);
   }));
-  console.log('[astro-starter] Standalone packed CLI matched the starter plan and report. Full and scoped audits rejected mixed evidence and wrong SSR profiles and preserved rollback.');
+  console.log('[astro-starter] Standalone packed CLI matched the starter and carried unchanged HTML across three deployments. Full and scoped audits preserved evidence checks and rollback.');
 }

@@ -203,6 +203,8 @@ Pass the same inputs and options to both commands, including `--ads` if used. Th
 
 To limit the static HTML check to changed pages, add `--previous-build previous-deployment-build.json --previous-verification previous-deployment-verification.json` to both commands. The earlier report must show a passing full verification for those exact build bytes and the same site origin. If URLs moved, also pass `--redirects redirects.json` from the approved route plan for the two builds. The verifier checks the full live sitemap, changed HTML and its language variants, approved redirects, and every listed SSR route. The report distinguishes selected, checked, skipped and unverified HTML. Use a full verification when you need to check the current live bytes of every page.
 
+Use `--carry-html-evidence` on plan creation and verification to reuse unchanged HTML observations across several deployments. Save each passing report with its exact build evidence for the next deployment. [Consecutive deployment verification](../../docs/http-catalog-releases.md#carry-html-observations-across-consecutive-deployments)
+
 ### Bound live checks
 
 Live audits use four concurrent page requests, up to 5,000 HTTP requests and a 120-second HTTP deadline. The read limits are 8 MiB of decoded data per response and 256 MiB across the audit. The sitemap, page reads, URL redirects, and optional ads.txt requests share those budgets, including ads.txt redirect hops. Limit failures appear in the JSON report and fail `--strict`. You can set `--concurrency`, `--max-requests`, `--max-duration-ms`, `--max-response-bytes` or `--max-total-bytes` after the npm argument separator.

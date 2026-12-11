@@ -7,6 +7,7 @@ import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
 import { changedAuditScope } from './audit-scope.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
 import { readDeploymentBuild, readEvidence, scopeDeploymentBuild, sha256 } from './deployment-evidence.mjs';
+import { htmlEvidencePolicy, selectHtmlObservations } from './html-evidence.mjs';
 
 // Saxes is a CommonJS runtime whose declarations fail under TypeScript 7.
 const { SaxesParser } = createRequire(import.meta.url)('saxes');
@@ -74,7 +75,7 @@ export const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolea
 /**
  * @param {Record<string, string | boolean | undefined>} values
  * @param {{ readOrigin: () => string, outDir?: string, adsConfig?: () => object | undefined }} options
- * @param {ReturnType<typeof scopeDeploymentBuild>} [prepared]
+ * @param {ReturnType<typeof scopeDeploymentBuild> & { previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
  */
 export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepared) {
   function budgetOption(name) {
@@ -216,8 +217,12 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
       if (!expected.has(url)) issue('unexpected-sitemap-page', { url });
     }
   }
-  const urls = inputValid ? scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])] : [];
-  const scopedUrls = scope && new Set(urls);
+  const carried = inputValid && prepared?.previousHtml
+    ? selectHtmlObservations(expected, htmlByPath, new Set(scope?.urls ?? expected.keys()), prepared.previousHtml, Date.now())
+    : undefined;
+  const urls = inputValid ? carried?.urls ?? scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])] : [];
+  const scopedUrls = (scope || carried) && new Set(urls);
+  const observations = carried && new Map(carried.inherited);
 
   async function auditPage(url) {
     const findings = [];
@@ -244,7 +249,9 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
       if (page.locale !== builtPage.locale) reportIssue('index-language-mismatch', { url, expected: builtPage.locale, found: page.locale });
       if (!linksMatch(links, builtPage.links)) reportIssue('index-hreflang-mismatch', { url, source: 'html' });
     }
-    return { findings, page: { locale: page.locale, links } };
+    const observation = observations && expectedSha256 && findings.length === 0
+      ? { url, htmlSha256: expectedSha256, verifiedAt: Date.now() } : undefined;
+    return { findings, page: { locale: page.locale, links }, observation };
   }
 
   async function auditTargets(targets, audit) {
@@ -260,9 +267,10 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     return results;
   }
   const results = await auditTargets(urls, auditPage);
-  for (const [index, { findings, page }] of results.entries()) {
+  for (const [index, { findings, page, observation }] of results.entries()) {
     for (const finding of findings) issues.push(finding);
     if (page) pages.set(urls[index], page);
+    if (observation) observations.set(observation.url, observation);
   }
 
   for (const [url, page] of pages) {
@@ -313,8 +321,11 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     if (!ads.passed) issue('ads-txt-check-failed', { url: new URL('/ads.txt', origin).href });
   }
   const passed = issues.length === 0;
-  const coverage = changed ? { mode: scope?.mode ?? 'unverified', ...(scope?.reason ? { reason: scope.reason } : {}), sitemapChecked,
-    html: { selected: urls.length, checked: pages.size, unverified: urls.length - pages.size, skipped: (expected?.size ?? 0) - urls.length },
+  const coverage = changed || carried ? {
+    mode: carried ? (carried.inherited.size ? 'changed' : 'full') : scope?.mode ?? 'unverified',
+    ...(scope?.reason ? { reason: scope.reason } : {}), sitemapChecked,
+    html: { selected: urls.length, checked: pages.size, unverified: urls.length - pages.size, skipped: (expected?.size ?? 0) - urls.length,
+      ...(carried ? { inherited: carried.inherited.size } : {}) },
     redirects: { selected: scope?.redirects.length ?? 0, checked: checkedRedirects, unverified: (scope?.redirects.length ?? 0) - checkedRedirects },
     requests: http?.requests ?? 0, responseBytes: http?.bytes ?? 0 } : undefined;
   const seenLimits = new Set();
@@ -324,8 +335,11 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     seenLimits.add(code);
     return true;
   });
+  const htmlEvidence = passed && observations?.size === expected?.size && observations
+    ? { format: htmlEvidencePolicy.format, origin, buildSha256, pages: [...expected.keys()].map(url => observations.get(url)) }
+    : undefined;
   return { format: 'saylo-site-audit/v1', origin, input: values.live ? 'http' : 'dist',
     sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(coverage ? { coverage } : {}),
     ...(exactBuild ? { build: { sha256: buildSha256, expectedPages: expected?.size ?? 0, publicationApproved: inputValid } } : {}),
-    ...(ads ? { ads } : {}), passed, issues: findings };
+    ...(ads ? { ads } : {}), ...(htmlEvidence ? { htmlEvidence } : {}), passed, issues: findings };
 }

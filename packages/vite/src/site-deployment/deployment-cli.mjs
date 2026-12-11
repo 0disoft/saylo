@@ -7,7 +7,7 @@ import { siteOrigin } from './site-origin.mjs';
 
 const help = 'Usage: saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> ' +
   '--receipt <file.json> --endpoints <file.json> [--ads] [--create-plan | --plan <file.json>] ' +
-  '[--previous-build <file.json> --previous-verification <file.json> [--redirects <file.json>]]';
+  '[--previous-build <file.json> --previous-verification <file.json> [--redirects <file.json>]] [--carry-html-evidence]';
 
 function result(settled, passed) {
   return settled.status === 'fulfilled'
@@ -27,7 +27,8 @@ export async function runSiteDeploymentCli(args, legacy) {
     ...(legacy ? {} : { site: { type: 'string' }, help: { type: 'boolean', short: 'h' } }),
     build: { type: 'string' }, receipt: { type: 'string' },
     endpoints: { type: 'string' }, ads: { type: 'boolean' }, 'create-plan': { type: 'boolean' }, plan: { type: 'string' },
-    'previous-build': { type: 'string' }, 'previous-verification': { type: 'string' }, redirects: { type: 'string' } } });
+    'previous-build': { type: 'string' }, 'previous-verification': { type: 'string' }, redirects: { type: 'string' },
+    'carry-html-evidence': { type: 'boolean' } } });
   if (values.help) {
     console.log(help);
     return 0;
@@ -36,6 +37,8 @@ export async function runSiteDeploymentCli(args, legacy) {
     throw new Error('Supply --build <deployment-build.json>, --receipt <applied.json> and --endpoints <targets.json>.');
 
   if (values['create-plan'] && values.plan !== undefined) throw new Error('Use --create-plan or --plan, one at a time.');
+  if (values['carry-html-evidence'] && !values['create-plan'] && values.plan === undefined)
+    throw new Error('--carry-html-evidence requires --create-plan or --plan.');
   if (!values['create-plan'] && values.plan === undefined &&
       ['previous-build', 'previous-verification', 'redirects'].some(name => values[name] !== undefined))
     throw new Error('Scoped deployment verification requires --create-plan or --plan.');
@@ -66,13 +69,14 @@ export async function runSiteDeploymentCli(args, legacy) {
     }
     const [siteCheck, catalogCheck] = await Promise.allSettled([
       auditSite({ live: true, 'build-evidence': values.build, ads: values.ads },
-        { readOrigin, adsConfig: legacy?.adsConfig }, prepared?.siteAudit).then(report => ({ report })),
+        { readOrigin, adsConfig: legacy?.adsConfig }, prepared?.siteAudit).then(({ htmlEvidence, ...report }) => ({ report, htmlEvidence })),
       auditCatalog(prepared),
     ]);
-    const site = result(siteCheck, ({ report }) => report.passed);
+    const { htmlEvidence, ...site } = result(siteCheck, ({ report }) => report.passed);
     const catalog = result(catalogCheck, ({ report }) => report.outcome === 'verified');
     const passed = site.passed && catalog.passed;
-    emit({ format, passed, site, catalog, ...(prepared ? { plan: { planId: prepared.plan.planId, sha256: approved.sha256 } } : {}) });
+    emit({ format, passed, site, catalog, ...(prepared ? { plan: { planId: prepared.plan.planId, sha256: approved.sha256 } } : {}),
+      ...(passed && htmlEvidence ? { htmlEvidence } : {}) });
     return passed;
   }
 

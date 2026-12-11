@@ -321,6 +321,14 @@ npx --no-install saylo-catalog-release verify-site-deployment \
 
 For changed-page verification, pass `--previous-build` and `--previous-verification` to both commands. If routes moved, include the approved `--redirects` file. Add `--ads` to both commands to check live ads.txt syntax and seller entries. The Astro starter's `deployment:verify -- --ads` also checks the configured AdSense publisher.
 
+### Carry HTML observations across consecutive deployments
+
+Add `--carry-html-evidence` to both plan creation and verification. Start with a full verification. Save its build evidence and verification report as trusted CI artifacts. For each subsequent deployment, pass the preceding deployment's files as `--previous-build` and `--previous-verification`. Include the same approved redirects in both commands when URLs move. The Astro starter's `deployment:plan` and `deployment:verify` accept the same option.
+
+A passing combined verification records `htmlEvidence` in the report. Its format is `saylo-html-verification-evidence/v1` and it binds the site origin and exact build digest to each URL's HTML hash and `verifiedAt` timestamp in Unix milliseconds. The plan binds the exact prior evidence files and the evidence policy. The next verification checks changed pages and their language alternates, plus pages without matching observations younger than seven days. Inherited observations keep their original timestamps. The verifier checks the full sitemap, approved redirects, and all specified SSR routes every time.
+
+The report counts this run's HTML checks in `site.report.coverage.html.checked` and reused observations in `site.report.coverage.html.inherited`. A full report produced without `--carry-html-evidence` can start a new chain by checking every page. Use a new full plan when the origin changes or when you need fresh measurements for every URL. An out-of-band change to an inherited page can remain unobserved until its next live check.
+
 ### Set promotion read limits and inspect verification
 
 Coordinated promotion reads and verifies the v3 root once per attempt. Shared indexes and catalog payloads reuse SHA-256-verified data in a cache capped at 128 entries and 8 MiB of encoded content. A cache miss reads the object from the destination again. Each app still validates its namespace and locale pairs, schema, completeness, reviews, and message registry under its own contract. Plan, apply, and rollback use separate caches, so a saved plan provides no proof of a later destination read.

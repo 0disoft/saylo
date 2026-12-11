@@ -9,8 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
+import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
 import { prepareDeploymentPlan } from '../../examples/astro-starter/scripts/deployment-plan.mjs';
 import { planRouteChanges, approveRouteRedirects, readRouteIndex } from '../../examples/astro-starter/scripts/route-plan.mjs';
+import { readDeploymentBuild, readEvidence, scopeDeploymentBuild } from '../../packages/vite/dist/site-deployment/deployment-evidence.mjs';
+import { htmlEvidencePolicy, selectHtmlObservations } from '../../packages/vite/dist/site-deployment/html-evidence.mjs';
 
 const audit = fileURLToPath(new URL('../../examples/astro-starter/scripts/audit-site.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -128,6 +131,43 @@ test('offline deployment plans bind the fully verified baseline and reviewed red
   await write('redirects', { ...approved, redirects: [] });
   await assert.rejects(prepare(), /differ from the reviewed route plan/);
   await write('redirects', approved);
+  const withCarry = { ...values, 'carry-html-evidence': true };
+  const { siteAudit: unseeded } = await prepare(withCarry);
+  assert.equal(unseeded.previousHtml.size, 0, 'A legacy baseline has no individual observation times.');
+  const now = Date.UTC(2026, 11, 11);
+  const observations = before.pages.map(({ url, htmlSha256 }) => ({ url, htmlSha256, verifiedAt: now - 1 }));
+  observations.find(row => row.url === origin + '/').verifiedAt = now - htmlEvidencePolicy.maxAgeMs;
+  observations.find(row => row.url === origin + '/en/').verifiedAt = now + 1;
+  observations.find(row => row.url === origin + '/ja/').htmlSha256 = '0'.repeat(64);
+  observations.push({ ...observations.find(row => row.url === origin + '/ko/') });
+  const prior = {
+    ...structuredClone(verification),
+    catalog: { passed: true, report: { outcome: 'verified' } },
+    htmlEvidence: { format: htmlEvidencePolicy.format, origin, buildSha256: baselineHash, pages: observations },
+  };
+  prior.site.report.coverage = { mode: 'changed', sitemapChecked: true, html: { unverified: 0 } };
+  prior.site.report.auditedPages = 1;
+  await write('previous-verification', prior);
+  const { plan: carryPlan, siteAudit: carried } = await prepare(withCarry);
+  assert.deepEqual(carryPlan.site.htmlEvidence, htmlEvidencePolicy);
+  assert.notEqual(carryPlan.planId, plan.planId);
+  assert.deepEqual(carried.scope.redirects, siteAudit.scope.redirects);
+  const select = ({ build, scope, previousHtml }) => selectHtmlObservations(
+    build.index.seo, build.index.htmlByPath, new Set(scope.urls), previousHtml, now);
+  const selected = select(carried);
+  assert.deepEqual([...selected.inherited.values()], [observations.find(row => row.url === origin + unrelatedPath)]);
+  assert.deepEqual(selected.urls.sort(), after.pages.map(page => page.url).filter(url => url !== origin + unrelatedPath).sort());
+  assert.ok(!selected.urls.includes(origin + oldPath), 'The old URL must be checked as a redirect.');
+  await assert.rejects(prepare(), /passing full deployment verification/);
+
+  for (const change of [{ origin: 'https://another.example.test' }, { buildSha256: '0'.repeat(64) }]) {
+    await write('previous-verification', { ...prior, htmlEvidence: { ...prior.htmlEvidence, ...change } });
+    assert.equal(select((await prepare(withCarry)).siteAudit).urls.length, after.pages.length);
+  }
+  prior.site.report.origin = 'https://another.example.test';
+  await write('previous-verification', prior);
+  await assert.rejects(prepare(withCarry), /exact build bytes and site origin/);
+  await write('previous-verification', verification);
   await writeFile(values['previous-build'], baseline + '\n');
   await assert.rejects(prepare(), /passing full deployment verification/);
   assert.equal(fetch.mock.callCount(), 0);
@@ -242,6 +282,27 @@ test('live audit checks all sitemap entries, only selected HTML, redirects witho
   assert.deepEqual(exactScoped.coverage.redirects, { selected: 1, checked: 1, unverified: 0 });
   assert.equal(seen.includes(unrelatedPath), false);
 
+  const prepared = scopeDeploymentBuild(readDeploymentBuild(await readEvidence(buildFile), site), site,
+    { routeIndex: before }, (await readEvidence(approvedFile)).data);
+  const verifiedAt = Date.now() - 1000;
+  const previousHtml = new Map(before.pages.map(({ url, htmlSha256 }) => [url, { url, htmlSha256, verifiedAt }]));
+  const carry = async () => {
+    seen.length = 0;
+    return auditSite({ live: true }, { SAYLO_SITE_URL: site }, { ...prepared, previousHtml });
+  };
+  const moved = await carry();
+  assert.equal(moved.passed, true);
+  assert.equal(moved.coverage.html.inherited, 5);
+  assert.deepEqual(seen.toSorted(), ['/sitemap.xml', newPath, alternatePath, oldPath].toSorted());
+  assert.equal(moved.htmlEvidence.pages.find(page => page.url === site + unrelatedPath).verifiedAt, verifiedAt);
+  assert.ok(!moved.htmlEvidence.pages.some(page => page.url === site + oldPath));
+  wrongRedirect = true;
+  const failedMove = await carry();
+  assert.equal(failedMove.passed, false);
+  assert.equal(failedMove.htmlEvidence, undefined);
+  assert.ok(failedMove.issues.some(issue => issue.code === 'unexpected-route-redirect'));
+
+  wrongRedirect = false;
   staleHtml = alternatePath;
   const exactStale = await run(...exact);
   assert.equal(exactStale.passed, false);
