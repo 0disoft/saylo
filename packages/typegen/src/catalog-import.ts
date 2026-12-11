@@ -1,12 +1,12 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { CatalogError, createBaseSchema, parseCatalog, validateTranslation } from '@0disoft/saylo-core';
-import type { ParsedMessage } from '@0disoft/saylo-core';
-import { reviewSourceHash } from './catalog-review.js';
 import { editCatalogJson } from './catalog-json-edit.js';
 import type { CatalogFile, CatalogInspection } from './catalog-files.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
 import type { SayloProjectConfig } from './config.js';
+import { catalogPairKey, createWorkfileCatalogLookup } from './catalog-work-index.js';
+import type { WorkfileCatalogLookup } from './catalog-work-index.js';
 import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfile } from './catalog-workfile.js';
 import { workIdentity } from './catalog-work-selection.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
@@ -30,7 +30,6 @@ export interface TranslationImportPlan {
   readonly batchFingerprint?: string;
   readonly report: TranslationImportReport;
 }
-const pair = (locale: string, namespace: string) => JSON.stringify([locale, namespace]);
 const IMPORT_REPAIRABLE_ISSUES = new Set(['MISSING_MESSAGE', 'MISSING_NAMESPACE', 'UNKNOWN_MESSAGE', 'NAMESPACE_MISMATCH']);
 const NEW_CATALOG_INDENT = 2;
 
@@ -55,20 +54,17 @@ function editedTranslation(entry: TranslationWorkEntry): string | null {
   return entry.translation === entry.originalTranslation ? null : entry.translation;
 }
 
-function selectImportChange(entry: TranslationWorkEntry, targets: ReadonlySet<string>, bases: ReadonlyMap<string, CatalogFile>,
-  pairs: ReadonlyMap<string, CatalogFile>, sourceHash: (message: ParsedMessage) => string) {
+function selectImportChange(entry: TranslationWorkEntry, targets: ReadonlySet<string>, catalogs: WorkfileCatalogLookup) {
   const translation = editedTranslation(entry);
   if (translation === null) return;
   const { locale, namespace, id, originalTranslation } = entry;
   const key = `${namespace}:${id}`;
   const fail = (code: string, message: string) => ({ error: { code, id: key, message: `${locale} ${key}: ${message}` } });
   if (!targets.has(locale)) return fail('UNKNOWN_TARGET', 'Locale is not a current translation target.');
-  const base = bases.get(namespace);
-  const message = base && Object.hasOwn(base.catalog.messages, id) ? base.catalog.messages[id] : undefined;
-  if (!base || !message || sourceHash(message) !== entry.sourceHash || message.source !== entry.source)
-    return fail('SOURCE_CONFLICT', 'Base text or rich contract changed; export fresh work.');
-  const identity = pair(locale, namespace);
-  const current = pairs.get(identity);
+  const base = catalogs.sourceFile(entry);
+  if (!base) return fail('SOURCE_CONFLICT', 'Base text or rich contract changed; export fresh work.');
+  const identity = catalogPairKey(locale, namespace);
+  const current = catalogs.targetFile(locale, namespace);
   const previousTranslation = current?.catalog.messages[id]?.source ?? null;
   if (previousTranslation === translation) return; // Reimporting already applied work is a no-op.
   if (previousTranslation !== originalTranslation)
@@ -162,16 +158,7 @@ function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport
   const changes: ImportChange[] = [], files: ImportFile[] = [];
   const guards = new Map<string, ImportGuard>(), patches = new Map<string, ImportPatch>();
   const targets = new Set(checked.locales);
-  const bases = new Map(input.files.filter(file => file.catalog.locale === config.baseLocale).map(file => [file.catalog.namespace, file]));
-  const pairs = new Map(input.files.map(file => [pair(file.catalog.locale, file.catalog.namespace), file]));
-  const hashes = new Map<ParsedMessage, string>();
-  const sourceHash = (message: ParsedMessage) => {
-    const cached = hashes.get(message);
-    if (cached !== undefined) return cached;
-    const hash = reviewSourceHash(message);
-    hashes.set(message, hash);
-    return hash;
-  };
+  const catalogs = createWorkfileCatalogLookup(input.files, config.baseLocale);
   function addDiagnostic(issue: ImportDiagnostic, entry: TranslationWorkIdentity) {
     const group = groups?.get(workIdentity(entry));
     if (!group) { diagnostics.push(issue); return; }
@@ -184,7 +171,7 @@ function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport
       addDiagnostic({ code: 'OUTSIDE_SELECTION', id, message: `${entry.locale} ${id}: Work entry is outside the translation selection.` }, entry);
       continue;
     }
-    const selected = selectImportChange(entry, targets, bases, pairs, sourceHash);
+    const selected = selectImportChange(entry, targets, catalogs);
     if (!selected) continue;
     if ('error' in selected) { addDiagnostic(selected.error, entry); continue; }
     const { base, current, identity, change } = selected;
