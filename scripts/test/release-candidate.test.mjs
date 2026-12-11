@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { inspectCandidateSource, promote } from '../release-candidate-source.mjs';
+import { withCandidateLock } from '../release-candidate-progress.mjs';
 import { packageIds, repository as checkout } from '../release-check.mjs';
 
 test('a frozen candidate rejects code changes, metadata changes and missing inputs', async t => {
@@ -110,4 +111,8 @@ test('failed candidate revalidation clears the previous success status', async t
   const failure = JSON.parse(await readFile(path.join(result.validationDirectory, 'failure.json'), 'utf8'));
   assert.equal(failure.state, 'validation failed');
   assert.deepEqual(failure.checks, []);
+  await assert.rejects(readFile(path.join(directory, 'validation.lock')), { code: 'ENOENT' });
+  await withCandidateLock(directory, async () => {
+    await assert.rejects(withCandidateLock(directory, () => assert.fail('A second verifier acquired the candidate.')), /locked/);
+  });
 });

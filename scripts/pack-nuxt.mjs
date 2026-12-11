@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { access, cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { verifyNuxtRemoteCatalogs } from './pack-fixtures/nuxt-remote.mjs';
+import { findReleaseBrowser } from './release-browser-paths.mjs';
 import { repository } from './release-check.mjs';
 import { copyVerifiedTarballs } from './pack-tarballs.mjs';
 
@@ -19,14 +20,7 @@ assert.ok(npm, 'Run through npm run verify:pack:nuxt.');
 const env = { ...process.env, NODE_PATH: '', NUXT_TELEMETRY_DISABLED: '1', SAYLO_NUXT_PREFIX_ROUTES: '1',
   SAYLO_NUXT_HTTP_CATALOGS: '1', SAYLO_CATALOG_RELEASE_POINTER: '' };
 const exec = promisify(execFile);
-const browsers = values.browser ? [values.browser] : process.platform === 'win32' ? [
-  path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
-  path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
-] : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-const executablePath = (await Promise.all(browsers.map(async file => {
-  try { await access(file); return path.resolve(file); } catch {}
-}))).find(Boolean);
+const executablePath = await findReleaseBrowser('chromium', values.browser, { consumer: 'nuxt' });
 assert.ok(executablePath, 'No installed Chromium browser found; pass --browser <executable>.');
 
 const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-pack-nuxt-'));

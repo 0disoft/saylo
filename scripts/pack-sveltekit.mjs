@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { access, cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { packageIds, repository } from './release-check.mjs';
 import { approvedRegistryRelease, downloadApprovedRegistryRelease } from './registry-release.mjs';
 import { registryConsumerContract } from './registry-consumer-contract.mjs';
 import { copyVerifiedTarballs } from './pack-tarballs.mjs';
+import { findReleaseBrowser } from './release-browser-paths.mjs';
 import { expectedSvelteKitChecks, matchesSvelteKitBrowser } from './pack-fixtures/sveltekit-scenario.mjs';
 
 const { values } = parseArgs({ options: { browser: { type: 'string' }, 'with-firefox': { type: 'boolean' },
@@ -49,19 +50,8 @@ async function npm(args, cwd) {
   }
 }
 async function browserExecutable(engine, supplied) {
-  if (supplied) { await access(supplied); return path.resolve(supplied); }
-  const candidates = engine === 'firefox' ? (
-    process.platform === 'win32' ? [
-      path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Mozilla Firefox/firefox.exe'),
-      path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Mozilla Firefox/firefox.exe'),
-    ] : process.platform === 'darwin' ? ['/Applications/Firefox.app/Contents/MacOS/firefox'] : ['/usr/bin/firefox', '/usr/local/bin/firefox']
-  ) : process.platform === 'win32' ? [
-    path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
-    path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
-  ] : process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
-    : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  for (const candidate of candidates) { try { await access(candidate); return candidate; } catch {} }
+  const executable = await findReleaseBrowser(engine, supplied);
+  if (executable) return executable;
   throw new Error(engine === 'firefox' ? 'No installed Firefox found; pass --firefox <executable> or set FIREFOX_BIN.'
     : 'No installed Chromium browser found; pass --browser <executable>.');
 }

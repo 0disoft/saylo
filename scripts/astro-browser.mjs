@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { findReleaseBrowser } from './release-browser-paths.mjs';
 
 const contentTypes = { '.html': 'text/html', '.txt': 'text/plain', '.xml': 'application/xml',
   '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
@@ -34,15 +35,8 @@ const unit = '[data-saylo-ad-slot]';
 const google = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js';
 
 async function browserExecutable(explicit) {
-  const candidates = explicit ? [explicit] : process.env.CHROME_BIN ? [process.env.CHROME_BIN] :
-    process.platform === 'win32' ? [
-      path.join(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
-      path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
-    ] : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-  for (const file of candidates) {
-    try { await access(file); return path.resolve(file); } catch {}
-  }
+  const executable = await findReleaseBrowser('chromium', explicit, { consumer: 'astro' });
+  if (executable) return executable;
   throw new Error('No installed Chromium browser found. Pass --browser <executable>.');
 }
 

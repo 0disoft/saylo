@@ -9,6 +9,7 @@ import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
 import { assertReleaseVerification, astroVerificationFile, browserReportFile, nuxtVerificationFile, releaseVerificationFile,
   verifyReleaseArtifacts } from '../release-artifacts.mjs';
 import { expectedSvelteKitChecks } from '../pack-fixtures/sveltekit-scenario.mjs';
+import { candidateCheckpoint, sha256 } from '../release-candidate-progress.mjs';
 import { checkPublication, locatePublication, sealPublication } from '../release-publication.mjs';
 import { verifyPublishedArtifacts } from '../verify-published-release.mjs';
 
@@ -307,4 +308,70 @@ test('a matching replacement manifest and tarball cannot replace the set verifie
   await writeFile(path.join(f.root, 'manifest.json'), Buffer.concat([approved.manifest, Buffer.from('\n')]));
   const changed = await readFile(path.join(f.root, 'manifest.json'));
   await assert.rejects(assertReleaseVerification(f.root, input, changed), /differs/);
+});
+
+test('candidate resume pins the pack, reruns unfinished checks and seals the same v1 records', async t => {
+  const version = '1.40.0';
+  const f = await fixture(t, version);
+  const input = { version, tag: 'latest', nuxt: true, astro: true };
+  const identity = { ...input, sourceCommit: 'a'.repeat(40), toolchain: { node: 'v24.0.0', npm: '11.0.0' } };
+  const manifest = await readFile(path.join(f.root, 'manifest.json'));
+  const browserFile = path.join(f.root, browserReportFile);
+  const browserChecks = expectedSvelteKitChecks({ richChecks: true, supportChecks: true });
+  const calls = [];
+
+  async function attempt(previous, { failAstro = false, fingerprint = identity } = {}) {
+    const output = await mkdtemp(path.join(f.root, 'validation-'));
+    const checks = [];
+    const checkpoint = await candidateCheckpoint({ output, previous, identity: fingerprint, checks });
+    async function check(name, args = [], runner = 'npm') {
+      calls.push(name);
+      if (name === 'pack-astro' && failAstro) throw new Error('Astro interrupted');
+      if (name === 'pack-sveltekit') await writeFile(browserFile, JSON.stringify({
+        schema: 'saylo.sveltekit-browser-verification/v1', version, manifestSha256: sha256(manifest), browsers: [
+          { engine: 'chromium', userAgent: 'HeadlessChrome/150.0', checks: browserChecks },
+          { engine: 'firefox', userAgent: 'Firefox/150.0', checks: browserChecks },
+        ],
+      }), { flag: 'wx' });
+      await writeFile(path.join(output, `${name}.log`), `${name} completed`);
+      checks.push({ name, command: [runner, ...args], exitCode: 0, durationMs: 1 });
+    }
+    if (!previous) for (const name of ['install', 'check', 'release-metadata']) await check(name);
+    return { output, checks, run: () => verifyReleaseArtifacts({ directory: f.root, input, check, checkpoint }) };
+  }
+
+  const first = await attempt(undefined, { failAstro: true });
+  await assert.rejects(first.run(), /Astro interrupted/);
+  assert.deepEqual(calls, ['install', 'check', 'release-metadata', 'pack', 'pack-sveltekit', 'pack-nuxt', 'pack-astro']);
+  await assert.rejects(readFile(path.join(f.root, releaseVerificationFile)), { code: 'ENOENT' });
+  await assert.rejects(attempt(first.output, { fingerprint: { ...identity, astro: false } }), /verification options changed/);
+  await assert.rejects(attempt(first.output, { fingerprint: { ...identity, toolchain: { node: 'v24.1.0' } } }), /toolchain/);
+
+  calls.length = 0;
+  const second = await attempt(first.output);
+  const release = await second.run();
+  assert.deepEqual(calls, ['pack-astro', 'publish-plan']);
+  assert.deepEqual(second.checks.map(check => check.name),
+    ['install', 'check', 'release-metadata', 'pack', 'pack-sveltekit', 'pack-nuxt', 'pack-astro', 'publish-plan']);
+  assert.deepEqual(release.manifest, manifest);
+  await assertReleaseVerification(f.root, input, manifest);
+
+  await writeFile(browserFile, 'stale browser evidence');
+  await writeFile(path.join(second.output, 'pack-nuxt.log'), 'stale log');
+  calls.length = 0;
+  const third = await attempt(second.output);
+  await third.run();
+  assert.deepEqual(calls, ['pack-sveltekit', 'pack-nuxt', 'publish-plan']);
+  await assertReleaseVerification(f.root, input, manifest);
+
+  await writeFile(path.join(f.root, 'manifest.json'), Buffer.concat([manifest, Buffer.from('\n')]));
+  calls.length = 0;
+  const changed = await attempt(third.output);
+  await assert.rejects(changed.run(), /tarball manifest changed/);
+  assert.deepEqual(calls, []);
+  await writeFile(path.join(f.root, 'manifest.json'), manifest);
+  await writeFile(path.join(f.root, f.packs[0].filename), 'changed tarball');
+  const corrupt = await attempt(third.output);
+  await assert.rejects(corrupt.run(), /integrity differs/);
+  assert.deepEqual(calls, []);
 });

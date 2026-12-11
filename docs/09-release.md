@@ -50,7 +50,7 @@ On 2026-10-06, four packages were published as `0.1.0-alpha.1` with dist-tag `al
 ## Local verification commands
 
 ```sh
-npm run release:check -- --version 1.39.0 --tag latest
+npm run release:check -- --version 1.40.0 --tag latest
 npm run check
 npm run release:pack
 ```
@@ -67,7 +67,7 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 
 | Input | Value |
 | --- | --- |
-| `version` | Exact committed version string. Default `1.39.0` |
+| `version` | Exact committed version string. Default `1.40.0` |
 | `dist_tag` | `alpha`, `next`, or `latest`. Default `latest` |
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
@@ -116,6 +116,16 @@ npm run release:candidate:verify -- --candidate .release/candidate-0.1.5-<genera
 The first command archives the committed HEAD at `.release/candidate-<version>-<suffix>/source.zip` and extracts it into `source/`. In that copy, only the six public package versions/default tags, internal dependencies, and workspace lockfile entries are changed to the proposed version. Original package.json, lockfile, and existing `.release/npm` are retained. It does not create a candidate if tracked files have uncommitted changes or Git symlinks exist. Untracked files are excluded. The command selects `latest` for a stable candidate and `alpha` for a prerelease candidate.
 
 The verification command compares every input in the source commit with Git objects and accepts the version, matching default tag and internal dependency changes. In the copy, it runs `npm ci --ignore-scripts`, full `check`, and `release:check` before using the same artifact checks as the release job. Install Chromium or pass `--browser <executable>` to the candidate verifier. After all consumer checks and the dry run succeed, `validation-<suffix>/` receives the six verified tgz files, manifest, verification record, per-command logs, and `validation.json` with input SHA-256 values. On failure, it records `failure.json` and the relevant logs. Earlier result directories are retained.
+
+Once the pack stage has passed, resume an interrupted candidate using the same options. For example, if the first run enabled both consumer profiles:
+
+```sh
+npm run release:candidate:verify -- --candidate "$CANDIDATE_DIR" --nuxt --astro --resume
+```
+
+Keep the candidate directory, including its isolated source and installed dependencies. The local checkpoint binds the frozen source and archive, version and tag, selected profiles, Node and npm versions, browser executable metadata, and tarball manifest digest. A resume checks all six tarball integrities and reuses a consumer step only when its command, log and required browser report match. The publish dry run still runs, and the final v1 records are issued after all required checks pass.
+
+Run without `--resume` to start a fresh verification when the pack did not finish or inputs changed. If a forced termination leaves `validation.lock`, check the recorded PID and host and confirm the verifier and its child checks have stopped before removing that lock.
 
 These results are evidence for a local candidate. `source.zip` is the original commit before version changes, and the tarballs use the proposed version. Original version promotion, push, workflow dispatch, OIDC, registry acceptance, and assistive-technology verification are separate steps. Before publication, update README public/unpublished labels and release documentation for the final version, then rebuild artifacts from the final commit.
 

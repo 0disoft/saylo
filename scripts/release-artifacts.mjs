@@ -15,7 +15,7 @@ const upgradeBaseline = '1.9.0';
 const browserChecks = expectedSvelteKitChecks({ richChecks: true, supportChecks: true });
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function requiresUpgradeProof(version) {
+export function requiresUpgradeProof(version) {
   const [major, minor] = version.split('.').map(Number);
   return major > 1 || (major === 1 && minor >= 19);
 }
@@ -73,37 +73,57 @@ export async function assertReleaseVerification(directory, input, manifest) {
 }
 
 /** Pack once and record the exact artifacts after the selected consumer checks and the dry run pass. */
-export async function verifyReleaseArtifacts({ directory, input, check, browser }) {
+export async function verifyReleaseArtifacts({ directory, input, check, browser, checkpoint, beforeSeal }) {
   const receipt = path.join(directory, releaseVerificationFile);
   const existing = await lstat(directory).catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });
   if (existing) {
     assert.ok(existing.isDirectory() && await realpath(directory) === directory, 'Unsafe release artifact directory.');
-    await rm(receipt, { force: true });
-    await rm(path.join(directory, browserReportFile), { force: true });
-    for (const filename of Object.values(consumerFiles)) await rm(path.join(directory, filename), { force: true });
   }
-  await check('pack', ['scripts/pack-smoke.mjs', '--save-release'], 'node');
+  async function clearReceipts() {
+    if (existing) {
+      await rm(receipt, { force: true });
+      for (const filename of Object.values(consumerFiles)) await rm(path.join(directory, filename), { force: true });
+    }
+  }
+  if (!checkpoint?.resuming) {
+    await clearReceipts();
+    if (existing) await rm(path.join(directory, browserReportFile), { force: true });
+    await check('pack', ['scripts/pack-smoke.mjs', '--save-release'], 'node');
+  }
   const { manifest } = await readVerifiedTarballs(directory, input.version);
   const browserArgs = browser === undefined ? [] : ['--browser', browser];
   const release = verification(input, manifest);
+  await checkpoint?.recordPack(release.manifestSha256);
+  if (checkpoint?.resuming) await clearReceipts();
+  const checkConsumer = (name, args, output, validate) => {
+    const run = async () => {
+      await check(name, args, 'node');
+      await validate?.();
+    };
+    return checkpoint ? checkpoint.checkConsumer(name, ['node', ...args], output, run) : run();
+  };
   const upgrade = requiresUpgradeProof(input.version);
-  const upgradeArgs = upgrade ? ['--manifest-sha256', release.manifestSha256, '--with-firefox',
-    '--browser-report', path.join(directory, browserReportFile)] : [];
-  await check('pack-sveltekit', ['scripts/pack-sveltekit.mjs', '--tarballs-dir', directory, ...browserArgs, ...upgradeArgs], 'node');
-  const proof = upgrade ? await upgradeVerification(directory, release) : undefined;
+  const manifestArgs = upgrade ? ['--manifest-sha256', release.manifestSha256] : [];
+  const upgradeArgs = upgrade ? ['--with-firefox', '--browser-report', path.join(directory, browserReportFile)] : [];
+  let proof;
+  const verifyUpgrade = upgrade ? async () => { proof = await upgradeVerification(directory, release); } : undefined;
+  await checkConsumer('pack-sveltekit', ['scripts/pack-sveltekit.mjs', '--tarballs-dir', directory, ...browserArgs, ...manifestArgs, ...upgradeArgs],
+    upgrade ? path.join(directory, browserReportFile) : undefined, verifyUpgrade);
+  if (!proof) await verifyUpgrade?.();
   if (proof) release.compatibility = proof.compatibility;
   const consumers = Object.keys(consumerFiles).filter(consumer => input[consumer]);
   for (const consumer of consumers) {
     const script = consumer === 'nuxt' ? 'scripts/pack-nuxt.mjs' : 'scripts/verify-astro-starter.mjs';
-    await check(`pack-${consumer}`, [script, '--tarballs-dir', directory,
-      '--manifest-sha256', release.manifestSha256, ...browserArgs], 'node');
+    await checkConsumer(`pack-${consumer}`, [script, '--tarballs-dir', directory,
+      '--manifest-sha256', release.manifestSha256, ...browserArgs]);
   }
   await check('publish-plan', ['run', 'release:publish', '--', '--version', input.version, '--tag', input.tag,
     ...consumers.map(consumer => `--${consumer}`)]);
   const verified = await readVerifiedTarballs(directory, input.version);
   assert.deepEqual(verified.manifest, manifest, 'Tarball manifest changed after consumer verification.');
+  await beforeSeal?.();
   const record = JSON.stringify(release, null, 2) + '\n';
   const consumerRecords = {};
   for (const consumer of consumers) {
