@@ -16,7 +16,7 @@ import { prepareRequestBoot, validateCatalogManifest } from '@0disoft/saylo-core
 import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
-import saylo, { writeCatalogRelease, writeCatalogRevision } from '../dist/index.js';
+import saylo, { CatalogRevisionProfileError, prepareCatalogRevision, writeCatalogRelease, writeCatalogRevision } from '../dist/index.js';
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing,
   createFileCatalogPromotionStore, getCatalogRevisionContractId, planCatalogTransition, planCatalogTransitionRollback,
   planCatalogPromotion, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
@@ -1083,6 +1083,122 @@ async function rolloutFixture(t) {
   const publish = (inputs = profiles) => writeCatalogRevision({ root: f.root, outDir: 'publish', profiles: inputs });
   return { ...f, next, saveNext, profiles, publish };
 }
+
+test('revision preflight predicts the same root as the writer and preserves the existing v3 bytes', async t => {
+  const f = await rolloutFixture(t);
+  const initialFiles = await readdir(f.root);
+  const prepared = await prepareCatalogRevision({ root: f.root, profiles: f.profiles });
+  assert.deepEqual(await prepareCatalogRevision({ root: f.root, profiles: [...f.profiles].reverse() }), prepared);
+  assert.deepEqual(await readdir(f.root), initialFiles);
+
+  const singleProfiles = [];
+  for (const input of f.profiles) {
+    const release = await writeCatalogRelease({ root: f.root, outDir: 'publish', ...input, releaseFormat: 'v3' });
+    const document = JSON.parse(await readFile(path.join(f.root, 'publish', release.manifestPath)));
+    singleProfiles.push(document.profiles[0]);
+  }
+  singleProfiles.sort((a, b) => a.contractId.localeCompare(b.contractId));
+  const expected = JSON.stringify({ format: 'saylo-catalog-release-v3', profiles: singleProfiles });
+  const published = await f.publish();
+  assert.deepEqual(published, prepared);
+  assert.equal(prepared.releaseId, hash(expected));
+  assert.deepEqual(prepared.contractIds, singleProfiles.map(profile => profile.contractId));
+  assert.equal(await readFile(path.join(f.root, 'publish', prepared.manifestPath), 'utf8'), expected);
+  await assert.rejects(prepareCatalogRevision({ root: f.root, profiles: [f.profiles[0], f.profiles[0]] }), /Duplicate app contract/);
+});
+
+test('revision scans share a canonical source only with the same parser policy and keep profile checks independent', async t => {
+  const f = await fixture(t);
+  const file = f.local('ko', 'demo');
+  const canonicalFile = await fs.realpath(file);
+  await symlink(path.join(f.root, 'locales'), path.join(f.root, 'alias'), 'junction');
+  const primary = { localesDir: 'locales', contract: f.contract };
+  const secondary = { localesDir: 'alias', contract: { ...f.contract, initialLocale: 'ko' } };
+  const plain = { root: f.root, profiles: [primary, secondary] };
+  const richText = { demo: { headline: [] } };
+  const richBase = parseCatalog('{"headline":"A Korean {name}"}', { locale: 'ko', namespace: 'demo', richText: richText.demo });
+  const rich = { ...secondary, richText, contract: { ...secondary.contract,
+    schemas: f.contract.schemas.map(schema => schema.namespace === 'demo'
+      ? { ...schema, fingerprint: createBaseSchema(richBase).fingerprint } : schema) } };
+
+  let reads = 0;
+  const original = fs.readFile;
+  const mock = t.mock.method(fs, 'readFile', (target, ...args) => {
+    if (target === canonicalFile) reads++;
+    return original(target, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const first = await prepareCatalogRevision(plain);
+    assert.equal(reads, 1);
+    await f.save('ko', 'demo', { headline: 'Updated Korean {name}' });
+    assert.notEqual((await prepareCatalogRevision(plain)).releaseId, first.releaseId);
+    assert.equal(reads, 2, 'Each invocation scans its own inputs.');
+    await prepareCatalogRevision({ root: f.root, profiles: [primary, rich] });
+    assert.equal(reads, 4, 'Different rich-text policies scan separately.');
+    const invalid = { root: f.root, profiles: [primary, { ...secondary, reviews: 'missing-reviews.json' }] };
+    await assert.rejects(prepareCatalogRevision(invalid), error => error instanceof CatalogRevisionProfileError &&
+      error.profileIndex === 1 && /Unable to read review approvals/.test(error.cause.message));
+    assert.equal(reads, 5, 'Second-profile policy validation still runs against the shared source.');
+    await assert.rejects(writeCatalogRevision({ ...invalid, outDir: 'blocked' }),
+      error => !(error instanceof CatalogRevisionProfileError) && /Unable to read review approvals/.test(error.message));
+    assert.equal(reads, 6, 'The writer reuses scans and keeps its original error contract.');
+    assert.ok(!(await readdir(f.root)).includes('blocked'));
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('check-build profiles use manifest-relative files and report the failing profile without writing a release', async t => {
+  const f = await rolloutFixture(t);
+  const directory = path.join(f.root, 'inputs');
+  await mkdir(path.join(directory, 'config'), { recursive: true });
+  const save = (filename, input) => writeFile(path.join(directory, filename), JSON.stringify(input));
+  await save('old.json', f.contract);
+  await save('new.json', f.next);
+  await save('config/old.json', { localesDir: '../../locales', baseLocale: 'ko' });
+  await save('config/new.json', { localesDir: 'missing-locales', reviews: 'missing-reviews.json', baseLocale: 'ko' });
+  const filename = path.join(directory, 'build.json');
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const exec = promisify(execFile);
+  const preflight = async () => {
+    const args = [cli, 'check-build', '--profiles', filename];
+    try {
+      const { stdout, stderr } = await exec(process.execPath, args, { cwd: directory, windowsHide: true });
+      assert.equal(stderr, '');
+      return { status: 0, report: JSON.parse(stdout) };
+    } catch (error) {
+      assert.equal(error.code, 1);
+      assert.equal(error.stderr, '');
+      return { status: 1, report: JSON.parse(error.stdout) };
+    }
+  };
+  const format = 'saylo-catalog-revision-build-check/v1';
+  const build = { format: 'saylo-catalog-revision-build-profiles/v1', profiles: [
+    { contract: 'old.json', config: 'config/old.json' },
+    { contract: 'new.json', config: 'config/new.json', localesDir: '../next-locales' },
+  ] };
+  const initialFiles = await readdir(f.root);
+  await save('build.json', build);
+  const blocked = await preflight();
+  assert.equal(blocked.status, 1);
+  assert.equal(blocked.report.outcome, 'blocked');
+  assert.equal(blocked.report.format, format);
+  assert.equal(blocked.report.diagnostics[0].profileIndex, 1);
+  assert.match(blocked.report.diagnostics[0].message, /Unable to read review approvals/);
+  assert.ok(!Object.hasOwn(blocked.report, 'releaseId'));
+
+  await save('config/new.json', { localesDir: 'missing-locales', baseLocale: 'ko' });
+  assert.deepEqual(await preflight(), { status: 0, report: {
+    format, outcome: 'ready', ...await prepareCatalogRevision({ root: f.root, profiles: f.profiles }), diagnostics: [],
+  } });
+  await save('build.json', { ...build, format: 'saylo-catalog-rollout-profiles/v1' });
+  const wrongFormat = await preflight();
+  assert.equal(wrongFormat.status, 1);
+  assert.match(wrongFormat.report.diagnostics[0].message, /revision-build-profiles\/v1/);
+  assert.deepEqual(await readdir(f.root), initialFiles);
+});
 
 async function listenOnLoopback(t, handle) {
   const server = createServer((request, response) => {

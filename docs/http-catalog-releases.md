@@ -197,6 +197,22 @@ const release = await writeCatalogRevision({
 console.log(release.manifestPath);
 ```
 
+Use `prepareCatalogRevision({ root, profiles })` to validate the same inputs and obtain the predicted `releaseId`, `manifestPath` and sorted `contractIds` without writing files. It throws `CatalogRevisionProfileError` with a zero-based `profileIndex` and the original error as its cause when a profile fails. Each run shares a parsed catalog snapshot only among profiles with the same resolved source directory and rich-text policy. Contract, catalog completeness, review ledger and registry checks still run separately for each profile.
+
+For CI, run `saylo-catalog-release check-build --profiles build-profiles.json` with a build profiles document:
+
+```json
+{
+  "format": "saylo-catalog-revision-build-profiles/v1",
+  "profiles": [
+    { "contract": "./contracts/current.json", "localesDir": "./locales-current" },
+    { "contract": "./contracts/next.json", "config": "./next/saylo.config.json", "reviews": "./next-reviews.json" }
+  ]
+}
+```
+
+Manifest paths are relative to the manifest. Explicit `localesDir`, `reviews` and `messageRegistry` override those from the optional per-profile config. The config supplies rich-text rules and resolves its own paths relative to itself. The default catalog directory is `locales` next to the manifest. App contracts supply locale and translation requirements. The CLI exits 0 on `ready` and 1 on `blocked` using `saylo-catalog-revision-build-check/v1`. Profile-specific diagnostics include the zero-based input index. The command reads local inputs and writes no release artifacts or pointers.
+
 Upload the immutable files in `blobs/` and `releases/` before planning. Use `planCatalogRollout`, `applyCatalogRollout` and `planCatalogRolloutRollback` from `@0disoft/saylo-vite/catalog-promotion` with a file or S3 store and a `profiles` array. Each profile must provide the same app contract used during generation and any required review ledger or registry. Planning and apply independently check the exact set of contracts and verify every profile against destination artifacts and its policies. Apply compares the pointer revision before committing a single change.
 
 For the file store, create a rollout profiles JSON document with paths relative to that document:

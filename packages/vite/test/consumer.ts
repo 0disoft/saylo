@@ -1,4 +1,5 @@
-import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
+import saylo, { loadProjectConfig, prepareCatalogRevision } from '@0disoft/saylo-vite';
+import type { PrepareCatalogRevisionOptions } from '@0disoft/saylo-vite';
 import { connectDev, createStaticCatalogSource, createSupportReport, createSupportRecorder } from '@0disoft/saylo-vite/client';
 import type { DevSyncState } from '@0disoft/saylo-vite/client';
 import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
@@ -15,6 +16,10 @@ import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:sa
 saylo({ localesDir: './locales', baseLocale: 'ko', astRuntime: true, requireCompleteTranslations: true, typegen: { outFile: 'generated.d.ts' } });
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: 32 });
 declare const contract: CatalogReleaseContract;
+const revisionInputs: PrepareCatalogRevisionOptions = { profiles: [
+  { localesDir: 'locales', contract }, { localesDir: 'next-locales', contract: { ...contract, initialLocale: 'fr' } },
+] };
+void prepareCatalogRevision(revisionInputs).then(({ manifestPath, contractIds }) => console.log(manifestPath, contractIds[0]));
 const activationReadLimits: HttpCatalogActivationReadLimits = { maxArtifactBytes: 1024, maxTotalBytes: 32_768 };
 createHttpCatalogDeployment(contract, { verificationConcurrency: 4, activationReadLimits, onActivationMetrics: metrics => {
   console.log(metrics.decodedCatalogs);

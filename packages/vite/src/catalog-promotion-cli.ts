@@ -11,8 +11,9 @@ import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, col
   planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
 import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
   CatalogTransitionOptions } from './catalog-promotion.js';
-import { prepareCatalogRelease } from './catalog-release-build.js';
-import { catalogBuildSettingFields, describeCatalogBuildSettings } from './catalog-build-config.js';
+import { CatalogRevisionProfileError, prepareCatalogRelease, prepareCatalogRevision } from './catalog-release-build.js';
+import type { CatalogRevisionProfileInput } from './catalog-release-build.js';
+import { catalogBuildSettingFields, describeCatalogBuildSettings, resolveCatalogBuildProfile } from './catalog-build-config.js';
 import { readCatalogReleaseFormat } from './catalog-release.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
@@ -22,6 +23,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
+       saylo-catalog-release check-build --profiles <build-profiles.json>
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
        saylo-catalog-release retention --store <directory> --listing <file.json> --minimum-age-ms <ms> [options]
@@ -45,7 +47,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --release-format <v1|v2|v3>                       Choose the check-build release format (default: v1, or v3 for managed contracts).
   --explain-config                                 Include effective check-build settings and their sources.
   --vite-report <file.json>                        Compare check-build settings with a Vite config report.
-  --profiles <file.json>                            App contracts and policy files for a coordinated v3 rollout.
+  --profiles <file.json>                            Revision build inputs with check-build, or policy inputs for rollout commands.
   --current-profiles <file.json>                    Optional policy inputs for the active root during a transition.
   --transition <file.json>                          Transition intent or fresh traffic confirmations.
   verify-deployment --receipt <file.json> --endpoints <file.json>
@@ -69,6 +71,13 @@ const verificationFlags = ['verification-concurrency', 'verification-max-artifac
   'verification-timeout-ms', 'verification-report'] as const;
 const buildCheckFlags = ['config', 'locales-dir', 'release-format'] as const;
 
+function catalogBuildDiagnostics(error: unknown) {
+  return error instanceof CatalogError || error instanceof TranslationReviewError ? error.diagnostics : [{
+    code: error instanceof CatalogLoadError ? error.code : 'CATALOG_BUILD_INPUT',
+    message: error instanceof Error ? error.message : String(error),
+  }];
+}
+
 async function checkBuild(contractFile: string, values: Partial<Record<(typeof buildCheckFlags)[number] |
   'reviews' | 'message-registry' | 'vite-report', string>> & { 'explain-config'?: boolean }) {
   const format = 'saylo-catalog-build-check/v1';
@@ -81,13 +90,10 @@ async function checkBuild(contractFile: string, values: Partial<Record<(typeof b
     const config = values.config === undefined ? undefined : loadProjectConfig(values.config);
     const contract = await readJson(contractFile);
     const releaseFormat = values['release-format'] === undefined ? undefined : readCatalogReleaseFormat(values['release-format']);
-    const reviews = values.reviews ?? config?.reviews;
-    const messageRegistry = values['message-registry'] ?? config?.messageRegistry;
     const inputs = {
-      localesDir: values['locales-dir'] ?? config?.localesDir ?? 'locales', contract,
+      ...resolveCatalogBuildProfile(contract, { localesDir: values['locales-dir'], reviews: values.reviews,
+        messageRegistry: values['message-registry'] }, config),
       ...(releaseFormat === undefined ? {} : { releaseFormat }),
-      ...(config?.richText === undefined ? {} : { richText: config.richText }),
-      ...(reviews === undefined ? {} : { reviews }), ...(messageRegistry === undefined ? {} : { messageRegistry }),
     };
     if (values['explain-config']) {
       // Preserve the release writer's diagnostics if the contract cannot be described.
@@ -112,11 +118,41 @@ async function checkBuild(contractFile: string, values: Partial<Record<(typeof b
     }
     console.log(JSON.stringify({ format, outcome: 'ready', releaseId, manifestPath, diagnostics: [], ...extras() }));
   } catch (error) {
-    const diagnostics = error instanceof CatalogError || error instanceof TranslationReviewError ? error.diagnostics : [{
-      code: error instanceof CatalogLoadError ? error.code : 'CATALOG_BUILD_INPUT',
-      message: error instanceof Error ? error.message : String(error),
-    }];
-    console.log(JSON.stringify({ format, outcome: 'blocked', diagnostics, ...extras() }));
+    console.log(JSON.stringify({ format, outcome: 'blocked', diagnostics: catalogBuildDiagnostics(error), ...extras() }));
+    process.exitCode = 1;
+  }
+}
+
+async function checkRevisionBuild(filename: string) {
+  const format = 'saylo-catalog-revision-build-check/v1';
+  try {
+    const data = await readJson(filename) as { format?: unknown; profiles?: unknown } | null;
+    if (data?.format !== 'saylo-catalog-revision-build-profiles/v1' || !Array.isArray(data.profiles) || data.profiles.length < 2)
+      throw new TypeError('Expected saylo-catalog-revision-build-profiles/v1 containing at least two app build profiles.');
+    const root = path.dirname(path.resolve(filename));
+    const profiles: CatalogRevisionProfileInput[] = [];
+    for (const [index, value] of data.profiles.entries()) {
+      try {
+        const entry = value as Record<string, unknown> | null;
+        if (!entry || typeof entry.contract !== 'string' ||
+            Object.keys(entry).some(key => !['contract', 'config', 'localesDir', 'reviews', 'messageRegistry'].includes(key)) ||
+            Object.values(entry).some(field => typeof field !== 'string' || !field.trim()))
+          throw new TypeError('Each revision build profile needs a contract path and optional config, localesDir, reviews and messageRegistry paths.');
+        const resolve = (key: string) => typeof entry[key] === 'string' ? path.resolve(root, entry[key]) : undefined;
+        const configFile = resolve('config');
+        const config = configFile === undefined ? undefined : loadProjectConfig(configFile);
+        const contract = await readJson(path.resolve(root, entry.contract));
+        profiles.push(resolveCatalogBuildProfile(contract, { localesDir: resolve('localesDir'), reviews: resolve('reviews'),
+          messageRegistry: resolve('messageRegistry') }, config));
+      } catch (error) { throw new CatalogRevisionProfileError(index, error); }
+    }
+    const revision = await prepareCatalogRevision({ root, profiles });
+    console.log(JSON.stringify({ format, outcome: 'ready', ...revision, diagnostics: [] }));
+  } catch (error) {
+    const diagnostics = error instanceof CatalogRevisionProfileError
+      ? catalogBuildDiagnostics(error.cause).map(issue => ({ ...issue, profileIndex: error.profileIndex }))
+      : catalogBuildDiagnostics(error);
+    console.log(JSON.stringify({ format, outcome: 'blocked', diagnostics }));
     process.exitCode = 1;
   }
 }
@@ -184,6 +220,12 @@ async function main(args: readonly string[]) {
   if (values.help) { console.log(help); return; }
   const [command] = positionals;
   if (positionals.length === 1 && command === 'check-build') {
+    if (values.profiles !== undefined) {
+      if (!values.profiles.trim() || Object.keys(values).some(key => key !== 'profiles'))
+        throw new TypeError('check-build --profiles accepts only a revision build profiles file.');
+      await checkRevisionBuild(values.profiles);
+      return;
+    }
     const allowed = new Set<string>(['contract', 'reviews', 'message-registry', ...buildCheckFlags, 'explain-config', 'vite-report']);
     if (!values.contract?.trim() || values['locales-dir']?.trim() === '' || Object.keys(values).some(key => !allowed.has(key)))
       throw new TypeError('check-build requires --contract and accepts --locales-dir, --config, --reviews, --message-registry and --release-format.');

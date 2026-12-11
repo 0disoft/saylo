@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
 import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
@@ -159,22 +160,33 @@ export interface WriteCatalogReleaseOptions extends CatalogRevisionProfileInput 
   readonly releaseFormat?: CatalogReleaseFormat;
 }
 
-export interface WriteCatalogRevisionOptions {
+export interface PrepareCatalogRevisionOptions {
   readonly root?: string;
-  readonly outDir: string;
   /** At least two distinct app contracts and their catalog source snapshots. */
   readonly profiles: readonly CatalogRevisionProfileInput[];
 }
 
+export interface WriteCatalogRevisionOptions extends PrepareCatalogRevisionOptions {
+  readonly outDir: string;
+}
+
+/** Error from preparing a profile, with its zero-based input position. */
+export class CatalogRevisionProfileError extends Error {
+  override readonly name = 'CatalogRevisionProfileError';
+  constructor(readonly profileIndex: number, cause: unknown) {
+    super(`Catalog revision profile ${profileIndex + 1}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 async function prepareProfile(root: string, { localesDir, contract, richText, reviews, messageRegistry: registryFile }:
-  CatalogRevisionProfileInput) {
+  CatalogRevisionProfileInput, scan = scanCatalogsStrict) {
   if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
       typeof contract.requireReviewedTranslations !== 'boolean' ||
       (contract.requireReviewedTranslations && !reviews?.trim()) ||
       (contract.selectedKeys !== null && !Array.isArray(contract.selectedKeys)))
     throw new Error('A valid app catalog contract and its required review ledger must be supplied.');
   const selectedKeys = contract.selectedKeys === null ? undefined : readIncludedKeys(contract.selectedKeys);
-  const scanned = await scanCatalogsStrict(path.resolve(root, localesDir), richText);
+  const scanned = await scan(path.resolve(root, localesDir), richText);
   const messageRegistry = registryFile === undefined ? undefined : await readMessageRegistry(path.resolve(root, registryFile),
     catalogMessageKeys(scanned, contract.baseLocale));
   await validateBuildCatalogs(scanned.files, scanned.localeDirectories, {
@@ -209,23 +221,50 @@ export async function writeCatalogRelease(options: WriteCatalogReleaseOptions) {
   return publishRelease(path.resolve(root, outDir), release);
 }
 
-/** Publish one immutable v3 root for multiple app builds, deduplicating identical blobs. */
-export async function writeCatalogRevision(options: WriteCatalogRevisionOptions) {
-  const { root = process.cwd(), outDir } = options;
-  if (!Array.isArray(options.profiles) || options.profiles.length < 2)
+async function prepareRevisionAssets(root: string, inputs: readonly CatalogRevisionProfileInput[]) {
+  if (!Array.isArray(inputs) || inputs.length < 2)
     throw new TypeError('A coordinated catalog revision needs at least two app contracts.');
-  const profiles = structuredClone(options.profiles);
+  const profiles = structuredClone(inputs);
+  const scans = new Map<string, { policy: CatalogRevisionProfileInput['richText'];
+    snapshot: Awaited<ReturnType<typeof scanCatalogsStrict>> }[]>();
+  const scan: typeof scanCatalogsStrict = async (directory, policy) => {
+    const canonical = await realpath(directory);
+    const entries = scans.get(canonical) ?? [];
+    const cached = entries.find(entry => isDeepStrictEqual(entry.policy, policy));
+    if (cached) return cached.snapshot;
+    const snapshot = await scanCatalogsStrict(canonical, policy);
+    entries.push({ policy, snapshot });
+    scans.set(canonical, entries);
+    return snapshot;
+  };
+
   const sharedBlobs = new Map<string, string>();
   const revisions: RevisionProfile[] = [];
-  for (const profile of profiles) {
-    const catalogs = await prepareProfile(root, profile);
-    const { packed, manifest } = prepareRelease(catalogs, profile.contract);
-    revisions.push(buildRevisionProfile(packed, manifest, profile.contract, sharedBlobs));
+  for (const [index, profile] of profiles.entries()) {
+    try {
+      const catalogs = await prepareProfile(root, profile, scan);
+      const { packed, manifest } = prepareRelease(catalogs, profile.contract);
+      revisions.push(buildRevisionProfile(packed, manifest, profile.contract, sharedBlobs));
+    } catch (error) { throw new CatalogRevisionProfileError(index, error); }
   }
   revisions.sort((a, b) => a.contractId.localeCompare(b.contractId));
   readRevisionProfiles({ format: revisionFormat, profiles: revisions });
-  const release = await publishRelease(path.resolve(root, outDir), buildRevisionRoot(revisions, sharedBlobs));
-  return { ...release, contractIds: revisions.map(profile => profile.contractId) };
+  return { release: buildRevisionRoot(revisions, sharedBlobs), contractIds: revisions.map(profile => profile.contractId) };
+}
+
+/** Validate a coordinated v3 revision and report its content addresses without writing files. */
+export async function prepareCatalogRevision({ root = process.cwd(), profiles }: PrepareCatalogRevisionOptions) {
+  const { release: { releaseId, manifestPath }, contractIds } = await prepareRevisionAssets(root, profiles);
+  return { releaseId, manifestPath, contractIds };
+}
+
+/** Publish one immutable v3 root for multiple app builds, deduplicating identical blobs. */
+export async function writeCatalogRevision({ root = process.cwd(), profiles, outDir }: WriteCatalogRevisionOptions) {
+  const { release, contractIds } = await prepareRevisionAssets(root, profiles).catch(error => {
+    // Keep the writer's established errors, including catalog diagnostics and codes.
+    throw error instanceof CatalogRevisionProfileError ? error.cause : error;
+  });
+  return { ...await publishRelease(path.resolve(root, outDir), release), contractIds };
 }
 
 async function publishRelease(output: string, release: ReturnType<typeof buildReleaseAssets>) {
