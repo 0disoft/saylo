@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { packageIds, releaseInput } from './release-check.mjs';
-import { promote } from './release-candidate-source.mjs';
+import { archiveCandidateSource, promote } from './release-candidate-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -26,7 +26,7 @@ const destination = await mkdtemp(path.join(parent, `candidate-${version}-`));
 const checkout = path.join(destination, 'source');
 await mkdir(checkout);
 const archive = path.join(destination, 'source.zip');
-await exec('git', ['archive', '--format=zip', '--output', archive, sourceCommit], { cwd: repository, windowsHide: true });
+await archiveCandidateSource(repository, sourceCommit, archive);
 await exec('tar', ['-xf', archive, '-C', checkout], { cwd: repository, windowsHide: true });
 for (const id of packageIds) {
   const file = path.join(checkout, `packages/${id}/package.json`);

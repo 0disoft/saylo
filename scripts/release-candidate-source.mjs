@@ -8,6 +8,12 @@ import { packageIds, releaseInput } from './release-check.mjs';
 
 const exec = promisify(execFile);
 const owned = new Set(packageIds.map(id => `@0disoft/saylo-${id}`));
+
+export async function archiveCandidateSource(repository, commit, archive) {
+  await exec('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'archive', '--format=zip', '--output', archive, commit],
+    { cwd: repository, windowsHide: true });
+}
+
 export function promote(manifest, version, { preserveVersion = false } = {}) {
   if (!preserveVersion) {
     manifest.version = version;

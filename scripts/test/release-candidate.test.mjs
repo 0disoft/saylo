@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { inspectCandidateSource, promote } from '../release-candidate-source.mjs';
+import { archiveCandidateSource, inspectCandidateSource, promote } from '../release-candidate-source.mjs';
 import { withCandidateLock } from '../release-candidate-progress.mjs';
 import { packageIds, repository as checkout } from '../release-check.mjs';
 
@@ -43,10 +43,10 @@ test('a frozen candidate rejects code changes, metadata changes and missing inpu
   await git(['-c', 'user.name=Candidate Fixture', '-c', 'user.email=candidate@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'fixture']);
   const commit = (await git(['rev-parse', 'HEAD'])).stdout.trim();
-  for (const file of files) {
-    await mkdir(path.dirname(path.join(source, file)), { recursive: true });
-    await cp(path.join(repository, file), path.join(source, file));
-  }
+  await git(['config', 'core.autocrlf', 'true']);
+  const archive = path.join(root, 'source.zip');
+  await archiveCandidateSource(repository, commit, archive);
+  await exec('tar', ['-xf', archive, '-C', source], { cwd: repository, windowsHide: true });
   for (const id of packageIds) {
     const file = path.join(source, `packages/${id}/package.json`);
     const manifest = JSON.parse(await readFile(file, 'utf8'));

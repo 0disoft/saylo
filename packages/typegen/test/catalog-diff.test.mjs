@@ -54,7 +54,7 @@ test('generated patches apply to exact bytes for CRLF, additions, repeated lines
   }
   const diff = createImportDiff(plan(cases));
   assert.match(diff, /--- "a\/en\/with space.json"/);
-  const applied = spawnSync('git', ['apply', '--whitespace=nowarn', '-'],
+  const applied = spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'apply', '--whitespace=nowarn', '-'],
     { cwd: root, input: diff, encoding: 'utf8', windowsHide: true, timeout: 20000 });
   assert.equal(applied.status, 0, applied.error?.message ?? applied.stderr);
   for (const current of cases) assert.equal(await readFile(path.join(root, current.sourceName), 'utf8'), current.nextSource);
