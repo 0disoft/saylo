@@ -6,12 +6,27 @@ export const memberId = (namespace: string, name: string) => JSON.stringify(['me
 export const moduleId = (file: string) => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
 export const localId = (file: string, name: string) => name.startsWith('[') ? name : JSON.stringify(['local', moduleId(file), name]);
 
+export interface ModuleDependency {
+  /** Absent when a runtime loader cannot be reduced to a literal path. */
+  readonly specifier?: string;
+  readonly offset: number;
+}
+
 interface ModuleFacts {
   readonly file: string;
   readonly namespaceImports: readonly { specifier: string; token: string }[];
   readonly exports: readonly (readonly [string, unknown])[];
   readonly namedImports: readonly { specifier: string; imported: string; local: string }[];
   readonly starExports: readonly string[];
+  readonly dependencies?: readonly ModuleDependency[];
+}
+
+export function findRelativeModule<T>(file: string, specifier: string, modules: ReadonlyMap<string, T>): T | undefined {
+  if (!specifier.startsWith('.')) return;
+  for (const candidate of moduleCandidates(path.resolve(path.dirname(file), specifier))) {
+    const found = modules.get(moduleId(candidate));
+    if (found !== undefined) return found;
+  }
 }
 const extensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts', '.vue', '.svelte'];
 
@@ -35,12 +50,14 @@ export type UnresolvedImport = (file: string, specifier: string, message: string
 
 /** Resolve configured aliases without reading additional sources or expanding the scan boundary. */
 export async function resolveModuleImports(sources: readonly ModuleFacts[], resolveImport?: ImportResolver,
-  onUnresolved?: UnresolvedImport): Promise<ReadonlyMap<string, string>> {
+  onUnresolved?: UnresolvedImport, scannedFiles?: Iterable<string>): Promise<ReadonlyMap<string, string>> {
   const resolved = new Map<string, string>();
   if (!resolveImport) return resolved;
-  const modules = new Set(sources.map(source => moduleId(source.file)));
+  const modules = new Set(Array.from(scannedFiles ?? sources.map(source => source.file), moduleId));
   const imports = sources.flatMap(source => [...new Set([...source.namedImports, ...source.namespaceImports]
-    .map(imported => imported.specifier).concat(source.starExports))].map(specifier => ({ specifier, importer: source.file })));
+    .map(imported => imported.specifier).concat(source.starExports,
+      source.dependencies?.flatMap(dependency => dependency.specifier === undefined ? [] : [dependency.specifier]) ?? []))]
+    .map(specifier => ({ specifier, importer: source.file })));
   const results = await mapFileTasks(imports, async ({ specifier, importer }) => {
     try {
       const target = await resolveImport(specifier, importer);
@@ -74,9 +91,8 @@ export function linkNamespaceImports(sources: readonly ModuleFacts[], edge: (fro
       if (wildcard) unresolved();
       return;
     }
-    const base = path.resolve(path.dirname(file), specifier);
-    const extension = path.extname(base);
-    const target = moduleCandidates(base).map(candidate => modules.get(moduleId(candidate))).find(Boolean);
+    const extension = path.extname(path.resolve(path.dirname(file), specifier));
+    const target = findRelativeModule(file, specifier, modules);
     // A missing code module could export a translator under any name. Continuing
     // would prune its template keys without ever examining the defining source.
     // Non-code assets cannot define translator functions and stay outside analysis.

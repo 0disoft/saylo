@@ -6,11 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
-import saylo, { inspectKeyUsage } from '../dist/index.js';
+import saylo, { inspectKeyUsage, inspectRouteCatalogScopes } from '../dist/index.js';
 
 const cli = fileURLToPath(new URL('../dist/key-usage-cli.js', import.meta.url));
-async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-key-usage-cli-'));
+async function fixture(t, parent = os.tmpdir()) {
+  await mkdir(parent, { recursive: true });
+  const root = await mkdtemp(path.join(parent, 'saylo-key-usage-cli-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const messages = { title: 'Title', spare: 'Spare', dynamic: 'Dynamic' };
   const write = (file, source) => writeFile(path.join(root, file), source);
@@ -74,6 +75,102 @@ test('key usage CLI emits partial reports for dynamic or unresolved calls and fa
   const help = f.run(['--help', '--config', 'absent.json']);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /saylo-key-usage/);
+});
+
+test('route analysis follows explicit entries, aliases, side effects, reexports and literal lazy imports without replacing manual scopes', async t => {
+  const f = await fixture(t, fileURLToPath(new URL('../../../.release/', import.meta.url)));
+  for (const namespace of ['product', 'side', 'lazy', 'deep', 'manual', 'pinned', 'other']) {
+    await f.write(`locales/en/${namespace}.json`, '{"title":"Title"}');
+  }
+  await f.write('src/layout.ts', "store.t('common:title');");
+  await f.write('src/home.ts', [
+    "import Widget from '@app/widget.svelte';",
+    "import './side.js';",
+    "import type { Ignore } from './type-only';",
+    "import { type Other } from './other-types';",
+    "import { marker } from 'trusted-library';",
+    "export const home = [Widget, marker, () => import('./lazy.js')];",
+  ].join('\n'));
+  await f.write('src/widget.svelte', "<script>import './barrel'; const label = store.t('product:title');</script>{label}");
+  await f.write('src/barrel.ts', "export { marker as nested } from './deep';");
+  await f.write('src/deep.ts', "import './barrel'; export const marker = store.t('deep:title');");
+  await f.write('src/side.ts', "store.t('side:title');");
+  await f.write('src/lazy.ts', "export const label = store.t('lazy:title');");
+  await f.write('src/other.ts', "store.t('other:title');");
+  await f.write('src/invalid.ts', 'export ???');
+  const routeEntries = { format: 'saylo-route-catalog-entries/v1', shared: ['src/layout.ts'], external: ['trusted-library'],
+    routes: { '/home': ['src/home.ts'], '/other': ['src/other.ts'] },
+    configuredScopes: { shared: ['manual'], routes: { '/home': ['pinned'] } } };
+  await f.write('routes.json', JSON.stringify(routeEntries));
+  const before = await readdir(f.root);
+  const cliReport = f.run(['--root', f.root, '--from', 'src', '--alias', '@app=src', '--route-entries', 'routes.json'], os.tmpdir());
+  assert.equal(cliReport.status, 0, cliReport.stderr || cliReport.stdout);
+  assert.equal(cliReport.stderr, '');
+  const report = JSON.parse(cliReport.stdout);
+  assert.deepEqual(report, await inspectRouteCatalogScopes({ root: f.root, localesDir: 'locales', baseLocale: 'en',
+    includeKeys: { from: ['src'] }, routeEntries,
+    resolveImport: async name => {
+      const file = new Map([['@app/translate', 'src/translate.ts'], ['@app/widget.svelte', 'src/widget.svelte']]).get(name);
+      return file === undefined ? undefined : path.join(f.root, file);
+    },
+  }));
+  assert.equal(report.format, 'saylo-route-catalog-recommendations/v1');
+  assert.equal(report.blocked, false);
+  const [home, other] = report.routes;
+  assert.equal(home.routeId, '/home');
+  assert.deepEqual(home.files, ['src/barrel.ts', 'src/deep.ts', 'src/home.ts', 'src/layout.ts', 'src/lazy.ts', 'src/side.ts', 'src/widget.svelte']);
+  assert.deepEqual(home.configuredNamespaces, ['manual', 'pinned']);
+  assert.deepEqual(home.suggestedNamespaces, ['common', 'deep', 'lazy', 'manual', 'pinned', 'product', 'side']);
+  assert.ok(home.evidence.find(item => item.namespace === 'product').usages.some(use => use.file === 'src/widget.svelte' && use.line === 1));
+  assert.deepEqual(other.suggestedNamespaces, ['common', 'manual', 'other']);
+  assert.deepEqual(await readdir(f.root), before);
+  assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'routes.json'), 'utf8')), routeEntries);
+});
+
+test('route analysis withholds only scopes affected by unresolved modules, dynamic loaders or uncertain keys', async t => {
+  const f = await fixture(t);
+  await f.write('src/ready.ts', "store.t('common:title');");
+  await f.write('src/invalid.ts', 'export ???');
+  await f.write('src/unsupported.ts', "import '@app/invalid';");
+  await f.write('src/loaders.ts', [
+    'import(routeModule);',
+    "import.meta.glob('./pages/*.ts');",
+    "const widget = require('./not-in-scan');",
+    "import './unseen.js';",
+    "import { helper } from '$unmapped';",
+  ].join('\n'));
+  const routeEntries = { format: 'saylo-route-catalog-entries/v1', routes: {
+    '/dynamic': ['src/view.ts'], '/loaders': ['src/loaders.ts'], '/missing': ['src/not-scanned.ts'], '/ready': ['src/ready.ts'],
+    '/unsupported': ['src/unsupported.ts'],
+  } };
+  await f.write('routes.json', JSON.stringify(routeEntries));
+  const args = ['--from', 'src', '--alias', '@app=src', '--dynamic-key', 'common:dynamic', '--route-entries', 'routes.json'];
+  const scan = f.run(args);
+  assert.equal(scan.status, 1, scan.stderr || scan.stdout);
+  assert.equal(scan.stderr, '');
+  const { blocked, routes } = JSON.parse(scan.stdout);
+  assert.equal(blocked, true);
+  const [dynamic, loaders, missing, ready, unsupported] = routes;
+  for (const route of [dynamic, loaders, missing, unsupported]) {
+    assert.equal(route.status, 'needs-review');
+    assert.equal(Object.hasOwn(route, 'suggestedNamespaces'), false);
+  }
+  assert.ok(dynamic.diagnostics.some(issue => issue.code === 'DYNAMIC_KEY' && issue.location.line === 3));
+  assert.deepEqual(loaders.diagnostics.map(issue => [issue.code, issue.location.line]), [
+    ['DYNAMIC_IMPORT', 1], ['DYNAMIC_IMPORT', 2], ['UNRESOLVED_IMPORT', 3], ['UNRESOLVED_IMPORT', 4], ['UNRESOLVED_IMPORT', 5],
+  ]);
+  assert.equal(missing.diagnostics[0].code, 'ENTRY_NOT_SCANNED');
+  assert.deepEqual(ready.suggestedNamespaces, ['common']);
+  assert.deepEqual(unsupported.diagnostics.map(issue => [issue.code, issue.location.file]), [['UNSUPPORTED_SOURCE', 'src/invalid.ts']]);
+
+  await f.write('routes.json', JSON.stringify({ ...routeEntries, shared: ['src/loaders.ts'] }));
+  assert.ok(JSON.parse(f.run(args).stdout).routes.every(route => route.status === 'needs-review'));
+  await f.write('routes.json', JSON.stringify({ ...routeEntries, shared: ['../outside.ts'] }));
+  const outside = f.run(args);
+  assert.equal(outside.status, 2);
+  assert.equal(outside.stdout, '');
+  assert.match(outside.stderr, /relative to and inside/);
+  assert.equal(f.run([...args, '--draft-registration']).status, 2);
 });
 
 test('registration previews explicit static additions and requires the exact plan before editing base catalogs', async t => {

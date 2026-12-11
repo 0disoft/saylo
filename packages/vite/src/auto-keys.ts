@@ -64,7 +64,7 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
     const source = cached?.source ?? await readFile(file, 'utf8');
     observer?.read(file, source);
     try {
-      const facts = cached?.facts ?? analyzeSource(source, file, observer?.declaration !== undefined);
+      const facts = cached?.facts ?? analyzeSource(source, file, observer?.declaration !== undefined, observer?.modules !== undefined);
       if (cache && cached) cache.store(file, cached, facts);
       return facts;
     }
@@ -79,7 +79,9 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
     const offset = importOffsets?.get(file)?.get(specifier);
     observer.issue({ code: 'UNRESOLVED_IMPORT', file, message, blocking: true, ...(offset === undefined ? {} : { offset }) });
   });
-  const aliases = resolveAliases(sources, await resolveModuleImports(sources, resolveImport, onUnresolved), onUnresolved);
+  const resolvedImports = await resolveModuleImports(sources, resolveImport, onUnresolved, observer?.modules ? paths : undefined);
+  observer?.modules?.(sources, resolvedImports);
+  const aliases = resolveAliases(sources, resolvedImports, onUnresolved);
   const byNamespace = new Map<string, string[]>();
   for (const key of available) {
     const namespace = key.slice(0, key.indexOf(':'));

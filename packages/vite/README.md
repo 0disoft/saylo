@@ -147,6 +147,28 @@ saylo({
 
 Import `catalogNamespacesForRoute` from `virtual:saylo/route-catalog-scopes` to align SSR (`createRequestI18n`), client navigation (`setNamespaces`), and hover/focus prefetch (`prefetchNamespaces`).
 
+To review a scope before configuring it, list the source entry files for each runtime route ID. Include the page, any applicable layouts and hooks, and browser and server entry files when the framework wires them implicitly. Use `shared` for sources that run on every route.
+
+```json
+{
+  "format": "saylo-route-catalog-entries/v1",
+  "routes": { "/checkout": ["src/routes/checkout/+page.svelte", "src/routes/checkout/+page.server.ts"] },
+  "shared": ["src/routes/+layout.svelte"],
+  "external": ["svelte"],
+  "configuredScopes": { "shared": ["common"], "routes": { "/checkout": ["cart"] } }
+}
+```
+
+```sh
+npx --no-install saylo-key-usage --from src --route-entries route-entries.json
+```
+
+Resolve entry paths against the project root and include them in the `--from` scan. Add `--alias @app=src` for project aliases and `--astro` to scan Astro components in directories. The analyzer follows imports and reexports, including literal lazy imports. It treats common static assets, Node built-ins and Saylo runtime modules as leaves. Use `external` for exact bare specifiers you have verified cannot add application catalog usage.
+
+The JSON report groups evidence by namespace with source locations. A `ready` route suggests observed namespaces plus any supplied `configuredScopes` for that route. A route with unresolved imports, an opaque source or uncertain keys reports `needs-review` and omits `suggestedNamespaces`, even when global `--dynamic-key` declarations are present. Shared entries can affect every route. Exit code 1 indicates that at least one route needs review. Exit code 2 indicates a command or input error.
+
+Review the recommendations before copying them into `routeCatalogScopes`. The CLI and its Node API, `inspectRouteCatalogScopes`, only read inputs.
+
 ## HTTP catalog releases
 
 Set `emitCatalogRelease: true` to emit an app schema contract and seed HTTP release during production builds, then publish translation-only updates via `writeCatalogRelease()` and load pinned releases from `@0disoft/saylo-vite/http`. See [HTTP catalog releases](../../docs/http-catalog-releases.md).

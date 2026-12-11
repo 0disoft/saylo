@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadProjectConfig, resolveProjectConfig } from '@0disoft/saylo-typegen/config';
@@ -9,6 +9,7 @@ import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
 import type { KeyUsageOptions } from './key-usage.js';
 import { draftKeyRegistration, readRegistrationInput, registerKeys } from './key-registration.js';
+import { inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
 
 const help = `Usage: saylo-key-usage --from <path> [options]
 
@@ -20,6 +21,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
+  --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
   --draft-registration      Generate a registration JSON array from JS/TS export const sayloMessages declarations.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
   --apply                   Apply a registration preview. Requires --register and --expect-plan.
@@ -27,6 +29,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --help, -h                Show this help.
 
 Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
+With --route-entries, stdout contains a saylo-route-catalog-recommendations/v1 report.
 With --draft-registration, stdout contains the additions array and stderr contains any diagnostics.
 Exit codes: 0 complete report, 1 partial report with blocking diagnostics, 2 command or input error.`;
 
@@ -72,6 +75,7 @@ async function run() {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     astro: { type: 'boolean' },
+    'route-entries': { type: 'string' },
     'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   } });
@@ -86,6 +90,9 @@ async function run() {
   if (values.apply && (!values.register || !/^[a-f0-9]{64}$/.test(values['expect-plan'] ?? '')))
     throw new TypeError('--apply requires --register and a valid --expect-plan from the preview.');
   if (values['expect-plan'] !== undefined && !values.apply) throw new TypeError('--expect-plan requires --apply.');
+  const routeEntries = values['route-entries'];
+  if (routeEntries !== undefined && (!routeEntries.trim() || values['draft-registration'] || values.register !== undefined))
+    throw new TypeError('--route-entries requires a JSON file and is separate from registration commands.');
   for (const value of [values.root, values.config]) {
     if (value !== undefined && !value.trim()) throw new TypeError('--root and --config must name a path.');
   }
@@ -108,6 +115,14 @@ async function run() {
     if (diagnostics.length) console.error(JSON.stringify({ format: 'saylo-key-registration-draft/v1', blocked, diagnostics }));
     if (!blocked) console.log(JSON.stringify(entries, null, 2));
     process.exitCode = blocked ? 1 : 0;
+    return;
+  }
+  if (routeEntries !== undefined) {
+    const source = await readFile(path.resolve(root, routeEntries), 'utf8');
+    const report = await inspectRouteCatalogScopes({ ...options,
+      routeEntries: readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, ''))) });
+    console.log(JSON.stringify(report));
+    process.exitCode = report.blocked ? 1 : 0;
     return;
   }
   const report = values.register

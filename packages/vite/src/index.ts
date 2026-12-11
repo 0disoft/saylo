@@ -389,6 +389,9 @@ export type { SayloViteOptions, RouteCatalogScopesOptions, LiveDiagnostic, Eager
 export type { AutoIncludeKeys } from './auto-keys.js';
 export { inspectKeyUsage } from './key-usage.js';
 export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';
+export { inspectRouteCatalogScopes } from './route-catalog-analysis.js';
+export type { RouteCatalogAnalysisOptions, RouteCatalogAnalysisReport, RouteCatalogDiagnostic, RouteCatalogEntries,
+  RouteCatalogRecommendation } from './route-catalog-analysis.js';
 export { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 export { CatalogRevisionProfileError, prepareCatalogRevision, writeCatalogRelease, writeCatalogRevision } from './catalog-release-build.js';
 export type { CatalogRevisionProfileInput, PrepareCatalogRevisionOptions, WriteCatalogRevisionOptions } from './catalog-release-build.js';

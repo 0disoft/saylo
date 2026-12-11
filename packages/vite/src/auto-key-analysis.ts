@@ -2,7 +2,7 @@ import { node, visit } from './auto-key-ast.js';
 import type { SourceNode, SourceTree } from './auto-key-ast.js';
 import { sourceTrees } from './auto-key-sources.js';
 import { namespaceId, memberId, moduleId, localId, linkNamespaceImports } from './auto-key-modules.js';
-import type { UnresolvedImport } from './auto-key-modules.js';
+import type { ModuleDependency, UnresolvedImport } from './auto-key-modules.js';
 
 type Reference = string | true | undefined;
 interface Call { callee: Reference; arguments: Reference[]; key: string | undefined; pieces: (string | null)[] | undefined; offset: number }
@@ -17,6 +17,7 @@ export interface SourceFacts {
   readonly literalUses: { key: string; offset: number }[];
   readonly opaqueScripts: number[];
   readonly importOffsets: Map<string, number>;
+  readonly dependencies?: ModuleDependency[];
   readonly escapes: { ref: Reference; offset: number }[];
   readonly calls: Call[];
   readonly namespaceImports: { specifier: string; token: string }[];
@@ -85,10 +86,37 @@ function collectRegistrationDeclarations(statement: SourceNode, tree: SourceTree
   }
 }
 
+function collectModuleDependency(current: SourceNode, out: ModuleDependency[], offsetAt: (index: number) => number) {
+  let input: unknown;
+  if (current.type === 'ImportDeclaration' || current.type === 'ExportAllDeclaration' || current.type === 'ExportNamedDeclaration') {
+    if (!current.source || current.importKind === 'type' || current.exportKind === 'type') return;
+    const specifiers = current.specifiers as SourceNode[] | undefined;
+    if (specifiers?.length && specifiers.every(specifier => specifier.importKind === 'type' || specifier.exportKind === 'type')) return;
+    input = current.source;
+  } else if (current.type === 'ImportExpression') input = current.source;
+  else if (current.type === 'TSImportEqualsDeclaration') {
+    const reference = node(current.moduleReference);
+    if (current.importKind === 'type' || reference?.type !== 'TSExternalModuleReference') return;
+    input = reference.expression;
+  } else if (current.type === 'CallExpression' || current.type === 'OptionalCallExpression') {
+    const callee = expression(current.callee);
+    const owner = expression(callee?.object);
+    if (callee?.type === 'Import' || identifier(callee) === 'require' ||
+        identifier(owner) === 'module' && property(callee) === 'require')
+      input = (current.arguments as unknown[])[0];
+    else if (owner?.type !== 'MetaProperty' || identifier(owner.meta) !== 'import' ||
+      !['glob', 'globEager'].includes(property(callee) ?? '')) return;
+  } else return;
+  const specifier = literal(input);
+  const start = node(input)?.start ?? current.start;
+  out.push({ ...(specifier === undefined ? {} : { specifier }), offset: offsetAt(typeof start === 'number' ? start : 0) });
+}
+
 /** Extract only string relationships and key usage; no AST node escapes this file's analysis. */
-export function analyzeSource(source: string, file: string, collectRegistration = false): SourceFacts {
+export function analyzeSource(source: string, file: string, collectRegistration = false, collectDependencies = false): SourceFacts {
   const facts: SourceFacts = { file, edges: [], seeds: [], literalUses: [], opaqueScripts: [], importOffsets: new Map(), escapes: [], calls: [],
-    namespaceImports: [], exports: [], namedImports: [], starExports: [], registrationDeclarations: [] };
+    namespaceImports: [], exports: [], namedImports: [], starExports: [], registrationDeclarations: [],
+    ...(collectDependencies ? { dependencies: [] } : {}) };
   const bindings = new WeakSet<SourceNode>();
   const trees = sourceTrees(source, file), namespaces = new Map<string, string>();
   const collect = collectRegistration && /\.[cm]?[jt]sx?$/.test(file);
@@ -126,6 +154,7 @@ export function analyzeSource(source: string, file: string, collectRegistration 
     if (from === true) facts.seeds.push(to); else facts.edges.push([from, to]);
   };
   for (const { root, offsetAt } of trees) visit(root, (current, parent) => {
+    if (facts.dependencies) collectModuleDependency(current, facts.dependencies, offsetAt);
     const offset = (value = current) => typeof value.start === 'number' ? offsetAt(value.start) : 0;
     const escape = (ref: Reference) => { facts.escapes.push({ ref, offset: offset() }); };
     if (['ImportDeclaration', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(current.type)) {

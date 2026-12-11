@@ -1,5 +1,5 @@
-import saylo, { loadProjectConfig, prepareCatalogRevision } from '@0disoft/saylo-vite';
-import type { PrepareCatalogRevisionOptions } from '@0disoft/saylo-vite';
+import saylo, { inspectRouteCatalogScopes, loadProjectConfig, prepareCatalogRevision } from '@0disoft/saylo-vite';
+import type { PrepareCatalogRevisionOptions, RouteCatalogEntries } from '@0disoft/saylo-vite';
 import { connectDev, createStaticCatalogSource, createSupportReport, createSupportRecorder } from '@0disoft/saylo-vite/client';
 import type { DevSyncState } from '@0disoft/saylo-vite/client';
 import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
@@ -74,6 +74,10 @@ saylo({ localesDir: './locales', baseLocale: 'ko', requireReviewedTranslations: 
 saylo({ localesDir: './locales', baseLocale: 'ko', reviews: true });
 saylo(loadProjectConfig('saylo.config.json'));
 saylo({ localesDir: './locales', baseLocale: 'ko', includeKeys: { from: ['src'], dynamicKeys: ['demo:hello'] } });
+const routeEntries: RouteCatalogEntries = { format: 'saylo-route-catalog-entries/v1',
+  routes: { '/demo': ['src/demo.ts'] }, configuredScopes: { routes: { '/demo': ['demo'] } } };
+void inspectRouteCatalogScopes({ localesDir: 'locales', baseLocale: 'ko',
+  includeKeys: { from: ['src'] }, routeEntries }).then(({ routes }) => console.log(routes[0]?.suggestedNamespaces?.[0]));
 // @ts-expect-error automatic analysis requires source paths
 saylo({ localesDir: './locales', baseLocale: 'ko', includeKeys: { dynamicKeys: ['demo:hello'] } });
 // @ts-expect-error includeKeys is a list of strings
