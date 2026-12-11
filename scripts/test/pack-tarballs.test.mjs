@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { packageIds } from '../release-check.mjs';
 import { copyVerifiedTarballs } from '../pack-tarballs.mjs';
 import { assertReleaseVerification, astroVerificationFile, browserReportFile, nuxtVerificationFile, releaseVerificationFile,
@@ -196,6 +199,71 @@ test('an interrupted publish resumes from the verified upload and binds the new 
     return { exitCode: 0 };
   });
   assert.equal(result.exitCode, 0);
+});
+
+test('publication restarts skip packages already written and reject conflicting registry state before any write', async t => {
+  const f = await fixture(t);
+  const version = f.packs[0].version, tag = 'alpha';
+  const artifacts = path.join(f.root, '.release', 'npm');
+  const scriptDir = path.join(f.root, 'scripts'), support = path.join(scriptDir, 'pack-fixtures');
+  await Promise.all([mkdir(artifacts, { recursive: true }), mkdir(support, { recursive: true }),
+    ...packageIds.map(id => mkdir(path.join(f.root, 'packages', id), { recursive: true }))]);
+  const copy = (name, file) => copyFile(new URL(name, import.meta.url), file);
+  await Promise.all([
+    writeFile(path.join(f.root, 'package.json'), '{"private":true}'),
+    ...['release-publish.mjs', 'release-check.mjs', 'pack-tarballs.mjs', 'release-artifacts.mjs', 'registry-release.mjs']
+      .map(file => copy('../' + file, path.join(scriptDir, file))),
+    copy('../pack-fixtures/sveltekit-scenario.mjs', path.join(support, 'sveltekit-scenario.mjs')),
+    ...[f.root, ...packageIds.map(id => path.join(f.root, 'packages', id))].flatMap(directory =>
+      ['LICENSE', 'NOTICE'].map(file => copy('../../' + file, path.join(directory, file)))),
+    ...packageIds.map(id => writeFile(path.join(f.root, 'packages', id, 'package.json'), JSON.stringify({
+      name: '@0disoft/saylo-' + id, version, license: 'Apache-2.0', engines: { node: '24.x' },
+      publishConfig: { access: 'public', registry: 'https://registry.npmjs.org/', tag },
+    }))),
+    ...['manifest.json', ...f.packs.map(pack => pack.filename)].map(file =>
+      copyFile(path.join(f.root, file), path.join(artifacts, file))),
+  ]);
+  const proof = await verifyReleaseArtifacts({ directory: artifacts, input: { version, tag }, async check() {} });
+  const file = path.join(f.root, 'registry.json');
+  const boundary = new URL('./helpers/publication-fixture.mjs', import.meta.url);
+  const exec = promisify(execFile);
+  const publish = () => exec(process.execPath, ['--import', boundary.href, path.join(scriptDir, 'release-publish.mjs'),
+    '--version', version, '--tag', tag, '--publish'], { cwd: f.root, windowsHide: true, timeout: 15000, env: {
+    SystemRoot: process.env.SystemRoot, Path: process.env.Path, TMP: f.destination, TEMP: f.destination, TMPDIR: f.destination,
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: '0disoft/saylo', GITHUB_REF: 'refs/heads/main',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'fixture-only', NPM_CONFIG_PROVENANCE: 'false', npm_execpath: fileURLToPath(boundary),
+    RELEASE_MANIFEST_SHA256: sha256(proof.manifest), SAYLO_TEST_PUBLICATION_STATE: file,
+  } });
+  const state = { version, tag, packs: f.packs, events: [], published: {} };
+  const write = value => writeFile(file, JSON.stringify(value));
+  const read = async () => JSON.parse(await readFile(file, 'utf8'));
+  const lookups = f.packs.map(pack => ['lookup', pack.name]);
+  const submissions = (...packs) => packs.map(pack => ['publish', pack.name]);
+  const last = f.packs.at(-1);
+  for (const [stored, message] of [
+    [{ integrity: 'sha512-incompatible', tag }, /already exists with different bytes/],
+    [{ integrity: last.integrity, tag: 'next' }, /existing version has a different dist-tag/],
+  ]) {
+    await write({ ...state, published: { [last.name]: stored } });
+    await assert.rejects(publish(), message);
+    assert.deepEqual((await read()).events, lookups);
+    assert.deepEqual(await readdir(f.destination), []);
+  }
+
+  const [already, react, svelte, vue, failed, vite] = f.packs;
+  await write({ ...state, published: { [already.name]: { integrity: already.integrity, tag } }, failOnce: failed.name });
+  await assert.rejects(publish(), /Simulated publish interruption/);
+  const partial = await read();
+  assert.deepEqual(partial.events, [...lookups, ...submissions(react, svelte, vue, failed)]);
+  assert.deepEqual(Object.keys(partial.published), [already, react, svelte, vue].map(pack => pack.name));
+  assert.deepEqual(await readdir(f.destination), []);
+
+  await write({ ...partial, events: [] });
+  await publish();
+  const complete = await read();
+  assert.deepEqual(complete.events, [...lookups, ...submissions(failed, vite)]);
+  assert.deepEqual(complete.published, Object.fromEntries(f.packs.map(pack => [pack.name, { integrity: pack.integrity, tag }])));
+  assert.deepEqual(await readdir(f.destination), []);
 });
 
 test('copies exactly the verified artifacts without repacking or changing the input manifest', async t => {
