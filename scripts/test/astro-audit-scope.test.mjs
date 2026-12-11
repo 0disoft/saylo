@@ -268,13 +268,13 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     return JSON.parse(planned.stdout).planId;
   };
   async function createSite(id) {
-    const site = { moved: false, failSitemap: false };
-    let origin, current, boot;
+    const site = { moved: false, failSitemap: false, bootLocale: 'fr' };
+    let origin, current, boots;
     const server = createServer(async (request, response) => {
       trace.push({ id, url: request.url });
       const pathname = request.url.slice(1);
       if (pathname === 'pointer.json') return response.end(JSON.stringify({ manifest: manifestPath }));
-      if (pathname === 'boot.json') return response.end(JSON.stringify(boot));
+      if (pathname === 'boot.json') return response.end(JSON.stringify(boots[site.bootLocale]));
       const asset = pathname === manifestPath ? blobs.get('manifest.json') : sharedBlobs.get(pathname);
       if (asset) return response.end(asset);
       if (pathname === 'sitemap.xml') {
@@ -305,8 +305,10 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     const revision = await openHttpCatalogRevision(manifestUrl, { contractId });
     const namespaces = ['section-0'];
     const catalogSource = await revision.openScope(namespaces);
-    boot = { manifestUrl, boot: (await prepareRequestBoot({ revision, catalogSource, locale: 'fr',
-      catalogNamespacesForRoute: () => namespaces })).boot };
+    boots = Object.fromEntries(await Promise.all(['fr', 'en'].map(async locale => [locale, {
+      manifestUrl, boot: (await prepareRequestBoot({ revision, catalogSource, locale,
+        catalogNamespacesForRoute: () => namespaces })).boot,
+    }])));
     await mkdir(path.join(directory, id));
     const entry = { id, origin, build: id + '/build.json', receipt: id + '/receipt.json', endpoints: id + '/targets.json',
       plan: id + '/plan.json', carryHtmlEvidence: true, routeConcurrency: 2, requestConcurrency: 1 };
@@ -399,8 +401,32 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     assert.deepEqual(siteKeys(report), [['alpha', 'failed'], ['beta', 'passed']]);
     assert.equal(report.sites[0].verification.site.passed, false);
     assert.equal(report.sites[0].verification.catalog.passed, true);
+    assert.equal(Object.hasOwn(report.sites[0].verification, 'htmlEvidence'), false);
     return error.code === 1 && report.passed === false;
   });
+
+  alpha.site.failSitemap = false;
+  alpha.site.bootLocale = 'en';
+  const failedReport = 'alpha/ssr-failed-report.json';
+  let rejectedVerification;
+  await assert.rejects(runMatrix(), error => {
+    assert.equal(error.code, 1);
+    const report = JSON.parse(error.stdout);
+    assert.equal(report.passed, false);
+    assert.deepEqual(siteKeys(report), [['alpha', 'failed'], ['beta', 'passed']]);
+    const [failed, healthy] = report.sites.map(row => row.verification);
+    assert.equal(failed.site.passed, true);
+    assert.equal(failed.catalog.passed, false);
+    assert.equal(failed.catalog.report.targets[0].pointer.outcome, 'verified');
+    assert.equal(failed.catalog.report.targets[0].routes[0].code, 'CATALOG_BOOT_SCOPE');
+    assert.equal(Object.hasOwn(failed, 'htmlEvidence'), false);
+    assert.equal(healthy.htmlEvidence.origin, beta.entry.origin);
+    rejectedVerification = failed;
+    return true;
+  });
+  await write(failedReport, rejectedVerification);
+  await assert.rejects(createPlan({ ...alpha.entry, previousBuild: alpha.entry.build,
+    previousVerification: failedReport, redirects: undefined }), /Previous build evidence needs a passing full deployment verification/);
 });
 
 test('live audit checks all sitemap entries, only selected HTML, redirects without following, and shared budgets', async t => {
