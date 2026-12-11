@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createBaseSchema } from '@0disoft/saylo-core';
 import { isGeneratedFile, TypeGenerator } from '@0disoft/saylo-typegen';
-import { assertRichTextKeys, readTranslationRequirements } from '@0disoft/saylo-typegen/config';
+import { assertRichTextKeys, describeProjectSettingSources, readTranslationRequirements } from '@0disoft/saylo-typegen/config';
 import { baseCatalogsByNamespace } from '@0disoft/saylo-typegen/catalog-validation';
 import type { MessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { catalogMessageKeys, readMessageRegistry, requireReviewedTranslations } from '@0disoft/saylo-typegen/review-check';
@@ -43,14 +43,16 @@ const ROUTE_SCOPES = 'virtual:saylo/route-catalog-scopes';
 const RESOLVED_ROUTE_SCOPES = `\0${ROUTE_SCOPES}`;
 
 export default function saylo(options: SayloViteOptions): Plugin {
-  const { configReport } = options;
+  const { configReport, configReportSources } = options;
   if (configReport !== undefined && typeof configReport !== 'boolean') throw new TypeError('configReport must be a boolean.');
+  if (configReportSources !== undefined && typeof configReportSources !== 'boolean') throw new TypeError('configReportSources must be a boolean.');
+  const configSources = configReportSources ? describeProjectSettingSources(options, 'vite-option') : undefined;
   const checkLocales = readCheckLocales(options.checkLocales);
   const routeCatalogScopes = readRouteCatalogScopes(options.routeCatalogScopes);
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
   if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
-  const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat ?? (options.messageRegistry === undefined ? undefined : 'v3'));
+  const catalogReleaseFormat = readCatalogReleaseFormat(options.catalogReleaseFormat ?? undefined, options.messageRegistry !== undefined);
   const autoKeys = readAutoKeys(options.includeKeys);
   const keySourceCache = autoKeys ? new KeySourceCache() : undefined;
   const includeKeys = autoKeys ? undefined : readIncludedKeys(options.includeKeys);
@@ -214,13 +216,13 @@ export default function saylo(options: SayloViteOptions): Plugin {
         // Validate the target here, but acquire resources only for a server/build lifetime.
         typegen = new TypeGenerator(generatedOut);
       }
-      if (configReport) await writeViteConfigReport(buildRoot, config.command, {
+      if (configReport || configSources) await writeViteConfigReport(buildRoot, config.command, {
         ...options, localesDir, baseLocale, initialLocale, timeZone, requireReviewedTranslations: reviewedBuild,
         ...(checkLocales === undefined ? {} : { checkLocales }), ...(richText === undefined ? {} : { richText }),
         ...(reviewsFile === undefined ? {} : { reviews: reviewsFile }),
         ...(messageRegistryFile === undefined ? {} : { messageRegistry: messageRegistryFile }),
         ...(generatedOut === undefined ? {} : { typegen: { outFile: generatedOut } }),
-      });
+      }, configSources);
     },
     async buildStart() {
       if (!production) return;

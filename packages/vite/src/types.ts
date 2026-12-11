@@ -15,6 +15,8 @@ export interface SayloViteOptions {
   readonly baseLocale: string;
   /** Write a local .saylo-vite-config.json report after Vite resolves the configuration. Defaults to false. */
   readonly configReport?: boolean;
+  /** Write the detailed v2 config report with setting sources. Defaults to false. */
+  readonly configReportSources?: boolean;
   readonly initialLocale?: string;
   /** Scope exported by virtual:saylo/lazy. Defaults to every base namespace. */
   readonly initialNamespaces?: readonly string[];

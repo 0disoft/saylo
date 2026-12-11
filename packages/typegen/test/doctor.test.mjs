@@ -80,6 +80,14 @@ test('doctor reads only the opt-in JSON report and distinguishes invalid input f
   assert.equal(hidden.status, 0);
   assert.equal(hidden.report.vite.status, 'unverified');
   assert.deepEqual(hidden.report.vite.notes.map(note => note.field), ['localesDir']);
+  assert.equal(Object.hasOwn(hidden.report, 'configuration'), false);
+  const explained = diagnose(...args, '--explain-config').report;
+  assert.deepEqual(explained.configuration.settings, JSON.parse(JSON.stringify(settings)));
+  assert.equal(explained.configuration.sources.initialLocale, 'base-locale');
+  assert.equal(explained.configuration.sources.requireCompleteTranslations, 'project-config');
+  assert.equal(explained.configuration.sources.timeZone, 'default');
+  assert.equal(explained.vite.sources, null);
+  assert.equal(explained.vite.settings.localesDir, null);
   await write(filename, { ...report, settings: { ...settings, requireCompleteTranslations: false } });
   const weaker = diagnose(...args);
   assert.equal(weaker.status, 1);

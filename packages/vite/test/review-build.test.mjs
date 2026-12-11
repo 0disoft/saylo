@@ -223,6 +223,66 @@ test('check-build exposes the release writer’s blocking diagnostics and retain
   assert.ok(!(await readdir(f.root)).includes('release'));
 });
 
+test('check-build explains flag, config and contract inputs and checks only shared release settings', async t => {
+  const f = await fixture(t);
+  const root = f.root;
+  const richText = { demo: { title: ['link'] } };
+  await f.approve(undefined, { richText });
+  const output = await build(f.options({ richText, emitCatalogRelease: true, checkLocales: ['en'],
+    timeZone: 'Asia/Seoul', configReportSources: true }));
+  const contract = output.output.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source;
+  const viteFile = '.saylo-vite-config.json';
+  const vitePath = path.join(root, viteFile);
+  const viteReport = JSON.parse(await readFile(vitePath, 'utf8'));
+  await writeFile(path.join(root, 'contract.json'), contract);
+  await writeFile(path.join(root, 'project.json'), JSON.stringify({
+    localesDir: 'absent', baseLocale: 'fr', checkLocales: ['fr'], reviews: 'absent.json', richText,
+    requireCompleteTranslations: false, requireReviewedTranslations: false,
+  }));
+  const inputs = ['--config', 'project.json', '--locales-dir', 'locales', '--reviews', 'reviews.json', '--release-format', 'v2'];
+  const initialFiles = await readdir(root);
+  const legacy = checkReleaseBuild(root, ...inputs);
+  assert.equal(legacy.status, 0);
+  assert.equal(legacy.report.configuration, undefined);
+  assert.equal(legacy.report.vite, undefined);
+  const result = checkReleaseBuild(root, ...inputs, '--explain-config', '--vite-report', viteFile);
+  assert.equal(result.status, 0);
+  const { configuration, vite, ...buildCheck } = result.report;
+  assert.deepEqual(buildCheck, legacy.report);
+  assert.equal(vite.status, 'match');
+  assert.equal(vite.sources.requireCompleteTranslations, 'review-policy');
+  assert.deepEqual(configuration.releaseFormat, { value: 'v2', source: 'cli-flag' });
+  assert.equal(configuration.settings.baseLocale, 'ko');
+  assert.deepEqual(configuration.settings.checkLocales, ['en']);
+  assert.equal(configuration.settings.requireReviewedTranslations, true);
+  assert.equal(configuration.checksReviewLedger, true);
+  assert.equal(configuration.sources.localesDir, 'cli-flag');
+  assert.equal(configuration.sources.reviews, 'cli-flag');
+  assert.equal(configuration.sources.richTextSha256, 'project-config');
+  assert.equal(configuration.sources.baseLocale, 'app-contract');
+  assert.equal(configuration.sources.checkLocales, 'app-contract');
+  assert.equal(configuration.sources.requireCompleteTranslations, 'review-policy');
+  assert.ok(!Object.hasOwn(configuration.settings, 'timeZone'));
+  assert.deepEqual(await readdir(root), initialFiles);
+  assert.deepEqual(JSON.parse(await readFile(vitePath, 'utf8')), viteReport);
+  assert.equal(checkReleaseBuild(root, ...inputs, '--vite-report', 'missing.json').report.diagnostics[0].code, 'VITE_REPORT_MISSING');
+  await writeFile(vitePath, JSON.stringify({ format: 'saylo-vite-config/v1', command: viteReport.command, settings: viteReport.settings }));
+  const legacyVite = checkReleaseBuild(root, ...inputs, '--explain-config', '--vite-report', viteFile);
+  assert.equal(legacyVite.status, 0);
+  assert.equal(legacyVite.report.vite.status, 'match');
+  assert.equal(legacyVite.report.vite.sources, null);
+  await writeFile(vitePath, JSON.stringify({ ...viteReport, settings: { ...viteReport.settings, localesDir: null } }));
+  assert.equal(checkReleaseBuild(root, ...inputs, '--vite-report', viteFile).report.vite.status, 'unverified');
+  await writeFile(vitePath, JSON.stringify({ ...viteReport, settings: { ...viteReport.settings, requireReviewedTranslations: false } }));
+  const drift = checkReleaseBuild(root, ...inputs, '--vite-report', viteFile);
+  assert.equal(drift.status, 1);
+  assert.equal(drift.report.outcome, 'blocked');
+  assert.equal(drift.report.vite.status, 'different');
+  assert.deepEqual(drift.report.diagnostics.map(({ code, field }) => [code, field]),
+    [['VITE_SETTING_MISMATCH', 'requireReviewedTranslations']]);
+  assert.ok(!Object.hasOwn(drift.report, 'releaseId'));
+});
+
 test('shared review paths stay relative to the JSON config instead of Vite root', async t => {
   const f = await fixture(t);
   await f.approve();

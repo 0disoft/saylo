@@ -120,6 +120,14 @@ npx saylo doctor --config ./saylo.config.json --vite-report ./.saylo-vite-config
 
 Pass the report at its original location so paths can be compared relative to the Vite root. The report identifies `build` or `serve` and records the configured production policy for either command. `doctor` reads JSON files locally and never loads `vite.config.*`. A weaker Vite policy or a conflicting shared setting fails the check. A stricter Vite policy is informational. Paths outside the Vite root are redacted and marked unverified. The report contains a digest of the rich-text policy and excludes catalog text. Rerun Vite to refresh it after changing the configuration.
 
+Use `configReportSources: true` to write a v2 report with the source of each effective setting. Vite identifies plugin-option values, defaults, the base-locale fallback and completeness implied by review enforcement. Vite sees the final plugin options, so a value copied from shared JSON into those options appears as a plugin option. With only `configReport: true`, Vite continues to write the original v1 report.
+
+```sh
+npx saylo doctor --config ./saylo.config.json --vite-report ./.saylo-vite-config.json --explain-config --json
+```
+
+`--explain-config` adds effective project settings and their sources. It also shows Vite's reported values when a report is supplied. For a v1 report, Vite sources appear as `null` in JSON and as unknown in text output. Project paths in the explanation are relative to the command's working directory. Vite paths are relative to the report's directory.
+
 ## Astro prerendering
 
 Astro needs `getStaticPaths()` to enumerate the locale routes. The page then prepares only the namespaces needed for its first render, serializes a compact boot snapshot, and disposes the build instance in `finally`.

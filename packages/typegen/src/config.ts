@@ -3,7 +3,9 @@ import path from 'node:path';
 import { parseCatalog } from '@0disoft/saylo-core';
 import type { CatalogOptions, ParsedCatalog } from '@0disoft/saylo-core';
 import { baseCatalogsByNamespace, unknownRichTextKeys } from './catalog-validation.js';
-export { describeProjectSettings, viteConfigReportFile, viteConfigReportFormat } from './project-settings.js';
+export { compareViteConfigReport, describeProjectSettings, describeProjectSettingSources, detailedViteConfigReportFormat,
+  viteConfigReportFile, viteConfigReportFormat } from './project-settings.js';
+export type { ProjectSettingField } from './project-settings.js';
 
 export type RichTextPolicies = Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>;
 

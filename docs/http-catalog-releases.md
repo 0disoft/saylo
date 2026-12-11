@@ -35,7 +35,14 @@ saylo-catalog-release check-build --contract dist/saylo-catalogs/contract.json -
 
 `check-build` performs the same input checks as `writeCatalogRelease` and prepares the candidate in memory. It reads local files and writes no release artifacts, approval records, or deployment pointers. The contract supplies the locale, completeness, review, and schema requirements.
 
-Use `--config saylo.config.json` to reuse catalog and policy paths and rich-text rules. Config paths are resolved relative to the config file. Explicit `--locales-dir`, `--reviews`, and `--message-registry` paths override config values and are relative to the working directory. The catalog directory defaults to `locales`. Use `--release-format` for the same format as the writer. The defaults are v1 for ordinary contracts and v3 for managed contracts.
+```sh
+saylo-catalog-release check-build --contract dist/saylo-catalogs/contract.json --config saylo.config.json \
+  --explain-config --vite-report .saylo-vite-config.json
+```
+
+`--explain-config` includes the effective settings, their sources, the release format and whether the check uses a review ledger. Use `--config saylo.config.json` to reuse catalog and policy paths and rich-text rules. Configured paths are relative to the JSON config. Explicit `--locales-dir`, `--reviews`, and `--message-registry` paths override config values and are relative to the working directory. The catalog directory defaults to `locales`. Use `--release-format` for the same format as the writer. The defaults are v1 for ordinary contracts and v3 for managed contracts.
+
+With `--vite-report`, check-build accepts either Vite report version and compares only settings shared with the release writer. Pass the report at its original location so relative paths can be compared. A mismatch or a missing or invalid report blocks the check. Redacted paths are reported as unverified and can be compared locally.
 
 The JSON report uses `saylo-catalog-build-check/v1`. A `ready` outcome exits 0 and reports the predicted `releaseId` and `manifestPath` for the checked inputs. A `blocked` outcome exits 1 and lists diagnostics from the first failing validation stage. Catalog and approval diagnostics include locale, namespace, and message ID when available. Readiness covers the catalog inputs. Writing the candidate and verifying its storage and deployment remain separate steps.
 

@@ -270,9 +270,9 @@ test('the opt-in Vite config report matches a JSON config in a different directo
   await build(completeConfig(root, { ...settings, richText }));
   await assert.rejects(readFile(filename), { code: 'ENOENT' });
 
-  const diagnose = () => {
+  const diagnose = (...args) => {
     const cli = fileURLToPath(new URL('../../typegen/dist/catalog-cli.js', import.meta.url));
-    const result = spawnSync(process.execPath, [cli, 'doctor', '--config', configFile, '--vite-report', filename, '--json'],
+    const result = spawnSync(process.execPath, [cli, 'doctor', '--config', configFile, '--vite-report', filename, '--json', ...args],
       { cwd: root, encoding: 'utf8', windowsHide: true });
     assert.equal(result.stderr, '');
     return [result.status, JSON.parse(result.stdout)];
@@ -281,6 +281,8 @@ test('the opt-in Vite config report matches a JSON config in a different directo
     richText: { demo: { hello: ['link', 'strong'] } } }));
   const source = await readFile(filename, 'utf8');
   const report = JSON.parse(source);
+  assert.equal(report.format, 'saylo-vite-config/v1');
+  assert.equal(Object.hasOwn(report, 'sources'), false);
   assert.equal(report.command, 'build');
   assert.equal(report.settings.localesDir, 'locales');
   assert.equal(report.settings.typegenOutFile, 'generated.d.ts');
@@ -292,12 +294,26 @@ test('the opt-in Vite config report matches a JSON config in a different directo
   assert.equal(matched.vite.status, 'match');
   assert.deepEqual(matched.vite.notes.map(note => note.field), ['requireCompleteTranslations']);
 
-  await build(completeConfig(root, { ...settings, configReport: true, richText, timeZone: 'Asia/Seoul' }));
-  const [failed, changed] = diagnose();
+  await build(completeConfig(root, { ...settings, configReportSources: true, richText, timeZone: 'Asia/Seoul' }));
+  const detailed = JSON.parse(await readFile(filename, 'utf8'));
+  assert.equal(detailed.format, 'saylo-vite-config/v2');
+  assert.equal(detailed.sources.typegenOutFile, 'vite-option');
+  assert.equal(detailed.sources.timeZone, 'vite-option');
+  assert.equal(detailed.sources.initialLocale, 'base-locale');
+  const [failed, changed] = diagnose('--explain-config');
   assert.equal(failed, 1);
   assert.equal(changed.vite.status, 'different');
   assert.deepEqual(changed.diagnostics.map(issue => issue.code), ['VITE_SETTING_MISMATCH']);
   assert.equal(changed.diagnostics[0].field, 'timeZone');
+  assert.equal(changed.configuration.sources.timeZone, 'default');
+  assert.equal(changed.vite.sources.timeZone, 'vite-option');
+  await writeFile(filename, JSON.stringify({ ...detailed, sources: { ...detailed.sources, timeZone: '/private/source' } }));
+  const [invalidStatus, invalid] = diagnose('--explain-config');
+  assert.equal(invalidStatus, 1);
+  assert.equal(invalid.vite.status, 'invalid');
+  assert.ok(!JSON.stringify(invalid).includes('/private/source'));
+  await build(completeConfig(root, { ...settings, configReport: true, richText }));
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).format, 'saylo-vite-config/v1');
 });
 
 test('Vite redacts paths outside its root and preserves unrelated report files', async t => {

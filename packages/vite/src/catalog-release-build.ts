@@ -197,7 +197,7 @@ export async function prepareCatalogRelease(root: string, options: Omit<WriteCat
   const input = { localesDir, contract: structuredClone(contract),
     ...(richText === undefined ? {} : { richText: structuredClone(richText) }),
     ...(reviews === undefined ? {} : { reviews }), ...(messageRegistry === undefined ? {} : { messageRegistry }) };
-  const format = readCatalogReleaseFormat(releaseFormat ?? (input.contract?.messageProject === undefined ? undefined : 'v3'));
+  const format = readCatalogReleaseFormat(releaseFormat ?? undefined, input.contract?.messageProject !== undefined);
   const catalogs = await prepareProfile(root, input);
   return buildReleaseAssets(catalogs, input.contract, format);
 }
