@@ -47,7 +47,9 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
   const unavailableFallback = fallbackLocales.find(locale => !manifestMembership(manifest).locales.has(locale));
   if (unavailableFallback) throw new RangeError(`Fallback locale is outside the manifest: ${unavailableFallback}`);
   const retiredSessions = new Set<string>();
-  const timeZone = new Intl.DateTimeFormat('en', { timeZone: options.timeZone ?? decoded?.timeZone ?? 'UTC' }).resolvedOptions().timeZone;
+  const configuredTimeZone = options.timeZone;
+  const timeZone = decoded && configuredTimeZone == null ? decoded.timeZone
+    : new Intl.DateTimeFormat('en', { timeZone: configuredTimeZone ?? 'UTC' }).resolvedOptions().timeZone;
   if (decoded && timeZone !== decoded.timeZone) throw new CatalogLoadError('INVALID_BOOT', 'Configured timeZone differs from the SSR boot snapshot.');
   const timeoutMs = timeoutDuration(options.requestTimeoutMs);
   let desiredLocale = canonicalLocale(decoded?.locale ?? options.locale!);
@@ -83,6 +85,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
   let signature = boot.signature;
   let committedManifest = manifest;
   let committedOutcomes = initialKeys.map(key => initial.get(keyId(key))!);
+  let initialBoot = decoded;
   let generation = 0;
   let staleRetries = 0;
   let disposed = false;
@@ -205,6 +208,8 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
       staleRetries = 0;
       committedManifest = manifest;
       committedOutcomes = outcomes;
+      // Catalog stamps can change even when the rendered snapshot stays the same.
+      initialBoot = undefined;
       publish(snapshot, unchanged ? undefined : candidate.signature);
       loader.trim();
     } catch (error) {
@@ -255,6 +260,7 @@ export function createI18n<S extends Schema = Schema>(options: CreateI18nOptions
     getServerSnapshot: () => boot.snapshot,
     getBootSnapshot() {
       const current = snapshots.getSnapshot();
+      if (initialBoot && current === boot.snapshot) return initialBoot;
       return createBootSnapshot({ manifest: committedManifest, locale: current.locale, timeZone,
         stateRevision: current.stateRevision, loadedNamespaces: current.loadedNamespaces, fallbackLocales,
         catalogOutcomes: committedOutcomes, ...(current.pseudoLocale ? { pseudoLocale: current.pseudoLocale } : {}) });

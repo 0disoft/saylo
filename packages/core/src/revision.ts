@@ -255,9 +255,12 @@ function connectRevision<S extends Schema>(i18n: PrefetchingI18n<S>, revision: C
     getRevisionBootSnapshot() {
       const snapshot = i18n.getBootSnapshot();
       const names = new Set(snapshot.loadedNamespaces);
-      const catalogs: readonly CatalogMetadata[] = snapshot.manifest.catalogs.filter(row => names.has(row.key.namespace));
+      const { manifest } = snapshot;
+      if (names.size === manifest.availableNamespaces.length && manifest.catalogs.every(row => names.has(row.key.namespace)))
+        return revisionBoot(revision.releaseId, revision.contractId, snapshot, available);
+      const catalogs: readonly CatalogMetadata[] = manifest.catalogs.filter(row => names.has(row.key.namespace));
       return revisionBoot(revision.releaseId, revision.contractId, createBootSnapshot({ ...snapshot,
-        manifest: { ...snapshot.manifest, availableNamespaces: snapshot.loadedNamespaces, catalogs } }), available);
+        manifest: { ...manifest, availableNamespaces: snapshot.loadedNamespaces, catalogs } }), available);
     },
   });
 }

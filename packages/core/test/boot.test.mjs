@@ -450,6 +450,29 @@ test('boot snapshot validation resolves the timezone once without constructing a
   assert.equal(format.mock.callCount(), 1);
 });
 
+test('SSR boot reuses its validated seed until the catalog metadata is refreshed', async t => {
+  const { source } = fixture();
+  let registryRevision = 0;
+  const catalogSource = { ...source, readManifest: () => ({ ...source.readManifest(), registryRevision }) };
+  const format = t.mock.method(Intl, 'DateTimeFormat');
+  const server = await createServerI18n({ catalogSource, locale: 'en', initialNamespaces: ['demo'], timeZone: 'Asia/Seoul' });
+  t.after(() => server.dispose());
+  const callsAfterPreparation = format.mock.callCount();
+  const initial = server.getBootSnapshot();
+  assert.equal(initial.timeZone, 'Asia/Seoul');
+  assert.equal(initial.manifest.registryRevision, 0);
+  assert.equal(callsAfterPreparation, 2);
+  assert.equal(format.mock.callCount(), callsAfterPreparation);
+  format.mock.restore();
+
+  const render = server.getSnapshot();
+  registryRevision = 1;
+  await server.refresh();
+  assert.equal(server.getSnapshot(), render);
+  assert.equal(server.getBootSnapshot().manifest.registryRevision, 1);
+  assert.equal(initial.manifest.registryRevision, 0);
+});
+
 test('boot snapshot rejects incompatible catalogs from a configured fallback locale', () => {
   const f = fixture();
   const base = f.outcome('ko', 'demo');
