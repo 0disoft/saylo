@@ -328,6 +328,41 @@ Use `--verification-route-concurrency <1-32>` to overlap route checks within eac
 
 Node applications can use the same check with `verifyCatalogDeployment(receipt, targets, options)` from `@0disoft/saylo-vite/catalog-promotion`.
 
+### Generate SSR verification targets from build contracts
+
+Merge your build contracts and route catalog scopes with the URLs that your deployment exposes. Save the following map as `deployment-map.json`.
+
+```json
+{
+  "format": "saylo-catalog-deployment-map/v1",
+  "apps": [
+    {
+      "id": "storefront",
+      "contract": "dist/saylo-catalogs/contract.json",
+      "releaseFormat": "v3",
+      "origin": "https://shop.example.com",
+      "pointerUrl": "https://cdn.example.com/store/current.json",
+      "routeCatalogScopes": { "shared": ["common"], "routes": { "/products": ["products"] } },
+      "routes": [
+        { "routeId": "/products", "path": "/en/products?__saylo_audit=1", "locale": "en" },
+        { "routeId": "/products", "path": "/ko/products?__saylo_audit=1", "locale": "ko" }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+npx --no-install saylo-catalog-release create-deployment-targets --deployment-map deployment-map.json > deployment-targets.json
+npx --no-install saylo-catalog-release verify-deployment --receipt applied.json --endpoints deployment-targets.json
+```
+
+File references are relative to the map. Set `releaseFormat` to the format actually deployed. The generator derives the v3 contract ID from the build and omits it for v1 or v2. The locale defaults to the build contract's initial locale. Route IDs match your application scopes, including framework-specific route group names. Supply an explicit empty array for a route that uses only shared namespaces. Each request path can include the query your server expects.
+
+You can replace `routeCatalogScopes` with `"routeRecommendations": "route-recommendations.json"` to use the suggested scopes from [route analysis](../packages/vite/README.md#route-catalog-scopes--prefetch). Use this when the deployed build uses those scopes. Only mapped routes must be ready in the report. Generation rejects unknown route IDs, locales or namespaces and does not contact either origin. Run the verifier after deployment to check the actual response.
+
+Node callers can pass objects containing the contract and scope data to `createCatalogDeploymentTargets(apps)` from `@0disoft/saylo-vite/catalog-promotion`. The result uses the same `saylo-catalog-deployment-targets/v1` format as a manually written file.
+
 ### Verify a static site and its SSR catalog from a separate CI job
 
 Install `@0disoft/saylo-vite` in the verification job and bring the trusted build evidence, applied catalog receipt, and SSR target list. The site URL must be an HTTP(S) origin and match the origin in the build evidence. SSR targets can run on other origins. [Generate build evidence with the Astro starter](../examples/astro-starter/README.md#verify-the-site-and-ssr-catalog-together)

@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { decodeBootSnapshot, decodeRevisionBootSnapshot } from '@0disoft/saylo-core/runtime';
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
-import { applyCatalogPromotion, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
+import { applyCatalogPromotion, createCatalogDeploymentTargets, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
   readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
+import { routeCatalogScopes } from './src/lib/catalog-route-scopes.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const { values } = parseArgs({ options: {
@@ -230,12 +231,14 @@ try {
     assert.equal(await check('/', 'en', 'A', a), aSession);
     const receipt = await applyCatalogPromotion(promotion, plan);
     assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
-    const audit = await verifyCatalogDeployment(receipt, { format: 'saylo-catalog-deployment-targets/v1', targets: [{
-      id: 'sveltekit', pointerUrl: process.env.SAYLO_CATALOG_RELEASE_POINTER, routes: [
-        { url: appOrigin + '/?locale=ko&__saylo_audit=1', locale: 'ko', namespaces: ['demo'] },
-        { url: appOrigin + '/about?locale=en&__saylo_audit=1', locale: 'en', namespaces: ['about', 'demo'] },
+    const endpoints = createCatalogDeploymentTargets([{
+      id: 'sveltekit', origin: appOrigin, pointerUrl: process.env.SAYLO_CATALOG_RELEASE_POINTER, contract, releaseFormat,
+      routeCatalogScopes, routes: [
+        { routeId: '/(saylo)', path: '/?locale=ko&__saylo_audit=1', locale: 'ko' },
+        { routeId: '/(saylo)/about', path: '/about?locale=en&__saylo_audit=1', locale: 'en' },
       ],
-    }] });
+    }]);
+    const audit = await verifyCatalogDeployment(receipt, endpoints);
     assert.equal(audit.outcome, 'verified', JSON.stringify(audit));
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));
     assert.equal(await check('/about', 'en', 'A', a), aSession);

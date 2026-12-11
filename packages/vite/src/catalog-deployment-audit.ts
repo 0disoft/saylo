@@ -3,6 +3,8 @@ import { CatalogLoadError, decodeBootSnapshot, decodeRevisionBootSnapshot, encod
 import type { CatalogRevision, CatalogSource } from '@0disoft/saylo-core/runtime';
 import { assertPointer, assertPromotionManifest } from './catalog-promotion-pointer.js';
 import type { CatalogPromotionReceipt, CatalogRolloutReceipt } from './catalog-promotion.js';
+import { deploymentTargetsDocument, readDeploymentHttpUrl, readDeploymentTargets } from './catalog-deployment-targets.js';
+import type { CatalogDeploymentRoute, CatalogDeploymentTarget, CatalogDeploymentTargets } from './catalog-deployment-targets.js';
 import { readTransitionContractIds, validateCatalogTransitionReceipt } from './catalog-transition-plan.js';
 import type { CatalogTransitionReceipt } from './catalog-transition-plan.js';
 import { releaseManifestDigest, releaseManifestPath, SHA256 } from './catalog-release-layout.js';
@@ -11,24 +13,6 @@ import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-docume
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
 import { timeoutDuration } from './scheduling.js';
-
-export interface CatalogDeploymentTargets {
-  readonly format: 'saylo-catalog-deployment-targets/v1';
-  readonly targets: readonly CatalogDeploymentTarget[];
-}
-
-export interface CatalogDeploymentTarget {
-  readonly id: string;
-  readonly pointerUrl: string;
-  readonly contractId?: string;
-  readonly routes: readonly CatalogDeploymentRoute[];
-}
-
-export interface CatalogDeploymentRoute {
-  readonly url: string;
-  readonly locale: string;
-  readonly namespaces: readonly string[];
-}
 
 export interface CatalogDeploymentVerificationOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -87,7 +71,6 @@ export interface CatalogDeploymentVerificationReport {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-const hasOnly = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const error = (code: string, message: string) => new CatalogLoadError(code, message);
 
@@ -95,13 +78,6 @@ class DeploymentHttpStatusError extends CatalogLoadError {
   constructor(readonly httpStatus: number) {
     super('CATALOG_HTTP_STATUS', 'Deployment endpoint returned HTTP ' + httpStatus + '.');
   }
-}
-
-function httpUrl(value: unknown) {
-  const url = typeof value === 'string' ? URL.parse(value) : null;
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash)
-    throw new TypeError('Expected an absolute HTTP(S) URL without credentials or a fragment.');
-  return url;
 }
 
 function immutableAddress(url: URL) {
@@ -137,38 +113,6 @@ function receiptExpected(receipt: Receipt) {
   }
   return { manifest, releaseId: releaseManifestDigest(manifest)!, pointerRevision: receipt.current.revision!,
     ...(contractIds ? { contractIds } : {}) };
-}
-
-function readTargets(input: CatalogDeploymentTargets, contractIds: readonly string[] | undefined) {
-  if (!isRecord(input) || !hasOnly(input, ['format', 'targets']) || input.format !== 'saylo-catalog-deployment-targets/v1' ||
-      !Array.isArray(input.targets) || input.targets.length === 0)
-    throw new TypeError('Expected saylo-catalog-deployment-targets/v1 with at least one target.');
-  const ids = new Set<string>();
-  return Array.from(input.targets, (target: unknown) => {
-    if (!isRecord(target) || !hasOnly(target, ['id', 'pointerUrl', 'contractId', 'routes']) || !text(target.id) ||
-        ids.has(target.id) || !Array.isArray(target.routes) || target.routes.length === 0)
-      throw new TypeError('Each target needs a unique id, a pointer and at least one route.');
-    ids.add(target.id);
-    const { contractId } = target;
-    if ((contractId !== undefined && (typeof contractId !== 'string' || !SHA256.test(contractId))) ||
-        (contractIds && (contractId === undefined || !contractIds.includes(contractId))))
-      throw new TypeError('Target contractId must identify an app in the receipt for a coordinated deployment.');
-    const urls = new Set<string>();
-    const routes = Array.from(target.routes, (route: unknown) => {
-      if (!isRecord(route) || !hasOnly(route, ['url', 'locale', 'namespaces']) || !text(route.locale) ||
-          Intl.getCanonicalLocales(route.locale)[0] !== route.locale || !Array.isArray(route.namespaces) || !route.namespaces.length)
-        throw new TypeError('Each route needs a URL, a canonical locale and at least one namespace.');
-      const { namespaces } = route;
-      if (!Array.from(namespaces).every(name => text(name) && name !== '.' && name !== '..' && !/[:/\\\x00-\x1f]/.test(name)) ||
-          new Set(namespaces).size !== namespaces.length)
-        throw new TypeError('Route namespaces must be valid and distinct.');
-      const url = httpUrl(route.url);
-      if (urls.has(url.href)) throw new TypeError('Target route URLs must be distinct.');
-      urls.add(url.href);
-      return { url, locale: route.locale, namespaces: [...namespaces].sort() as string[] };
-    });
-    return { id: target.id, pointerUrl: httpUrl(target.pointerUrl), contractId, routes };
-  });
 }
 
 function networkFor(options: CatalogDeploymentVerificationOptions) {
@@ -267,7 +211,7 @@ async function matchBoot(source: CatalogSource, snapshot: ReturnType<typeof deco
   return true;
 }
 
-async function auditTarget(target: ReturnType<typeof readTargets>[number], expected: ReturnType<typeof receiptExpected>,
+async function auditTarget(target: ReturnType<typeof readDeploymentTargets>[number], expected: ReturnType<typeof receiptExpected>,
   probe: ReturnType<ReturnType<typeof networkFor>>, routeConcurrency: number): Promise<TargetVerification> {
   const { id, pointerUrl, contractId } = target;
   const started = performance.now();
@@ -294,7 +238,7 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
       if (!isRecord(payload) || (payload.manifestUrl !== null && typeof payload.manifestUrl !== 'string') ||
           typeof payload.boot !== 'string')
         throw error('CATALOG_BOOT_RESPONSE', 'Expected a manifestUrl and serialized Saylo boot.');
-      const address = payload.manifestUrl === null ? null : immutableAddress(httpUrl(payload.manifestUrl));
+      const address = payload.manifestUrl === null ? null : immutableAddress(readDeploymentHttpUrl(payload.manifestUrl));
       const { snapshot, revision: revisionBoot } = decodeRouteBoot(payload.boot);
       observed = { manifestUrl: address?.manifestUrl ?? null, releaseId: address?.releaseId ?? null,
         ...(revisionBoot ? { bootReleaseId: revisionBoot.releaseId, contractId: revisionBoot.contractId } : {}),
@@ -333,17 +277,14 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
 
 function deploymentEvidence(receipt: Receipt, input: CatalogDeploymentTargets) {
   const expected = receiptExpected(receipt);
-  return { expected, targets: readTargets(input, expected.contractIds) };
+  return { expected, targets: readDeploymentTargets(input, expected.contractIds) };
 }
 
 /** Validate receipt and targets and describe the expected deployment without contacting its endpoints. */
 export function describeCatalogDeployment(receipt: Receipt, input: CatalogDeploymentTargets):
   { readonly expected: CatalogDeploymentVerificationReport['expected']; readonly targets: readonly CatalogDeploymentTarget[] } {
   const { expected, targets } = deploymentEvidence(receipt, input);
-  return { expected, targets: targets.map(({ id, pointerUrl, contractId, routes }) => ({
-    id, pointerUrl: pointerUrl.href, ...(contractId === undefined ? {} : { contractId }),
-    routes: routes.map(({ url, locale, namespaces }) => ({ url: url.href, locale, namespaces })),
-  })) };
+  return { expected, targets: deploymentTargetsDocument(targets).targets };
 }
 
 /** Compare applied receipt evidence with live, read-only deployment observations. */

@@ -6,10 +6,10 @@ import { CatalogError, CatalogLoadError } from '@0disoft/saylo-core';
 import { compareViteConfigReport, loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import { TranslationReviewError } from '@0disoft/saylo-typegen/review-check';
 import { parseDeploymentRouteConcurrency } from './catalog-deployment-audit.js';
-import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
+import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createCatalogDeploymentTargets, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
-import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
+import type { CatalogDeploymentApp, CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
   CatalogTransitionOptions } from './catalog-promotion.js';
 import { CatalogRevisionProfileError, prepareCatalogRelease, prepareCatalogRevision } from './catalog-release-build.js';
 import type { CatalogRevisionProfileInput } from './catalog-release-build.js';
@@ -20,6 +20,7 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
+       saylo-catalog-release create-deployment-targets --deployment-map <file.json>
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
@@ -50,6 +51,8 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --profiles <file.json>                            Revision build inputs with check-build, or policy inputs for rollout commands.
   --current-profiles <file.json>                    Optional policy inputs for the active root during a transition.
   --transition <file.json>                          Transition intent or fresh traffic confirmations.
+  create-deployment-targets --deployment-map <file.json>
+                                                    Print SSR audit targets from build contracts and explicit route mappings.
   verify-deployment --receipt <file.json> --endpoints <file.json>
                                                     Compare an applied receipt with live pointers and route boot data.
   verify-site-deployment --help                     Plan or verify a live site and its SSR catalog from build evidence.
@@ -195,7 +198,35 @@ async function readProfiles(file: string, minimum = 2): Promise<CatalogPromotion
   }));
 }
 
+async function createDeploymentTargets(args: readonly string[]) {
+  const { values } = parseArgs({ args: [...args], options: {
+    'deployment-map': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  } });
+  if (values.help) {
+    console.log('Usage: saylo-catalog-release create-deployment-targets --deployment-map <file.json>\n' +
+      'Reads saylo-catalog-deployment-map/v1 and prints targets for verify-deployment. File references are relative to the map.');
+    return;
+  }
+  const filename = values['deployment-map'];
+  if (!filename?.trim()) throw new TypeError('create-deployment-targets requires --deployment-map.');
+  const data = await readJson(filename) as { format?: unknown; apps?: unknown } | null;
+  if (data?.format !== 'saylo-catalog-deployment-map/v1' || Object.keys(data).length !== 2 || !Array.isArray(data.apps) || !data.apps.length)
+    throw new TypeError('Expected saylo-catalog-deployment-map/v1 with at least one app.');
+  const root = path.dirname(path.resolve(filename));
+  const apps = await Promise.all(data.apps.map(async (item: unknown) => {
+    const entry = item as Record<string, unknown> | null;
+    if (!entry || typeof entry.contract !== 'string' || !entry.contract.trim() ||
+        (entry.routeRecommendations !== undefined && (typeof entry.routeRecommendations !== 'string' || !entry.routeRecommendations.trim())))
+      throw new TypeError('Each deployment app needs a contract file and optional route recommendations file.');
+    const [contract, routeRecommendations] = await Promise.all([readJson(path.resolve(root, entry.contract)),
+      typeof entry.routeRecommendations === 'string' ? readJson(path.resolve(root, entry.routeRecommendations)) : undefined]);
+    return { ...entry, contract, ...(entry.routeRecommendations === undefined ? {} : { routeRecommendations }) } as CatalogDeploymentApp;
+  }));
+  console.log(JSON.stringify(createCatalogDeploymentTargets(apps)));
+}
+
 async function main(args: readonly string[]) {
+  if (args[0] === 'create-deployment-targets') { await createDeploymentTargets(args.slice(1)); return; }
   if (args[0] === 'verify-site-deployment') {
     const { runSiteDeploymentCli } = await import('./site-deployment/deployment-cli.mjs');
     process.exitCode = await runSiteDeploymentCli(args.slice(1));

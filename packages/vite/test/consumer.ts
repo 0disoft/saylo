@@ -6,8 +6,9 @@ import { createHttpCatalogDeployment } from '@0disoft/saylo-vite/http';
 import type { CatalogReleaseContract, HttpCatalogActivationReadLimits } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import type { HttpCatalogActivationMetrics } from '@0disoft/saylo-vite/http-server';
-import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, planCatalogRollout, planCatalogRetention } from '@0disoft/saylo-vite/catalog-promotion';
-import type { CatalogPromotionReadLimits, CatalogPromotionStore, CatalogPromotionVerificationReport,
+import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, createCatalogDeploymentTargets,
+  planCatalogRollout, planCatalogRetention, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
+import type { CatalogDeploymentApp, CatalogPromotionReceipt, CatalogPromotionReadLimits, CatalogPromotionStore, CatalogPromotionVerificationReport,
   CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
@@ -16,6 +17,11 @@ import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:sa
 saylo({ localesDir: './locales', baseLocale: 'ko', astRuntime: true, requireCompleteTranslations: true, typegen: { outFile: 'generated.d.ts' } });
 saylo({ localesDir: './locales', baseLocale: 'ko', maxCachedCatalogs: 32 });
 declare const contract: CatalogReleaseContract;
+declare const receipt: CatalogPromotionReceipt;
+const deploymentApp: CatalogDeploymentApp = { id: 'demo', contract, releaseFormat: 'v3',
+  origin: 'https://app.example', pointerUrl: 'https://catalog.example/current.json',
+  routeCatalogScopes: { routes: { '/demo': ['demo'] } }, routes: [{ routeId: '/demo', path: '/ko/demo?__saylo_audit=1', locale: 'ko' }] };
+void verifyCatalogDeployment(receipt, createCatalogDeploymentTargets([deploymentApp]));
 const revisionInputs: PrepareCatalogRevisionOptions = { profiles: [
   { localesDir: 'locales', contract }, { localesDir: 'next-locales', contract: { ...contract, initialLocale: 'fr' } },
 ] };

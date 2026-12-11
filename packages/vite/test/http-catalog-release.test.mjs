@@ -16,9 +16,9 @@ import { prepareRequestBoot, validateCatalogManifest } from '@0disoft/saylo-core
 import { connectHttpCatalogRevision, createHttpCatalogDeployment, openHttpCatalogRelease, openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createHttpCatalogPointer } from '@0disoft/saylo-vite/http-server';
 import { build } from 'vite';
-import saylo, { CatalogRevisionProfileError, prepareCatalogRevision, writeCatalogRelease, writeCatalogRevision } from '../dist/index.js';
+import saylo, { CatalogRevisionProfileError, inspectRouteCatalogScopes, prepareCatalogRevision, writeCatalogRelease, writeCatalogRevision } from '../dist/index.js';
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing,
-  createFileCatalogPromotionStore, getCatalogRevisionContractId, planCatalogTransition, planCatalogTransitionRollback,
+  createCatalogDeploymentTargets, createFileCatalogPromotionStore, getCatalogRevisionContractId, planCatalogTransition, planCatalogTransitionRollback,
   planCatalogPromotion, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogRetention, readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
 import { verifyCatalogPairs } from '../dist/catalog-release-preflight.js';
@@ -1209,6 +1209,75 @@ async function listenOnLoopback(t, handle) {
   return 'http://127.0.0.1:' + server.address().port + '/';
 }
 
+test('deployment target generation maps configured scopes and ready source recommendations into the existing format', async t => {
+  const f = await fixture(t);
+  const save = (file, value) => writeFile(path.join(f.root, file), JSON.stringify(value));
+  await writeFile(path.join(f.root, 'about.ts'), "store.t('help:label');");
+  await writeFile(path.join(f.root, 'dynamic.ts'), 'import(runtimeModule);');
+  const recommendations = await inspectRouteCatalogScopes({ root: f.root, localesDir: 'locales', baseLocale: 'ko',
+    includeKeys: { from: ['about.ts', 'dynamic.ts'] }, routeEntries: { format: 'saylo-route-catalog-entries/v1',
+      routes: { '/about': ['about.ts'], '/dynamic': ['dynamic.ts'] },
+      configuredScopes: { shared: ['demo'], routes: {} } },
+  });
+  assert.equal(recommendations.blocked, true);
+  const mapped = { id: 'shop', contract: f.contract, releaseFormat: 'v3', origin: 'https://shop.example.invalid',
+    pointerUrl: 'https://cdn.example.invalid/store/current.json', routeRecommendations: recommendations,
+    routes: [{ routeId: '/about', path: '/en/about?__saylo_audit=1' }, { routeId: '/about', path: '/ko/about?__saylo_audit=1', locale: 'ko' }] };
+  const legacy = { id: 'legacy', contract: f.contract, releaseFormat: 'v2', origin: 'https://legacy.example.invalid/',
+    pointerUrl: 'https://cdn.example.invalid/legacy/current.json', routeCatalogScopes: { shared: ['demo'], routes: { '/(layout)': ['help', 'demo'] } },
+    routes: [{ routeId: '/(layout)', path: '/probe' }] };
+  const expected = { format: 'saylo-catalog-deployment-targets/v1', targets: [
+    { id: 'shop', pointerUrl: mapped.pointerUrl, contractId: getCatalogRevisionContractId(f.contract), routes: [
+      { url: 'https://shop.example.invalid/en/about?__saylo_audit=1', locale: 'en', namespaces: ['demo', 'help'] },
+      { url: 'https://shop.example.invalid/ko/about?__saylo_audit=1', locale: 'ko', namespaces: ['demo', 'help'] },
+    ] },
+    { id: 'legacy', pointerUrl: legacy.pointerUrl, routes: [{ url: 'https://legacy.example.invalid/probe', locale: 'en', namespaces: ['demo', 'help'] }] },
+  ] };
+  const v3 = f.assets(await f.config(true, 'v3')).find(asset => asset.fileName.endsWith('/manifest.json'));
+  assert.equal(JSON.parse(v3.source).profiles[0].contractId, expected.targets[0].contractId);
+  assert.deepEqual(createCatalogDeploymentTargets([mapped, legacy]), expected);
+  await mkdir(path.join(f.root, 'maps'));
+  await save('contract.json', f.contract);
+  await save('maps/recommendations.json', recommendations);
+  await save('maps/map.json', { format: 'saylo-catalog-deployment-map/v1', apps: [
+    { ...mapped, contract: '../contract.json', routeRecommendations: 'recommendations.json' },
+    { ...legacy, contract: '../contract.json' },
+  ] });
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const args = [cli, 'create-deployment-targets', '--deployment-map', path.join(f.root, 'maps/map.json')];
+  const before = await readdir(f.root, { recursive: true });
+  const result = await promisify(execFile)(process.execPath, args, { cwd: os.tmpdir(), windowsHide: true });
+  assert.equal(result.stderr, '');
+  assert.deepEqual(JSON.parse(result.stdout), expected);
+  assert.deepEqual(await readdir(f.root, { recursive: true }), before);
+});
+
+test('deployment target generation rejects ambiguous scopes, malformed contracts and unmapped requests', async t => {
+  const f = await fixture(t);
+  const app = { id: 'app', contract: f.contract, releaseFormat: 'v1', origin: 'https://app.example.invalid',
+    pointerUrl: 'https://cdn.example.invalid/current.json',
+    routeCatalogScopes: { shared: ['demo'], routes: { '/home': [] } },
+    routes: [{ routeId: '/home', path: '/home' }] };
+  const route = overrides => [{ ...app.routes[0], ...overrides }];
+  for (const [overrides, issue] of [
+    [{ origin: 'https://app.example.invalid/subpath' }, /only scheme/],
+    [{ pointerUrl: 'https://user@cdn.example.invalid/current.json' }, /without credentials/],
+    [{ releaseFormat: undefined }, /explicit releaseFormat/],
+    [{ contract: { ...app.contract, initialLocale: 'fr' } }, /build-emitted/],
+    [{ routes: route({ routeId: '/typo' }) }, /no explicit catalog scope/],
+    [{ routes: route({ locale: 'fr' }) }, /locale absent/],
+    [{ routes: route({ path: '//elsewhere.invalid' }) }, /origin-relative path/],
+    [{ routes: route({ path: '/home#fragment' }) }, /without a fragment/],
+    [{ routes: [...app.routes, { routeId: '/home', path: '/nested/../home' }] }, /URLs must be distinct/],
+    [{ routeCatalogScopes: { routes: { '/home': ['missing'] } } }, /namespaces absent/],
+    [{ routeRecommendations: {} }, /exactly one/],
+    [{ routeCatalogScopes: undefined, routeRecommendations: {
+      format: 'saylo-route-catalog-recommendations/v1', baseLocale: 'ko', routes: [{ routeId: '/home', status: 'needs-review' }],
+    } }, /needs review/],
+  ]) assert.throws(() => createCatalogDeploymentTargets([{ ...app, ...overrides }]), issue);
+  assert.throws(() => createCatalogDeploymentTargets([app, app]), /unique id/);
+});
+
 test('deployment verification separates a stale pointer, stale route and wrong boot content across v3 apps', async t => {
   const f = await rolloutFixture(t);
   const [oldId, newId] = f.profiles.map(profile => getCatalogRevisionContractId(profile.contract));
@@ -1241,11 +1310,12 @@ test('deployment verification separates a stale pointer, stale route and wrong b
     const result = await prepareRequestBoot({ revision, catalogSource, locale: 'en', catalogNamespacesForRoute: () => namespaces });
     return { manifestUrl, boot: result.boot };
   }
-  const target = (id, contractId, namespaces) => ({ id, contractId, pointerUrl: url(id + '/current.json'),
-    routes: [{ url: url(id + '/home'), locale: 'en', namespaces }] });
-  const manifest = { format: 'saylo-catalog-deployment-targets/v1', targets: [
-    target('east', oldId, ['demo', 'help']), target('west', newId, ['demo']),
-  ] };
+  const target = (id, contract, namespaces) => ({ id, contract, releaseFormat: 'v3', origin, pointerUrl: url(id + '/current.json'),
+    routeCatalogScopes: { routes: { '/home': namespaces } },
+    routes: [{ routeId: '/home', path: '/' + id + '/home', locale: 'en' }] });
+  const manifest = createCatalogDeploymentTargets([
+    target('east', f.profiles[0].contract, ['demo', 'help']), target('west', f.profiles[1].contract, ['demo']),
+  ]);
   const pointAt = (id, release) => responses.set('/' + id + '/current.json', { manifest: '/' + release.manifestPath });
   const oldWest = await boot(bridge.manifestPath, newId);
   pointAt('east', bridge);
@@ -1253,7 +1323,7 @@ test('deployment verification separates a stale pointer, stale route and wrong b
   responses.set('/east/home', await boot(bridge.manifestPath, oldId, ['demo', 'help']));
   responses.set('/west/home', oldWest);
   assert.equal((await verifyCatalogDeployment(transition, manifest)).outcome, 'verified', 'Transition receipts accept their applied contract set.');
-  await assert.rejects(verifyCatalogDeployment(rollout, { ...manifest, targets: [target('east', '0'.repeat(64), ['demo'])] }),
+  await assert.rejects(verifyCatalogDeployment(rollout, { ...manifest, targets: [{ ...manifest.targets[0], contractId: '0'.repeat(64) }] }),
     /contractId must identify an app/);
   await assert.rejects(verifyCatalogDeployment({ ...rollout, current: transition.current }, manifest), /does not match its applied root/);
 

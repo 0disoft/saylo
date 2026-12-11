@@ -1,16 +1,15 @@
-import { createHash } from 'node:crypto';
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import type { CatalogSource } from '@0disoft/saylo-core';
 import { validateBuildCatalogs } from './build-validation.js';
 import type { CatalogFile } from './catalog-files.js';
-import { CONTRACT_FORMAT } from './catalog-release.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
+import { getCatalogRevisionContractId, getPromotionContractId as contractId } from './catalog-contract-id.js';
 import { readCheckLocales } from './complete-translations.js';
 import { readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { selectMessageProject } from './catalog-release-build.js';
 import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import { openHttpCatalogRelease } from './http-catalog-runtime.js';
-import { catalogContractIdentity, isRevisionDocument, readRevisionProfiles } from './catalog-revision-document.js';
+import { isRevisionDocument, readRevisionProfiles } from './catalog-revision-document.js';
 import { openRevisionPayload } from './http-catalog-revision.js';
 import { releaseManifestDigest } from './catalog-release-layout.js';
 import { timeoutDuration } from './scheduling.js';
@@ -35,8 +34,11 @@ export type { CatalogTransitionIntent, CatalogTransitionPlan, CatalogTransitionR
 export { collectFileCatalogStorageListing, collectS3CatalogStorageListing } from './catalog-storage-listing.js';
 export type { S3CatalogStorageListingOptions, S3CatalogStoragePage } from './catalog-storage-listing.js';
 export { describeCatalogDeployment, verifyCatalogDeployment } from './catalog-deployment-audit.js';
-export type { CatalogDeploymentRoute, CatalogDeploymentTarget, CatalogDeploymentTargets, CatalogDeploymentVerificationOptions,
-  CatalogDeploymentVerificationReport } from './catalog-deployment-audit.js';
+export { createCatalogDeploymentTargets } from './catalog-deployment-targets.js';
+export { getCatalogRevisionContractId } from './catalog-contract-id.js';
+export type { CatalogDeploymentApp, CatalogDeploymentRouteMapping, CatalogDeploymentRoute, CatalogDeploymentTarget,
+  CatalogDeploymentTargets } from './catalog-deployment-targets.js';
+export type { CatalogDeploymentVerificationOptions, CatalogDeploymentVerificationReport } from './catalog-deployment-audit.js';
 
 export interface CatalogPromotionPlan {
   readonly format: 'saylo-catalog-promotion/v1';
@@ -98,20 +100,6 @@ export interface CatalogTransitionOptions extends PromotionStoreOptions {
 }
 
 const origin = 'https://saylo-catalog.invalid/';
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
-
-function contractId(contract: CatalogReleaseContract): string {
-  if (contract?.format !== CONTRACT_FORMAT || typeof contract.requireCompleteTranslations !== 'boolean' ||
-      typeof contract.requireReviewedTranslations !== 'boolean') throw new TypeError('Invalid app catalog contract.');
-  return digest(JSON.stringify([contract.format, contract.baseLocale, contract.initialLocale, contract.locales,
-    contract.schemas, contract.selectedKeys, contract.requireCompleteTranslations, contract.requireReviewedTranslations, contract.checkLocales, ...(contract.messageProject ? [contract.messageProject] : [])]));
-}
-
-/** Return the ID of this app contract as encoded in a v3 release root. */
-export function getCatalogRevisionContractId(contract: CatalogReleaseContract): string {
-  contractId(contract);
-  return digest(catalogContractIdentity(contract));
-}
 
 function prepareRollout(inputs: readonly CatalogPromotionProfile[]) {
   if (!Array.isArray(inputs) || inputs.length < 2)
@@ -136,7 +124,7 @@ async function verifyCandidate(options: PromotionStoreOptions, manifest: string,
       const { payload } = await attempt.verified(manifest, releaseId, attempt.root);
       assertCandidateProfiles(payload, contractIds);
       for (const profile of profiles) {
-        const id = digest(catalogContractIdentity(profile.contract));
+        const id = getCatalogRevisionContractId(profile.contract);
         await attempt.profile(id, async (stats, stage) => {
           if (profile.contract.requireReviewedTranslations && !profile.reviews?.trim())
             throw new TypeError('This catalog contract requires a review ledger.');
