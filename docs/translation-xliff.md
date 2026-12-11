@@ -61,6 +61,21 @@ Set `PLAN_ID` to the preview's `planId`. The opt-in profile reads file-level not
 
 For a batch entry, set `"xliffProfile": "crowdin"` alongside `"xliffCheckpoint"`. A checkpointed review can resume an interrupted apply while the returned document and its export checkpoint still match the reviewed inputs. See [local batch review](./local-review.md#review-a-batch-of-translation-workfiles).
 
+#### Check a returned file before import
+
+```sh
+saylo crowdin-check --file returned.xliff --xliff-checkpoint outgoing/work-fr.checkpoint.json --json
+```
+
+Use the corresponding checkpoint from a single-file export or a [translation handoff](translation-review-report.md#create-a-translation-handoff). The command can run outside the project and reads only the two files. The `saylo-crowdin-return/v1` report records their SHA-256 hashes and lists each expected unit by catalog key.
+
+- `pending` includes absent targets and drafts in the normalized `initial` state. Target shape is reported as `absent`, `empty`, or `text`.
+- `source-copy` is a completed-looking target that matches the source and will be skipped by the existing Crowdin import profile. A target that already matched the source at export can still be `completed`.
+- `completed` includes explicit empty targets with a completion state. The summary counts empty targets and completed empty targets separately.
+- `missing`, `invalid` and `source-changed` identify blocked units. Extra and duplicate unit IDs appear in diagnostics. The report collects these issues across a matched pair.
+
+Exit 0 means the pair passes the Crowdin exchange checks, including when some units are pending or skipped. Exit 1 indicates blocking diagnostics, including a checkpoint mismatch or a changed source in the return. Exit 2 indicates invalid options, unreadable files or invalid UTF-8. Use the existing import dry run to check completed targets against live catalog text, ICU contracts and saved translations. Approval remains a separate step.
+
 #### Reproduce the Crowdin exchange
 
 From a Saylo source checkout, build the CLI and create a synthetic English-to-French probe.
@@ -79,7 +94,7 @@ npm run verify:crowdin -- verify returned.xliff .release/crowdin-probe/saylo-cro
 
 The command uses a disposable local catalog. It compares single-file and batch previews, applies the guarded batch, checks the saved catalogs and verifies separate approval. Its report includes SHA-256 digests of the returned file and checkpoint. The expected changes are the ICU translation and the completed empty target. If Crowdin leaves the empty target pending, fills it from the source, or omits it, the probe fails and reports the mismatch. Preserve the downloaded file as-is when recording the result.
 
-The simulated exchange covers pending draft text, a source-filled target, a completed empty target and an approved ICU translation. Authenticated Crowdin upload and download remain unverified.
+The simulated exchange covers pending draft text, a source-filled target, a completed empty target and an approved ICU translation. It runs the pair diagnosis before the guarded import. Authenticated Crowdin upload and download remain unverified.
 
 ## Import several workfiles together
 

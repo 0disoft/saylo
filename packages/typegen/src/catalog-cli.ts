@@ -248,6 +248,7 @@ try {
   else if (args[0] === 'migrate') await (await import('./migrate-cli.js')).runMigration(args.slice(1));
   else if (args[0] === 'registry') await (await import('./message-registry-cli.js')).runMessageRegistry(args.slice(1));
   else if (args[0] === 'review') await (await import('./review-cli.js')).runReview(args.slice(1));
+  else if (args[0] === 'crowdin-check') await (await import('./crowdin-cli.js')).runCrowdinCheck(args.slice(1));
   else await runCatalog(args);
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);

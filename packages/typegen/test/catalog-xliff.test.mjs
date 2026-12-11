@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseTranslationXliff, parseTranslationXliffExchange, serializeTranslationXliff, serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
+import { inspectCrowdinXliffReturn, parseTranslationXliff, parseTranslationXliffExchange,
+  serializeTranslationXliff, serializeTranslationXliffExchange } from '../dist/catalog-xliff.js';
 
 import { inspectCatalogs } from '../dist/catalog-files.js';
 import { createReviewBaseline } from '../dist/catalog-review.js';
@@ -108,6 +110,105 @@ test('Crowdin return accepts documented notes and states while preserving the pa
   ]) assert.throws(() => read(input), error);
 });
 
+function crowdinReturnFixture() {
+  const rows = [
+    ['pending', null, null], ['pending-empty', null, null], ['copied', null, 'Source copied'],
+    ['kept', 'Source kept', 'Source kept'], ['empty', null, ''], ['translated', null, 'Traduit'],
+  ];
+  const exported = serializeTranslationXliffExchange({ format: 'saylo-translation-work/v1', baseLocale: 'en',
+    entries: rows.map(([id, originalTranslation, translation]) => ({
+      locale: 'fr', namespace: 'common', id, source: 'Source ' + id, sourceHash: 'a'.repeat(64),
+      reason: originalTranslation === null ? 'add' : 'review', originalTranslation, translation,
+    })) }, 'fr');
+  const xml = exported.source.replaceAll('state="translated"', 'state="final"')
+    .replace('Source pending-empty</source>', 'Source pending-empty</source><target state="needs-translation"/>');
+  return { xml, checkpoint: JSON.stringify(exported.checkpoint) };
+}
+
+test('Crowdin diagnostics distinguish pending, source copies, kept identical text and completed empty targets', () => {
+  const { xml, checkpoint } = crowdinReturnFixture();
+  const report = inspectCrowdinXliffReturn(xml, checkpoint);
+  assert.equal(report.outcome, 'compatible');
+  assert.equal(report.format, 'saylo-crowdin-return/v1');
+  assert.deepEqual(report.diagnostics, []);
+  assert.deepEqual(report.units.map(({ id, outcome, state, target, targetMatchesSource }) => [id, outcome, state, target, targetMatchesSource]), [
+    ['pending', 'pending', 'initial', 'absent', false],
+    ['pending-empty', 'pending', 'initial', 'empty', false],
+    ['copied', 'source-copy', 'final', 'text', true],
+    ['kept', 'completed', 'final', 'text', true],
+    ['empty', 'completed', 'final', 'empty', false],
+    ['translated', 'completed', 'final', 'text', false],
+  ]);
+  assert.equal(report.summary.emptyTargets, 2);
+  assert.equal(report.summary.completedEmptyTargets, 1);
+  assert.deepEqual(report.summary.outcomes, { missing: 0, invalid: 0, 'source-changed': 0, pending: 2, 'source-copy': 1, completed: 3 });
+  assert.deepEqual(parseTranslationXliffExchange(xml, checkpoint, 'en', 'crowdin').entries
+    .filter(entry => entry.translation !== null).map(entry => entry.id), report.units.filter(unit => unit.outcome === 'completed').map(unit => unit.id));
+});
+
+test('Crowdin diagnostics collect missing, duplicate and altered units without relaxing strict import', () => {
+  const { xml, checkpoint } = crowdinReturnFixture();
+  const blocks = [...xml.matchAll(/<unit\b[\s\S]*?<\/unit>/g)].map(match => match[0]);
+  const bad = xml.replace(blocks[0], '').replace(blocks[1], blocks[1] + blocks[1])
+    .replace('Source copied</source>', 'Changed source</source>')
+    .replace('<target xml:space="preserve">Source kept</target>', '')
+    .replace(blocks[4], blocks[4] + blocks[4].replace(/<unit id="[^"]+"/, '<unit id="unknown"'));
+  const report = inspectCrowdinXliffReturn(bad, checkpoint);
+  assert.equal(report.outcome, 'blocked');
+  assert.deepEqual(report.diagnostics.map(issue => issue.code), [
+    'DUPLICATE_UNIT', 'SOURCE_CHANGED', 'INVALID_UNIT', 'UNKNOWN_UNIT', 'MISSING_UNIT',
+  ]);
+  assert.deepEqual(report.units.map(({ id, outcome }) => [id, outcome]), [
+    ['pending', 'missing'], ['pending-empty', 'pending'], ['copied', 'source-changed'], ['kept', 'invalid'],
+    ['empty', 'completed'], ['translated', 'completed'],
+  ]);
+  assert.throws(() => parseTranslationXliffExchange(bad, checkpoint, 'en', 'crowdin'), /Unknown or duplicate/);
+  const allMissing = inspectCrowdinXliffReturn(xml.replace(/<unit\b[\s\S]*?<\/unit>/g, ''), checkpoint);
+  assert.equal(allMissing.summary.returnedUnits, 0);
+  assert.equal(allMissing.summary.outcomes.missing, 6);
+  for (const [returned, local, code] of [
+    [xml.replace(/<file id="[^"]+"/, '<file id="other"'), checkpoint, 'CHECKPOINT_MISMATCH'],
+    [xml.replace('trgLang="fr"', 'trgLang="de"'), checkpoint, 'CHECKPOINT_MISMATCH'],
+    [xml.replace('<xliff ', '<!DOCTYPE xliff><xliff '), checkpoint, 'INVALID_XLIFF'],
+    [xml, '{broken', 'INVALID_CHECKPOINT'],
+  ]) {
+    const blocked = inspectCrowdinXliffReturn(returned, local);
+    assert.equal(blocked.outcome, 'blocked');
+    assert.equal(blocked.summary, null);
+    assert.deepEqual(blocked.units, []);
+    assert.deepEqual(blocked.diagnostics.map(issue => issue.code), [code]);
+  }
+});
+
+test('crowdin-check works outside a project, hashes the original bytes and only reads its inputs', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-crowdin-check-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, 'crowdin-check', ...args],
+    { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+  const { xml, checkpoint } = crowdinReturnFixture();
+  const returned = path.join(root, 'returned.xlf'), original = path.join(root, 'original.json');
+  const bytes = Buffer.from('\uFEFF' + checkpoint);
+  await writeFile(returned, xml);
+  await writeFile(original, bytes);
+  const args = ['--file', 'returned.xlf', '--xliff-checkpoint', 'original.json'];
+  const result = run(...args, '--json');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  assert.deepEqual(JSON.parse(result.stdout), { ...inspectCrowdinXliffReturn(xml, checkpoint),
+    inputSha256: { file: digest(xml), checkpoint: digest(bytes) } });
+  assert.match(run(...args).stdout, /common:copied source-copy/);
+  assert.deepEqual(await readdir(root), ['original.json', 'returned.xlf']);
+  assert.deepEqual(await readFile(original), bytes);
+  assert.equal(await readFile(returned, 'utf8'), xml);
+  assert.equal(run(...args, '--apply', '--json').status, 2);
+  assert.equal(run('--file', 'returned.xlf', '--json').status, 2);
+  assert.equal(run('--file', 'absent.xlf', '--xliff-checkpoint', 'original.json', '--json').status, 2);
+  await writeFile(returned, xml.replace('Source copied</source>', 'Different</source>'));
+  const blocked = run(...args, '--json');
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.equal(JSON.parse(blocked.stdout).diagnostics[0].code, 'SOURCE_CHANGED');
+});
 
 test('XLIFF CLI checks both checkpoints, previews ICU changes and keeps approval explicit', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-'));

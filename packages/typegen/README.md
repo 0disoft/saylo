@@ -106,6 +106,8 @@ See [PO exchange](../../docs/translation-po.md) and [XLIFF 2.0 exchange](../../d
 
 Use `npx saylo review-report --baseline baseline.json --handoff outgoing --format xliff` to create per-locale workfiles, local checkpoints and an import batch from pending review tasks. [Translation handoff workflow](../../docs/translation-review-report.md#create-a-translation-handoff)
 
+Use `npx saylo crowdin-check --file returned.xliff --xliff-checkpoint outgoing/work-fr.checkpoint.json --json` to check a Crowdin return before the import dry run. [Crowdin return checks](../../docs/translation-xliff.md#check-a-returned-file-before-import)
+
 #### Preview & apply imports
 
 ```sh

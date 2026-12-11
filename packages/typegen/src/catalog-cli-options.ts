@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 
-export const catalogHelp = `Usage: saylo <init|doctor|migrate|registry|check|sync|snapshot|export|import|approve|refresh|review-report> [--config saylo.config.json] [--json]
+export const catalogHelp = `Usage: saylo <init|doctor|migrate|registry|check|sync|snapshot|export|import|approve|refresh|review-report|crowdin-check> [--config saylo.config.json] [--json]
 
 Commands:
   migrate                   Convert one i18next JSON-v4 namespace; migrate --help lists options.
@@ -16,6 +16,7 @@ Commands:
   refresh --file <work.json> Print a refreshed workfile and conflict report as JSON; optionally save with --out-file.
   review                    Open a local translation review server; review --help lists options.
   review-report             Report source changes, approval status and workfile conflicts; requires a baseline.
+  crowdin-check             Diagnose a returned XLIFF against its original checkpoint; see crowdin-check --help.
 
 Options:
   --config <file.json>       Defaults to saylo.config.json in cwd when present.

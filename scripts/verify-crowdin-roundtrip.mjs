@@ -71,6 +71,15 @@ async function simulate(root) {
 }
 
 async function verify(root, input) {
+  const preflight = run(root, 'crowdin-check', '--file', returnFile, '--xliff-checkpoint', checkpointFile);
+  assert.equal(preflight.outcome, 'compatible');
+  assert.equal(preflight.summary.completedEmptyTargets, 1);
+  assert.deepEqual(preflight.units.filter(unit => unit.outcome === 'completed').map(({ namespace, id }) => [namespace, id]), [
+    ['common', 'greeting'], ['help', 'blank'],
+  ]);
+  assert.deepEqual(preflight.units.filter(unit => unit.outcome !== 'completed').map(({ namespace, id }) => [namespace, id]), [
+    ['common', 'fallback'], ['common', 'pending'],
+  ]);
   const pair = ['--file', returnFile, '--xliff-checkpoint', checkpointFile, '--xliff-profile', 'crowdin'];
   await writeJson(root, 'batch.json', {
     format: 'saylo-translation-batch/v1',

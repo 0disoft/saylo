@@ -142,7 +142,7 @@ function parseDocument(source: string, profile?: XliffProfile) {
   return root;
 }
 
-function bilingualFile(source: string, baseLocale: string, profile?: XliffProfile) {
+function bilingualFile(source: string, baseLocale: string, profile?: XliffProfile, allowEmpty = false) {
   const root = parseDocument(source, profile);
   const locale = attr(root, 'trgLang');
   if (attr(root, 'version') !== '2.0' || attr(root, 'srcLang') !== baseLocale || !locale || locale === baseLocale)
@@ -150,7 +150,7 @@ function bilingualFile(source: string, baseLocale: string, profile?: XliffProfil
   const file = one(root, 'file');
   if (profile === 'crowdin') one(file, 'notes', true);
   const units = profile === 'crowdin' ? file.children.filter(child => child.name === 'unit') : file.children;
-  if (attr(file, 'translate') === 'no' || !units.length)
+  if (attr(file, 'translate') === 'no' || (!allowEmpty && !units.length))
     throw invalid('Expected the bilingual Saylo file and at least one unit.');
   return { file, locale, units };
 }
@@ -166,7 +166,7 @@ function readSegment(unit: Element, baseLocale: string, locale: string, profile?
   if (!['initial', 'translated', 'reviewed', 'final'].includes(state) || (state !== 'initial' && !target) ||
       (attr(original, 'xml:lang') ?? baseLocale) !== baseLocale || (target && (attr(target, 'xml:lang') ?? locale) !== locale) ||
       (target && (attr(target, 'order') ?? '1') !== '1')) throw invalid('Invalid segment state, language or target order.');
-  return { source: original.text.join(''), translation: state === 'initial' ? null : target!.text.join('') };
+  return { source: original.text.join(''), state, target: target ? target.text.join('') : null };
 }
 
 export function parseTranslationXliff(source: string, baseLocale: string): TranslationWorkfile {
@@ -186,34 +186,163 @@ export function parseTranslationXliff(source: string, baseLocale: string): Trans
       throw invalid('Unit identity, language or workfile checkpoint differs.');
     format = checkpoint.format;
     projectId = checkpoint.projectId;
-    return { ...entry, ...readSegment(unit, baseLocale, locale) };
+    const segment = readSegment(unit, baseLocale, locale);
+    return { ...entry, source: segment.source, translation: segment.state === 'initial' ? null : segment.target };
   });
   return parseTranslationWorkfile(JSON.stringify({ format, baseLocale, projectId, entries }), baseLocale);
+}
+
+function readExchangeCheckpoint(source: string, baseLocale?: string, targetLocale?: string): XliffCheckpoint {
+  const raw = JSON.parse(source.replace(/^\uFEFF/, ''));
+  if (!raw || Array.isArray(raw) || typeof raw !== 'object' || Object.keys(raw).length !== 3 ||
+      raw.format !== checkpointFormat || typeof raw.locale !== 'string' ||
+      (targetLocale !== undefined && raw.locale !== targetLocale) || !Object.hasOwn(raw, 'work'))
+    throw invalid('Invalid external checkpoint format or target language.');
+  const language = baseLocale ?? raw.work?.baseLocale;
+  if (typeof language !== 'string' || !language) throw invalid('Invalid external checkpoint source language.');
+  const work = parseTranslationWorkfile(JSON.stringify(raw.work), language);
+  return { format: checkpointFormat, locale: raw.locale, work };
+}
+
+function validateExchangeFile(file: Element, checkpoint: XliffCheckpoint) {
+  const { work, locale } = checkpoint;
+  if (attr(file, 'id') !== checkpointId(checkpoint) ||
+      !work.entries.length || work.entries.some(entry => entry.locale !== locale || entry.translation !== null))
+    throw invalid('The XLIFF file does not match its external checkpoint.');
+}
+
+type ExternalUnitIssueCode = 'UNKNOWN_UNIT' | 'DUPLICATE_UNIT' | 'MISSING_UNIT' | 'INVALID_UNIT' | 'SOURCE_CHANGED';
+type ExternalUnitMatch =
+  | { unitId: string; entry?: TranslationWorkEntry; code: ExternalUnitIssueCode; error: unknown }
+  | { unitId: string; entry: TranslationWorkEntry; segment: ReturnType<typeof readSegment>; translation: string | null };
+
+function* matchExternalUnits(units: readonly Element[], expected: ReadonlyMap<string, TranslationWorkEntry>,
+  baseLocale: string, locale: string, profile?: XliffProfile): Iterable<ExternalUnitMatch> {
+  const seen = new Set<string>();
+  for (const unit of units) {
+    const id = attr(unit, 'id') ?? '';
+    const entry = expected.get(id);
+    if (!entry || seen.has(id)) {
+      yield { unitId: id, ...(entry ? { entry } : {}), code: entry ? 'DUPLICATE_UNIT' : 'UNKNOWN_UNIT',
+        error: invalid('Unknown or duplicate external work unit.') };
+      continue;
+    }
+    seen.add(id);
+    let segment: ReturnType<typeof readSegment>;
+    try {
+      if (one(unit, 'metadata', true)) throw invalid('External work units must use their separate checkpoint.');
+      segment = readSegment(unit, baseLocale, locale, profile);
+    } catch (error) {
+      yield { unitId: id, entry, code: 'INVALID_UNIT', error };
+      continue;
+    }
+    if (segment.source !== entry.source) {
+      yield { unitId: id, entry, code: 'SOURCE_CHANGED', error: invalid(`Source differs for ${entry.namespace}:${entry.id}.`) };
+      continue;
+    }
+    const translation = segment.state === 'initial' ? null : segment.target;
+    yield { unitId: id, entry, segment, translation: profile === 'crowdin'
+      ? crowdinTranslation(translation, segment.source, entry.originalTranslation) : translation };
+  }
+  for (const [id, entry] of expected) if (!seen.has(id))
+    yield { unitId: id, entry, code: 'MISSING_UNIT', error: invalid('The XLIFF file is missing expected work units.') };
 }
 
 export function parseTranslationXliffExchange(source: string, checkpointSource: string, baseLocale: string,
   profile?: XliffProfile): TranslationWorkfile {
   const { file, locale, units } = bilingualFile(source, baseLocale, profile);
-  const raw = JSON.parse(checkpointSource.replace(/^\uFEFF/, ''));
-  if (!raw || Array.isArray(raw) || typeof raw !== 'object' || Object.keys(raw).length !== 3 ||
-      raw.format !== checkpointFormat || raw.locale !== locale || !Object.hasOwn(raw, 'work'))
-    throw invalid('Invalid external checkpoint format or target language.');
-  const work = parseTranslationWorkfile(JSON.stringify(raw.work), baseLocale);
-  if (attr(file, 'id') !== checkpointId({ format: checkpointFormat, locale, work }) ||
-      !work.entries.length || work.entries.some(entry => entry.locale !== locale || entry.translation !== null))
-    throw invalid('The XLIFF file does not match its external checkpoint.');
+  const checkpoint = readExchangeCheckpoint(checkpointSource, baseLocale, locale);
+  validateExchangeFile(file, checkpoint);
+  const { work } = checkpoint;
   const expected = new Map(work.entries.map(entry => [unitId(entry), entry]));
   const translations = new Map<string, string | null>();
-  for (const unit of units) {
-    const id = attr(unit, 'id') ?? '';
-    const entry = expected.get(id);
-    if (!entry || translations.has(id)) throw invalid('Unknown or duplicate external work unit.');
-    if (one(unit, 'metadata', true)) throw invalid('External work units must use their separate checkpoint.');
-    const segment = readSegment(unit, baseLocale, locale, profile);
-    if (segment.source !== entry.source) throw invalid(`Source differs for ${entry.namespace}:${entry.id}.`);
-    translations.set(id, profile === 'crowdin'
-      ? crowdinTranslation(segment.translation, segment.source, entry.originalTranslation) : segment.translation);
+  for (const unit of matchExternalUnits(units, expected, baseLocale, locale, profile)) {
+    if ('code' in unit) throw unit.error;
+    translations.set(unit.unitId, unit.translation);
   }
-  if (translations.size !== expected.size) throw invalid('The XLIFF file is missing expected work units.');
   return { ...work, entries: [...expected].map(([id, entry]) => ({ ...entry, translation: translations.get(id)! })) };
+}
+
+type CrowdinUnitOutcome = 'missing' | 'invalid' | 'source-changed' | 'pending' | 'source-copy' | 'completed';
+interface CrowdinReturnUnit {
+  readonly unitId: string;
+  readonly namespace: string;
+  readonly id: string;
+  readonly messageId?: string;
+  readonly outcome: CrowdinUnitOutcome;
+  readonly state?: string;
+  readonly target?: 'absent' | 'empty' | 'text';
+  readonly targetMatchesSource?: boolean;
+}
+interface CrowdinReturnDiagnostic {
+  readonly code: ExternalUnitIssueCode | 'INVALID_CHECKPOINT' | 'INVALID_XLIFF' | 'CHECKPOINT_MISMATCH';
+  readonly unitId?: string;
+  readonly message: string;
+}
+interface CrowdinReturnReport {
+  readonly format: 'saylo-crowdin-return/v1';
+  readonly outcome: 'compatible' | 'blocked';
+  readonly baseLocale?: string;
+  readonly locale?: string;
+  readonly units: readonly CrowdinReturnUnit[];
+  readonly diagnostics: readonly CrowdinReturnDiagnostic[];
+  readonly summary: { readonly expectedUnits: number; readonly returnedUnits: number;
+    readonly outcomes: Readonly<Record<CrowdinUnitOutcome, number>>;
+    readonly emptyTargets: number; readonly completedEmptyTargets: number } | null;
+}
+
+/** Inspect the pair with the same checks as import, while collecting independent unit issues. */
+export function inspectCrowdinXliffReturn(source: string, checkpointSource: string): CrowdinReturnReport {
+  const format = 'saylo-crowdin-return/v1';
+  const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+  const blocked = (code: CrowdinReturnDiagnostic['code'], error: unknown, languages?: { baseLocale: string; locale: string }):
+    CrowdinReturnReport => ({ format, outcome: 'blocked', ...languages, units: [], summary: null, diagnostics: [{ code, message: message(error) }] });
+  let checkpoint: XliffCheckpoint;
+  try { checkpoint = readExchangeCheckpoint(checkpointSource); }
+  catch (error) { return blocked('INVALID_CHECKPOINT', error); }
+  const { work, locale } = checkpoint;
+  const { baseLocale } = work;
+  const languages = { baseLocale, locale };
+  let returned: ReturnType<typeof bilingualFile>;
+  try { returned = bilingualFile(source, baseLocale, 'crowdin', true); }
+  catch (error) { return blocked('INVALID_XLIFF', error, languages); }
+  try {
+    if (returned.locale !== locale) throw invalid('Invalid external checkpoint format or target language.');
+    validateExchangeFile(returned.file, checkpoint);
+  } catch (error) { return blocked('CHECKPOINT_MISMATCH', error, languages); }
+
+  const expected = new Map(work.entries.map(entry => [unitId(entry), entry]));
+  const byId = new Map<string, CrowdinReturnUnit>();
+  const diagnostics: CrowdinReturnDiagnostic[] = [];
+  const outcomes: Record<CrowdinUnitOutcome, number> = { missing: 0, invalid: 0, 'source-changed': 0, pending: 0, 'source-copy': 0, completed: 0 };
+  let emptyTargets = 0, completedEmptyTargets = 0;
+  for (const match of matchExternalUnits(returned.units, expected, baseLocale, locale, 'crowdin')) {
+    const { unitId, entry } = match;
+    if ('code' in match) {
+      diagnostics.push({ code: match.code, unitId, message: message(match.error) });
+      if (!entry || match.code === 'DUPLICATE_UNIT') continue;
+    }
+    if (!entry) continue;
+    const { namespace, id, messageId } = entry;
+    const identity = { unitId, namespace, id, ...(messageId ? { messageId } : {}) };
+    let unit: CrowdinReturnUnit;
+    if ('code' in match) {
+      const outcome = match.code === 'MISSING_UNIT' ? 'missing' : match.code === 'SOURCE_CHANGED' ? 'source-changed' : 'invalid';
+      unit = { ...identity, outcome };
+    } else {
+      const { state, target } = match.segment;
+      const outcome = state === 'initial' ? 'pending' : match.translation === null ? 'source-copy' : 'completed';
+      if (target === '') {
+        emptyTargets++;
+        if (outcome === 'completed') completedEmptyTargets++;
+      }
+      unit = { ...identity, outcome, state, target: target === null ? 'absent' : target === '' ? 'empty' : 'text',
+        targetMatchesSource: target === match.segment.source };
+    }
+    outcomes[unit.outcome]++;
+    byId.set(unitId, unit);
+  }
+  return { format, outcome: diagnostics.length ? 'blocked' : 'compatible', ...languages,
+    units: [...expected.keys()].map(id => byId.get(id)!), diagnostics,
+    summary: { expectedUnits: expected.size, returnedUnits: returned.units.length, outcomes, emptyTargets, completedEmptyTargets } };
 }
