@@ -1592,6 +1592,58 @@ test('the shared audit slot survives cancelled catalog bodies and queued HTML de
   assert.equal(healthy.requests, 1);
 });
 
+test('standalone deployment audit holds its request slot until stalled body cleanup settles', { timeout: 5000 }, async t => {
+  const f = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath } = f.release();
+  const receipt = { format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract: getCatalogRevisionContractId(f.contract),
+      store: 'fixture', manifest: manifestPath, expected: { manifest: null, revision: null } },
+    current: { manifest: manifestPath, revision: 'published' } };
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: ['a', 'b'].map(id => ({
+    id, pointerUrl: new URL(id + '/pointer', origin).href,
+    routes: [{ url: new URL(id + '/boot', origin).href, locale: 'fr', namespaces: ['section-0'] }],
+  })) };
+  for (const status of [200, 503]) await t.test('pending cancellation of HTTP ' + status, async t => {
+    const timeoutMs = 13_579;
+    const firstDeadline = new AbortController();
+    const original = AbortSignal.timeout;
+    let deadlines = 0;
+    t.mock.method(AbortSignal, 'timeout', ms => ms === timeoutMs && deadlines++ === 0 ? firstDeadline.signal : original(ms));
+    const bodyStarted = Promise.withResolvers();
+    const cancelling = Promise.withResolvers();
+    const cleanup = Promise.withResolvers();
+    const shutdown = new AbortController();
+    t.after(() => { shutdown.abort(); cleanup.resolve(); });
+    const arrivals = [];
+    const audit = verifyCatalogDeployment(receipt, endpoints, {
+      timeoutMs, signal: shutdown.signal, concurrency: 2, requestConcurrency: 1,
+      async fetch(input) {
+        const { pathname } = new URL(input);
+        arrivals.push(pathname);
+        if (pathname !== '/a/pointer') return new Response(null, { status: 404 });
+        return new Response(new ReadableStream({
+          pull() { bodyStarted.resolve(); },
+          cancel() { cancelling.resolve(); return cleanup.promise; },
+        }, { highWaterMark: 0 }), { status });
+      },
+    });
+
+    await (status === 200 ? bodyStarted.promise : cancelling.promise);
+    firstDeadline.abort(new DOMException('Target deadline expired', 'TimeoutError'));
+    await cancelling.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(arrivals, ['/a/pointer'], 'The next target must wait until body cancellation finishes.');
+    cleanup.resolve();
+
+    const { targets: [expired, next] } = await audit;
+    assert.equal(expired.pointer.code, 'TIMEOUT');
+    assert.equal(expired.requests, 1);
+    assert.equal(next.pointer.httpStatus, 404);
+    assert.equal(next.requests, 2);
+    assert.deepEqual(arrivals, ['/a/pointer', '/b/pointer', '/b/boot']);
+  });
+});
+
 test('deployment audit reports stalled headers without releasing an outstanding request slot', { timeout: 5_000 }, async t => {
   const watchdog = setTimeout(() => {}, 6000);
   t.after(() => clearTimeout(watchdog));

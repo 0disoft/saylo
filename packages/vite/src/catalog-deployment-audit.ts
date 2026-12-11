@@ -136,14 +136,14 @@ function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared
         if (!response.ok) {
           const cancellation = cancelHttpResponse(response);
           if (release && cancellation) {
-            if (acquireShared) cleanup = cancellation;
+            cleanup = cancellation;
             await untilAborted(cancellation, lifetime);
           }
           throw new DeploymentHttpStatusError(response.status);
         }
         try {
           const body = response.body
-            ? await budget.read(response, lifetime, acquireShared ? cancellation => { cleanup = cancellation; } : undefined)
+            ? await budget.read(response, lifetime, release ? cancellation => { cleanup = cancellation; } : undefined)
             : null;
           lifetime.throwIfAborted();
           return new Response(body, { status: response.status });
