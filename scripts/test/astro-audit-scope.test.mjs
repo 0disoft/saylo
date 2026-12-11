@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { createDeploymentBuildEvidence } from '@0disoft/saylo-vite/site-deployment';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
 import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
 import { prepareDeploymentPlan } from '../../examples/astro-starter/scripts/deployment-plan.mjs';
@@ -40,6 +41,61 @@ function indexes(origin) {
   };
   return { before: publication(oldPath, '1'), after: publication(newPath, '2') };
 }
+
+test('standalone build evidence hashes emitted HTML and can be read by the existing verifier', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'saylo-build-evidence-'));
+  t.after(async () => {
+    assert.equal(path.dirname(directory), path.resolve(tmpdir()));
+    assert.ok(path.basename(directory).startsWith('saylo-build-evidence-'));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const outputDirectory = path.join(directory, 'out');
+  const origin = 'https://journeys.example.test';
+  const { after: routeIndex } = indexes(origin);
+  const publication = { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true },
+    articles: [{ draft: false, issues: [] }, { draft: true, issues: ['untranslated'] }] };
+  const entries = routeIndex.pages.map(page => ({
+    page, path: path.join(outputDirectory, decodeURIComponent(new URL(page.url).pathname), 'index.html'),
+    bytes: Buffer.from(html(page).replace('<body>', '<body>다국어\r\n'), 'utf8'),
+  }));
+  const missing = entries.find(entry => entry.page.url === origin + alternatePath);
+  assert.ok(missing);
+  const writeEntry = async entry => {
+    await mkdir(path.dirname(entry.path), { recursive: true });
+    await writeFile(entry.path, entry.bytes);
+  };
+  await Promise.all(entries.filter(entry => entry !== missing).map(writeEntry));
+  const options = { origin, routeIndex, publication, outputDirectory };
+  const snapshot = structuredClone(options);
+  await assert.rejects(createDeploymentBuildEvidence({ ...options, publication: { ...publication, blocked: true } }),
+    /passing publication check/);
+  await assert.rejects(createDeploymentBuildEvidence({ ...options, publication: { ...publication, uiApprovals: { passed: false } } }),
+    /passing publication check/);
+  await assert.rejects(createDeploymentBuildEvidence({ ...options,
+    publication: { ...publication, articles: [{ draft: false, issues: ['untranslated'] }] } }), /passing publication check/);
+  await assert.rejects(createDeploymentBuildEvidence({ ...options, origin: 'https://another.example.test' }),
+    /route-index\/v1 for https:\/\/another\.example\.test/);
+  const cli = fileURLToPath(new URL('../../packages/vite/dist/catalog-promotion-cli.js', import.meta.url));
+  const invoke = () => exec(process.execPath, [cli, 'create-deployment-build', '--site', origin,
+    '--publication', 'publication.json', '--route-index', 'route-index.json', '--output-dir', 'out'],
+  { cwd: directory, windowsHide: true });
+  const indexJson = JSON.stringify(routeIndex);
+  await Promise.all([writeFile(path.join(directory, 'publication.json'), JSON.stringify(publication)),
+    writeFile(path.join(directory, 'route-index.json'), indexJson)]);
+  await assert.rejects(invoke(), error => error.code === 1 && error.stdout === '' && /ENOENT/.test(error.stderr));
+  await writeEntry(missing);
+  const evidence = await createDeploymentBuildEvidence(options);
+  assert.deepEqual(options, snapshot);
+  assert.deepEqual(evidence, { format: 'saylo-deployment-build/v1', publication,
+    routeIndex: { ...routeIndex, pages: entries.map(({ page, bytes }) =>
+      ({ ...page, htmlSha256: createHash('sha256').update(bytes).digest('hex') })) } });
+  const { stdout } = await invoke();
+  assert.equal(stdout, JSON.stringify(evidence));
+  assert.equal(await readFile(path.join(directory, 'route-index.json'), 'utf8'), indexJson);
+  const parsed = readDeploymentBuild({ data: JSON.parse(stdout), sha256: 'fixture-digest' }, origin);
+  assert.equal(parsed.index.htmlByPath.size, entries.length);
+  assert.equal(parsed.index.digest, readRouteIndex(routeIndex, origin).digest);
+});
 
 test('scope includes reciprocal pages and HTML-only edits, with full fallback for v1.22 indexes', () => {
   const origin = 'https://journeys.example.test';

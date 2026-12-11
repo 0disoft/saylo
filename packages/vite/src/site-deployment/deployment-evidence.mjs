@@ -10,12 +10,17 @@ export async function readEvidence(file) {
   return { data: JSON.parse(bytes.toString('utf8')), sha256: sha256(bytes) };
 }
 
-export function readDeploymentBuild({ data, sha256 }, origin) {
-  if (data?.format !== 'saylo-deployment-build/v1' ||
-      data.publication?.format !== 'saylo-publication-report/v1' || data.publication.blocked !== false ||
-      data.publication.uiApprovals?.passed !== true || !Array.isArray(data.publication.articles) ||
-      data.publication.articles.some(article => !article.draft && article.issues?.length !== 0))
+export function assertPassingPublicationReport(publication) {
+  if (publication?.format !== 'saylo-publication-report/v1' || publication.blocked !== false ||
+      publication.uiApprovals?.passed !== true || !Array.isArray(publication.articles) ||
+      publication.articles.some(article => !article || (!article.draft && article.issues?.length !== 0)))
     throw new Error('Expected deployment build evidence from a passing publication check.');
+}
+
+export function readDeploymentBuild({ data, sha256 }, origin) {
+  if (data?.format !== 'saylo-deployment-build/v1')
+    throw new Error('Expected deployment build evidence from a passing publication check.');
+  assertPassingPublicationReport(data.publication);
   const index = readRouteIndex(data.routeIndex, origin);
   if (index.htmlByPath.size !== index.pages.size) throw new Error('Build evidence needs an HTML fingerprint for every page.');
   return { index, routeIndex: data.routeIndex, sha256 };

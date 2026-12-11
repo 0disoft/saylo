@@ -23,7 +23,7 @@ async function withPackedSiteCli(starter, verify) {
     const lock = JSON.parse(await readFile(path.join(cwd, 'package-lock.json'), 'utf8'));
     for (const pack of packages) assert.equal(lock.packages['node_modules/' + pack.name].integrity, pack.integrity);
     await assert.rejects(lstat(path.join(cwd, 'node_modules/astro')), { code: 'ENOENT' });
-    await verify(args => npm(['exec', '--offline', '--', 'saylo-catalog-release', 'verify-site-deployment', ...args]));
+    await verify(args => npm(['exec', '--offline', '--', 'saylo-catalog-release', ...args]));
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -141,8 +141,17 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     assert.equal(plannedReport.plan.planId, plan.planId);
     assert.equal(plannedReport.passed, true);
 
-    await withPackedSiteCli(directory, async cli => {
+    await withPackedSiteCli(directory, async invoke => {
+      const cli = flags => invoke(['verify-site-deployment', ...flags]);
       const file = relative => path.join(directory, relative);
+      await write('.saylo/packed-build-publication.json', evidence.publication);
+      const unsealed = structuredClone(evidence.routeIndex);
+      for (const page of unsealed.pages) delete page.htmlSha256;
+      await write('.saylo/packed-build-routes.json', unsealed);
+      const generated = await invoke(['create-deployment-build', '--site', site, '--publication',
+        file('.saylo/packed-build-publication.json'), '--route-index', file('.saylo/packed-build-routes.json'),
+        '--output-dir', file('dist')]);
+      assert.equal(generated.stdout, buildBytes.toString('utf8'), 'The standalone producer must emit the same evidence as Astro.');
       const input = ['--site', site, '--build', file(buildEvidence),
         '--receipt', file(receiptFile), '--endpoints', file(endpointsFile)];
       const requestsBeforePlanning = [siteRequests.length, ssrRequests.length];

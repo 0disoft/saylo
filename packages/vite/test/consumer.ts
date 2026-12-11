@@ -10,6 +10,7 @@ import { collectFileCatalogStorageListing, collectS3CatalogStorageListing, creat
   planCatalogRollout, planCatalogRetention, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
 import type { CatalogDeploymentApp, CatalogPromotionReceipt, CatalogPromotionReadLimits, CatalogPromotionStore, CatalogPromotionVerificationReport,
   CatalogRetentionPlan, CatalogStorageListing } from '@0disoft/saylo-vite/catalog-promotion';
+import { createDeploymentBuildEvidence } from '@0disoft/saylo-vite/site-deployment';
 import { createI18n, createStore } from '@0disoft/saylo-core';
 import { catalogSource, initialCatalogs as lazyCatalogs, initialLocale as lazyLocale, initialNamespaces } from 'virtual:saylo/lazy';
 import { initialCatalogs, baseLocale, initialLocale, timeZone } from 'virtual:saylo';
@@ -22,6 +23,14 @@ const deploymentApp: CatalogDeploymentApp = { id: 'demo', contract, releaseForma
   origin: 'https://app.example', pointerUrl: 'https://catalog.example/current.json',
   routeCatalogScopes: { routes: { '/demo': ['demo'] } }, routes: [{ routeId: '/demo', path: '/ko/demo?__saylo_audit=1', locale: 'ko' }] };
 void verifyCatalogDeployment(receipt, createCatalogDeploymentTargets([deploymentApp]), { requestConcurrency: 2 });
+void createDeploymentBuildEvidence({ origin: deploymentApp.origin, outputDirectory: new URL('file:///build/'),
+  routeIndex: { format: 'saylo-route-index/v1', origin: deploymentApp.origin,
+    pages: [{ url: deploymentApp.origin + '/', kind: 'home', locale: 'ko', alternates: [] }] },
+  publication: { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] },
+}).then(evidence => {
+  const format: 'saylo-deployment-build/v1' = evidence.format;
+  console.log(format, evidence.routeIndex.pages[0]?.htmlSha256, evidence.routeIndex.pages[0]?.kind);
+});
 const revisionInputs: PrepareCatalogRevisionOptions = { profiles: [
   { localesDir: 'locales', contract }, { localesDir: 'next-locales', contract: { ...contract, initialLocale: 'fr' } },
 ] };

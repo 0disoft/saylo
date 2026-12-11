@@ -22,6 +22,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
        saylo-catalog-release create-deployment-targets --deployment-map <file.json>
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
+       saylo-catalog-release create-deployment-build --site <origin> --publication <file.json> --route-index <file.json> --output-dir <directory>
        saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
        saylo-catalog-release check-build --profiles <build-profiles.json>
@@ -55,6 +56,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
                                                     Print SSR audit targets from build contracts and explicit route mappings.
   verify-deployment --receipt <file.json> --endpoints <file.json>
                                                     Compare an applied receipt with live pointers and route boot data.
+  create-deployment-build --help                    Fingerprint built HTML and print v1 deployment evidence.
   verify-site-deployment --help                     Plan or verify a live site and its SSR catalog from build evidence.
   --verification-concurrency <1-32>                Concurrent catalog reads (default 8) or deployment targets (default 4).
   --verification-route-concurrency <1-32>          Concurrent routes per deployment target (default 1).
@@ -226,8 +228,28 @@ async function createDeploymentTargets(args: readonly string[]) {
   console.log(JSON.stringify(createCatalogDeploymentTargets(apps)));
 }
 
+async function createDeploymentBuild(args: readonly string[]) {
+  const { values: { site, publication, 'route-index': routeIndex, 'output-dir': outputDirectory, help } } = parseArgs({
+    args: [...args], options: { site: { type: 'string' }, publication: { type: 'string' },
+      'route-index': { type: 'string' }, 'output-dir': { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+  });
+  if (help) {
+    console.log('Usage: saylo-catalog-release create-deployment-build --site <origin> --publication <file.json> ' +
+      '--route-index <file.json> --output-dir <directory>');
+    return;
+  }
+  if (!site?.trim() || !publication?.trim() || !routeIndex?.trim() || !outputDirectory?.trim())
+    throw new TypeError('create-deployment-build requires --site, --publication, --route-index and --output-dir.');
+  const [{ createDeploymentBuildEvidence }, report, index] = await Promise.all([
+    import('./site-deployment/build-evidence.js'), readJson(publication), readJson(routeIndex),
+  ]);
+  const evidence = await createDeploymentBuildEvidence({ origin: site, publication: report, routeIndex: index, outputDirectory });
+  process.stdout.write(JSON.stringify(evidence));
+}
+
 async function main(args: readonly string[]) {
   if (args[0] === 'create-deployment-targets') { await createDeploymentTargets(args.slice(1)); return; }
+  if (args[0] === 'create-deployment-build') { await createDeploymentBuild(args.slice(1)); return; }
   if (args[0] === 'verify-site-deployment') {
     const { runSiteDeploymentCli } = await import('./site-deployment/deployment-cli.mjs');
     process.exitCode = await runSiteDeploymentCli(args.slice(1));

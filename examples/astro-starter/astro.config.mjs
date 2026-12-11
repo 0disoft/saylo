@@ -1,9 +1,9 @@
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import saylo, { loadProjectConfig } from '@0disoft/saylo-vite';
+import { createDeploymentBuildEvidence, fingerprintRouteIndex } from '@0disoft/saylo-vite/site-deployment';
 import { articleAds, publicationRoutes, siteOrigin } from './scripts/site-config.mjs';
-import { recordBuiltHtml } from './scripts/route-index-html.mjs';
 
 const configFile = fileURLToPath(new URL('./saylo.config.json', import.meta.url));
 const config = loadProjectConfig(configFile);
@@ -39,8 +39,16 @@ export default defineConfig({
           await mkdir(privateDirectory, { recursive: true });
           for (const { route, file } of indexes) {
             const staged = new URL(route, dir);
-            if (file === 'route-index.json') await recordBuiltHtml(dir, staged, origin);
-            if (file === 'deployment-build.json') await recordBuiltHtml(dir, staged, origin, evidence => evidence.routeIndex);
+            if (file === 'route-index.json') {
+              const routeIndex = JSON.parse(await readFile(staged, 'utf8'));
+              const result = await fingerprintRouteIndex({ origin, routeIndex, outputDirectory: dir });
+              await writeFile(staged, JSON.stringify(result));
+            }
+            if (file === 'deployment-build.json') {
+              const { publication, routeIndex } = JSON.parse(await readFile(staged, 'utf8'));
+              const evidence = await createDeploymentBuildEvidence({ origin, publication, routeIndex, outputDirectory: dir });
+              await writeFile(staged, JSON.stringify(evidence));
+            }
             await rename(staged, new URL(file, privateDirectory));
           }
         } finally {

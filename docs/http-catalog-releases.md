@@ -365,9 +365,23 @@ You can replace `routeCatalogScopes` with `"routeRecommendations": "route-recomm
 
 Node callers can pass objects containing the contract and scope data to `createCatalogDeploymentTargets(apps)` from `@0disoft/saylo-vite/catalog-promotion`. The result uses the same `saylo-catalog-deployment-targets/v1` format as a manually written file.
 
+### Generate evidence for a static build
+
+After building the site, supply its passing `saylo-publication-report/v1`, a `saylo-route-index/v1` for the public origin, and the directory containing the emitted HTML.
+
+```sh
+npx --no-install saylo-catalog-release create-deployment-build \
+  --site https://www.example.com --publication publication-report.json \
+  --route-index route-index.json --output-dir dist > deployment-build.json
+```
+
+Each route uses the v1 directory-index layout. For example, `/en/` maps to `dist/en/index.html`. The command validates the publication report and index, hashes the emitted bytes for every page, and prints `saylo-deployment-build/v1` only after all pages are read. Missing HTML or a page that resolves outside the output directory fails the command. Save the output from a successful run as a private CI artifact.
+
+Node callers can pass `{ origin, publication, routeIndex, outputDirectory }` to `createDeploymentBuildEvidence` from `@0disoft/saylo-vite/site-deployment`. The Astro starter calls the same function and saves its result to `.saylo/deployment-build.json`.
+
 ### Verify a static site and its SSR catalog from a separate CI job
 
-Install `@0disoft/saylo-vite` in the verification job and bring the trusted build evidence, applied catalog receipt, and SSR target list. The site URL must be an HTTP(S) origin and match the origin in the build evidence. SSR targets can run on other origins. [Generate build evidence with the Astro starter](../examples/astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
+Install `@0disoft/saylo-vite` in the verification job and bring the trusted build evidence, applied catalog receipt, and SSR target list. The site URL must be an HTTP(S) origin and match the origin in the build evidence. SSR targets can run on other origins. [Generate build evidence](#generate-evidence-for-a-static-build)
 
 ```sh
 npx --no-install saylo-catalog-release verify-site-deployment \
