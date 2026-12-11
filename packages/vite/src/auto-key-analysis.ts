@@ -175,20 +175,29 @@ export function analyzeSource(source: string, file: string, collectRegistration 
     }
     if (current.type === 'ExportSpecifier') {
       if (current.exportKind === 'type' || parent?.exportKind === 'type') return;
-      alias(identifier(current.local), identifier(current.exported));
+      const local = identifier(current.local);
       const exported = identifier(current.exported) ?? literal(current.exported);
-      if (exported) facts.exports.push([exported, reference(current.local, namespaces)]);
-      const imported = identifier(current.local), specifier = literal(parent?.source);
-      if (imported && specifier) facts.namedImports.push({ specifier, imported, local: imported });
+      const specifier = literal(parent?.source);
+      const quotedImport = literal(current.local);
+      if (specifier !== undefined && quotedImport !== undefined && exported !== undefined) {
+        const binding = memberId(moduleId(file), exported);
+        facts.exports.push([exported, undefined]);
+        facts.namedImports.push({ specifier, imported: quotedImport, local: binding });
+        return;
+      }
+      alias(local, identifier(current.exported));
+      if (exported !== undefined) facts.exports.push([exported, reference(current.local, namespaces)]);
+      if (local && specifier) facts.namedImports.push({ specifier, imported: local, local });
       // Default exports cannot be followed through the named-alias graph.
-      if ((identifier(current.exported) ?? literal(current.exported)) === 'default') escape(identifier(current.local));
-      if (namespaces.has(identifier(current.local) ?? '')) escape(reference(current.local, namespaces));
+      if (exported === 'default') escape(local);
+      if (namespaces.has(local ?? '')) escape(reference(current.local, namespaces));
     }
     if (current.type === 'ImportSpecifier') {
       if (current.importKind === 'type' || parent?.importKind === 'type') return;
-      const imported = identifier(current.imported), local = identifier(current.local), specifier = literal(parent?.source);
-      alias(imported, local);
-      if (imported && local && specifier) facts.namedImports.push({ specifier, imported, local });
+      const importedName = identifier(current.imported), local = identifier(current.local), specifier = literal(parent?.source);
+      const imported = importedName ?? literal(current.imported);
+      alias(importedName, local);
+      if (imported !== undefined && local && specifier) facts.namedImports.push({ specifier, imported, local });
     }
     if (current.type === 'VariableDeclarator' || current.type === 'AssignmentExpression') {
       const left = node(current.id ?? current.left), right = node(current.init ?? current.right);
@@ -266,5 +275,5 @@ export function resolveAliases(sources: readonly SourceFacts[], resolvedImports:
   return aliases;
 }
 
-export const isTranslator = (reference: Reference, aliases: ReadonlySet<string>) => reference === true ||
-  (typeof reference === 'string' && aliases.has(reference));
+export const isTranslator = (file: string, reference: Reference, aliases: ReadonlySet<string>) => reference === true ||
+  (typeof reference === 'string' && (aliases.has(reference) || aliases.has(localId(file, reference))));

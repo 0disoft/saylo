@@ -110,14 +110,14 @@ export async function findIncludedKeys(root: string, catalogs: readonly ParsedCa
       selected.add(use.key);
       observer?.use({ ...use, file, kind: 'literal' });
     }
-    for (const { ref, offset } of source.escapes) if (isTranslator(ref, aliases)) {
+    for (const { ref, offset } of source.escapes) if (isTranslator(file, ref, aliases)) {
       markDynamic('TRANSLATOR_ESCAPE', offset);
       if (!observer) break;
     }
     for (const call of source.calls) {
       const { offset } = call;
-      if (call.arguments.some(ref => isTranslator(ref, aliases))) markDynamic('TRANSLATOR_ESCAPE', offset);
-      if (!isTranslator(call.callee, aliases)) continue;
+      if (call.arguments.some(ref => isTranslator(file, ref, aliases))) markDynamic('TRANSLATOR_ESCAPE', offset);
+      if (!isTranslator(file, call.callee, aliases)) continue;
       if (call.key !== undefined) {
         const key = call.key;
         if (/^[^:]+:[^:]+$/.test(key)) {

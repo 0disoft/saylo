@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { build } from 'vite';
 import { parseCatalog } from '@0disoft/saylo-core';
-import saylo from '../dist/index.js';
+import saylo, { inspectRouteCatalogScopes } from '../dist/index.js';
 import { findIncludedKeys } from '../dist/auto-keys.js';
 
 const parent = fileURLToPath(new URL('../../../.release/', import.meta.url));
@@ -148,3 +148,42 @@ export const text = store.t;`);
   }
 });
 
+
+test('quoted imports and reexports preserve route scopes and runtime template translations', async t => {
+  const root = await fixture(t);
+  const save = (file, source) => writeFile(path.join(root, file), source);
+  await mkdir(path.join(root, 'locales/ko'), { recursive: true });
+  await save('locales/ko/direct.json', '{"story.title":"Direct title","unused":"Unused"}');
+  await save('locales/ko/forwarded.json', '{"title":"Forwarded title"}');
+  await save('src/translators.js', `import { createStore } from '@0disoft/saylo-core/runtime';
+import { initialCatalogs, baseLocale, initialLocale } from 'virtual:saylo';
+export const store = createStore({ catalogs: initialCatalogs, baseLocale, locale: initialLocale });
+const translateMessage = store.t;
+export { translateMessage as "saylo-message" };`);
+  await save('src/bridge.js', 'export { "saylo-message" as forwardedMessage } from "./translators.js";');
+  await save('src/direct.js', 'import { "saylo-message" as directMessage } from "./translators.js";\n' +
+    'export const direct = id => directMessage(`direct:story.${id}`);');
+  await save('src/forwarded.js', 'import { forwardedMessage as renderMessage } from "./bridge.js";\n' +
+    'export const forwarded = id => renderMessage(`forwarded:${id}`);');
+  await save('src/main.js', `export { direct } from './direct.js';
+export { forwarded } from './forwarded.js';
+export { store } from './translators.js';`);
+  const options = { root, baseLocale: 'ko', localesDir: 'locales', includeKeys: { from: ['src'] } };
+
+  const bundle = await build({ configFile: false, root, logLevel: 'silent', plugins: [saylo(options)],
+    resolve: { alias: { '@0disoft/saylo-core/runtime': fileURLToPath(new URL('../../core/dist/runtime.js', import.meta.url)),
+      '@0disoft/saylo-vite/client': fileURLToPath(new URL('../dist/client.js', import.meta.url)) } },
+    build: { outDir: 'out', rolldownOptions: { input: path.join(root, 'src/main.js'), preserveEntrySignatures: 'strict' } } });
+  const entry = bundle.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry);
+  const app = await import(pathToFileURL(path.join(root, 'out', entry.fileName)));
+  t.after(() => app.store.dispose());
+  assert.equal(app.direct('title'), 'Direct title');
+  assert.equal(app.forwarded('title'), 'Forwarded title');
+  assert.throws(() => app.store.t('direct:unused'), { name: 'UnknownMessageError' });
+
+  const report = await inspectRouteCatalogScopes({ ...options, routeEntries: {
+    format: 'saylo-route-catalog-entries/v1', routes: { '/direct': ['src/direct.js'], '/forwarded': ['src/forwarded.js'] },
+  } });
+  assert.equal(report.blocked, false);
+  assert.deepEqual(report.routes.map(route => route.suggestedNamespaces), [['direct'], ['forwarded']]);
+});
