@@ -210,6 +210,39 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
     assert.throws(() => decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, namespaces })), { code: 'INVALID_REVISION_BOOT' });
 });
 
+test('a pre-aborted revision scope replacement leaves the pending selection intact', async t => {
+  const { source } = fixture();
+  const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const revision = { releaseId, contractId, namespaces: ['demo', 'help'], async openScope(names) {
+    if (names.includes('help')) {
+      started.resolve();
+      await release.promise;
+    }
+    return {
+      readManifest() {
+        const manifest = source.readManifest();
+        return { ...manifest, sessionId, availableNamespaces: names,
+          catalogs: manifest.catalogs.filter(row => names.includes(row.key.namespace)) };
+      },
+      async loadCatalog(locale, namespace, signal) { return { ...await source.loadCatalog(locale, namespace, signal), sessionId }; },
+    };
+  } };
+  const instance = await createRevisionI18n({ revision, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => instance.dispose());
+  const pending = instance.setNamespaces(['help']);
+  try {
+    await started.promise;
+    const reason = new Error('Already cancelled');
+    await assert.rejects(instance.setNamespaces(['demo'], { signal: AbortSignal.abort(reason) }), error => error === reason);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  assert.deepEqual(instance.getSnapshot().loadedNamespaces, ['help']);
+  assert.equal(instance.t('help:title'), '도움말');
+});
+
 test('opening a large revision scope validates the combined manifest without rebuilding after every namespace', async t => {
   const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
   const namespaces = Array.from({ length: 64 }, (_, index) => 'section' + String(index).padStart(2, '0'));

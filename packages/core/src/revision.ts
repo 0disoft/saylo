@@ -209,6 +209,7 @@ function connectRevision<S extends Schema>(i18n: PrefetchingI18n<S>, revision: C
     async setNamespaces(names: readonly string[], options?: I18nRequestOptions) {
       const requested = requestedScope(names, available);
       if (!requested.length) throw new RangeError('A revision scope needs at least one namespace.');
+      options?.signal?.throwIfAborted();
       const intent = ++selection;
       await scope.prepare(requested, options?.signal);
       if (intent !== selection) throw new CatalogLoadError('SCOPE_SUPERSEDED', 'Namespace scope was replaced by a newer selection.');
