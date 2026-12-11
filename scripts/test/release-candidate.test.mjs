@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { archiveCandidateSource, inspectCandidateSource, promote } from '../release-candidate-source.mjs';
+import { archiveCandidateSource, extractCandidateSource, inspectCandidateSource, promote } from '../release-candidate-source.mjs';
 import { withCandidateLock } from '../release-candidate-progress.mjs';
 import { packageIds, repository as checkout } from '../release-check.mjs';
 
@@ -46,7 +46,7 @@ test('a frozen candidate rejects code changes, metadata changes and missing inpu
   await git(['config', 'core.autocrlf', 'true']);
   const archive = path.join(root, 'source.zip');
   await archiveCandidateSource(repository, commit, archive);
-  await exec('tar', ['-xf', archive, '-C', source], { cwd: repository, windowsHide: true });
+  await extractCandidateSource(archive, source);
   for (const id of packageIds) {
     const file = path.join(source, `packages/${id}/package.json`);
     const manifest = JSON.parse(await readFile(file, 'utf8'));

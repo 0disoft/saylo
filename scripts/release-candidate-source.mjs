@@ -14,6 +14,14 @@ export async function archiveCandidateSource(repository, commit, archive) {
     { cwd: repository, windowsHide: true });
 }
 
+export async function extractCandidateSource(archive, destination) {
+  if (process.platform === 'win32') {
+    await exec('tar', ['-xf', archive, '-C', destination], { windowsHide: true });
+  } else {
+    await exec('unzip', ['-q', archive, '-d', destination]);
+  }
+}
+
 export function promote(manifest, version, { preserveVersion = false } = {}) {
   if (!preserveVersion) {
     manifest.version = version;

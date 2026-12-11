@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { packageIds, releaseInput } from './release-check.mjs';
-import { archiveCandidateSource, promote } from './release-candidate-source.mjs';
+import { archiveCandidateSource, extractCandidateSource, promote } from './release-candidate-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -27,7 +27,7 @@ const checkout = path.join(destination, 'source');
 await mkdir(checkout);
 const archive = path.join(destination, 'source.zip');
 await archiveCandidateSource(repository, sourceCommit, archive);
-await exec('tar', ['-xf', archive, '-C', checkout], { cwd: repository, windowsHide: true });
+await extractCandidateSource(archive, checkout);
 for (const id of packageIds) {
   const file = path.join(checkout, `packages/${id}/package.json`);
   const manifest = JSON.parse(await readFile(file, 'utf8'));

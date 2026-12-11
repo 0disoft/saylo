@@ -115,6 +115,8 @@ npm run release:candidate:verify -- --candidate .release/candidate-0.1.5-<genera
 
 The first command archives the committed HEAD at `.release/candidate-<version>-<suffix>/source.zip` and extracts it into `source/`. In that copy, only the six public package versions/default tags, internal dependencies, and workspace lockfile entries are changed to the proposed version. Original package.json, lockfile, and existing `.release/npm` are retained. It does not create a candidate if tracked files have uncommitted changes or Git symlinks exist. Untracked files are excluded. The command selects `latest` for a stable candidate and `alpha` for a prerelease candidate.
 
+Candidate preparation uses the built-in Windows `tar` for ZIP extraction. On Linux and macOS, `unzip` must be available on the command path.
+
 The verification command compares every input in the source commit with Git objects and accepts the version, matching default tag and internal dependency changes. In the copy, it runs `npm ci --ignore-scripts`, full `check`, and `release:check` before using the same artifact checks as the release job. Install Chromium or pass `--browser <executable>` to the candidate verifier. After all consumer checks and the dry run succeed, `validation-<suffix>/` receives the six verified tgz files, manifest, verification record, per-command logs, and `validation.json` with input SHA-256 values. On failure, it records `failure.json` and the relevant logs. Earlier result directories are retained.
 
 Once the pack stage has passed, resume an interrupted candidate using the same options. For example, if the first run enabled both consumer profiles:
