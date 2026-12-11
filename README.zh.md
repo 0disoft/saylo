@@ -131,7 +131,7 @@ connectDev(store);
 
 - [文档索引](docs/README.md) — 完整规范、决策日志与基准测试
 - [产品与范围](docs/01-product-and-scope.md) · [架构](docs/02-architecture.md) · [更新协议](docs/08-update-protocol.md)
-- [最新发布说明 (1.49.0)](releases/1.49.0.md) · [发布流程](docs/09-release.md)
+- [最新发布说明 (1.52.0)](releases/1.52.0.md) · [发布流程](docs/09-release.md)
 
 ## 本地开发
 

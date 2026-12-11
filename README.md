@@ -135,7 +135,7 @@ Edit `locales/en/demo.json` while `vite` is running—text updates immediately w
 
 - [Documentation index](docs/README.md) — full spec, decision log, and benchmarks
 - [Product & scope](docs/01-product-and-scope.md) · [Architecture](docs/02-architecture.md) · [Update protocol](docs/08-update-protocol.md)
-- [Latest release notes (1.49.0)](releases/1.49.0.md) · [Release procedure](docs/09-release.md)
+- [Latest release notes (1.52.0)](releases/1.52.0.md) · [Release procedure](docs/09-release.md)
 
 ## Local development
 
