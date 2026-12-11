@@ -5,7 +5,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
 import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
-import type { MessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
 import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, RELEASE_FORMAT, releaseSchemas,
   SHARED_RELEASE_FORMAT } from './catalog-release.js';
@@ -16,9 +15,8 @@ import { catalogContractIdentity, namespaceFormat, readRevisionProfiles, revisio
 import type { RevisionProfile } from './catalog-revision-document.js';
 import { CatalogRegistry } from './catalog-registry.js';
 import { readIncludedKeys, selectBuildCatalogs } from './build-keys.js';
-import { validateBuildCatalogs } from './build-validation.js';
+import { assertCatalogMessageProject, validateCatalogContractPolicy } from './catalog-contract-policy.js';
 import { scanCatalogsStrict } from './catalog-files.js';
-import { readCheckLocales } from './complete-translations.js';
 import type { SayloViteOptions } from './types.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -30,17 +28,6 @@ export function createReleaseContract(manifest: CatalogManifest, initialLocale: 
   return { format: CONTRACT_FORMAT, baseLocale: manifest.baseLocale, initialLocale, locales: manifest.availableLocales,
     schemas: releaseSchemas(manifest), selectedKeys: selectedKeys === undefined ? null : [...selectedKeys].sort(),
     requireCompleteTranslations, requireReviewedTranslations, ...(checkLocales ? { checkLocales } : {}), ...(messageProject ? { messageProject } : {}) };
-}
-
-export function selectMessageProject(catalogs: readonly ParsedCatalog[], baseLocale: string, registry: MessageRegistry | undefined) {
-  if (!registry) return;
-  const keys = catalogs.filter(catalog => catalog.locale === baseLocale)
-    .flatMap(catalog => Object.keys(catalog.messages).map(id => catalog.namespace + ':' + id)).sort();
-  return { projectId: registry.document.projectId, keys: keys.map(key => {
-    const id = registry.byKey.get(key);
-    if (!id) throw new TypeError('Missing persistent message ID for ' + key + '.');
-    return [key, id] as const;
-  }) };
 }
 
 function prepareRelease(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract) {
@@ -189,17 +176,14 @@ async function prepareProfile(root: string, { localesDir, contract, richText, re
   const scanned = await scan(path.resolve(root, localesDir), richText);
   const messageRegistry = registryFile === undefined ? undefined : await readMessageRegistry(path.resolve(root, registryFile),
     catalogMessageKeys(scanned, contract.baseLocale));
-  await validateBuildCatalogs(scanned.files, scanned.localeDirectories, {
-    baseLocale: contract.baseLocale, initialLocale: contract.initialLocale,
-    requireComplete: contract.requireCompleteTranslations || contract.requireReviewedTranslations,
-    checkLocales: readCheckLocales(contract.checkLocales), ...(reviews ? { reviews: path.resolve(root, reviews) } : {}),
+  await validateCatalogContractPolicy(scanned.files, scanned.localeDirectories, contract, {
+    ...(reviews ? { reviews: path.resolve(root, reviews) } : {}),
     ...(messageRegistry ? { messageRegistry } : {}),
   });
   const catalogs = scanned.files.map(file => file.catalog);
   assertRichTextKeys(catalogs, contract.baseLocale, richText);
   const selected = selectBuildCatalogs(catalogs, contract.baseLocale, selectedKeys);
-  if (JSON.stringify(selectMessageProject(selected, contract.baseLocale, messageRegistry)) !== JSON.stringify(contract.messageProject))
-    throw new TypeError('Persistent message IDs do not match the app catalog contract.');
+  assertCatalogMessageProject(selected, contract, messageRegistry);
   return selected;
 }
 

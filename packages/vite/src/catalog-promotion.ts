@@ -1,12 +1,10 @@
 import { CatalogLoadError } from '@0disoft/saylo-core';
 import type { CatalogSource } from '@0disoft/saylo-core';
-import { validateBuildCatalogs } from './build-validation.js';
+import { assertCatalogMessageProject, validateCatalogContractPolicy } from './catalog-contract-policy.js';
 import type { CatalogFile } from './catalog-files.js';
 import type { CatalogReleaseContract } from './catalog-release.js';
 import { getCatalogRevisionContractId, getPromotionContractId as contractId } from './catalog-contract-id.js';
-import { readCheckLocales } from './complete-translations.js';
 import { readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
-import { selectMessageProject } from './catalog-release-build.js';
 import { readCatalogVerificationConcurrency, verifyCatalogPairs } from './catalog-release-preflight.js';
 import { openHttpCatalogRelease } from './http-catalog-runtime.js';
 import { isRevisionDocument, readRevisionProfiles } from './catalog-revision-document.js';
@@ -189,13 +187,9 @@ async function verifyProfilePolicies(source: CatalogSource, { contract, reviews,
     stage('policy');
     // Keep manifest order for policy diagnostics, skipping missing pairs.
     const catalogs = files.flat();
-    if (JSON.stringify(selectMessageProject(catalogs.map(file => file.catalog), contract.baseLocale, registry)) !==
-        JSON.stringify(contract.messageProject))
-      throw new TypeError('Persistent message IDs do not match the app catalog contract.');
-    await validateBuildCatalogs(catalogs, new Map(contract.locales.map(locale => [locale, locale])), {
-      baseLocale: contract.baseLocale, initialLocale: contract.initialLocale,
-      requireComplete: contract.requireCompleteTranslations || contract.requireReviewedTranslations,
-      checkLocales: readCheckLocales(contract.checkLocales), ...(reviews === undefined ? {} : { reviews }),
+    assertCatalogMessageProject(catalogs.map(file => file.catalog), contract, registry);
+    await validateCatalogContractPolicy(catalogs, new Map(contract.locales.map(locale => [locale, locale])), contract, {
+      ...(reviews === undefined ? {} : { reviews }),
       ...(registry ? { messageRegistry: registry } : {}),
     });
   }
