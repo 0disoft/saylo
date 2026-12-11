@@ -1,6 +1,6 @@
 # 09. Release
 
-See the [1.36.0 release record](../releases/1.36.0.md) for the six npm packages and their compatibility verification. Earlier registry integrity and provenance evidence is in the [1.34.0](../releases/1.34.0.md), [1.29.0](../releases/1.29.0.md), [1.19.0](../releases/1.19.0.md), [1.9.0](../releases/1.9.0.md), [1.5.0](../releases/1.5.0.md), and [0.1.4](../releases/0.1.4.md) release records.
+See the [1.49.0 release record](../releases/1.49.0.md) for the six npm packages and their compatibility verification. Earlier registry integrity and provenance evidence is in the [1.36.0](../releases/1.36.0.md), [1.34.0](../releases/1.34.0.md), [1.29.0](../releases/1.29.0.md), [1.19.0](../releases/1.19.0.md), [1.9.0](../releases/1.9.0.md), [1.5.0](../releases/1.5.0.md), and [0.1.4](../releases/0.1.4.md) release records.
 
 ## Historical publication records
 
@@ -91,7 +91,7 @@ gh workflow run verify-npm-publication.yml --repo 0disoft/saylo --ref main -f re
 For a local check or a release without `publication-source.json`, download the original `saylo-npm-<version>` artifact and use the original version, tag, and any Nuxt or Astro flags. The CLI returns 0 when verified, 2 when public visibility is unconfirmed, and 1 on failure.
 
 ```sh
-npm run release:verify-published -- --version 1.36.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
+npm run release:verify-published -- --version 1.49.0 --tag latest --nuxt --astro --tarballs-dir .release/published-candidate
 ```
 
 The tarball check continues to run the 0.1.4 consumer and also runs the frozen 1.9.0 consumer. The latter reads three historical HTTP catalog formats and their boot payloads, then loads a lazy fallback namespace. Run `npm run verify:registry:stable` to exercise the same fixture against the approved public 1.9.0 release. Public registry reads retry a missing version and transient transport failures up to four attempts per request. Both registry metadata and the downloaded SHA-512 must match the approval before installation. An integrity mismatch fails immediately.

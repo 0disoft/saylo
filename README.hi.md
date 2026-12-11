@@ -131,7 +131,7 @@ connectDev(store);
 
 - [दस्तावेज़ सूचकांक](docs/README.md) — पूर्ण विनिर्देश, निर्णय लॉग और बेंचमार्क
 - [उत्पाद और दायरा](docs/01-product-and-scope.md) · [आर्किटेक्चर](docs/02-architecture.md) · [अपडेट प्रोटोकॉल](docs/08-update-protocol.md)
-- [नवीनतम रिलीज़ नोट्स (1.36.0)](releases/1.36.0.md) · [रिलीज़ प्रक्रिया](docs/09-release.md)
+- [नवीनतम रिलीज़ नोट्स (1.49.0)](releases/1.49.0.md) · [रिलीज़ प्रक्रिया](docs/09-release.md)
 
 ## लोकल डेवलपमेंट
 

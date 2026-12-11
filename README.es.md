@@ -131,7 +131,7 @@ Edita `locales/es/demo.json` mientras `vite` está en ejecución: el texto se ac
 
 - [Índice de documentación](docs/README.md) — especificación completa, registro de decisiones y benchmarks
 - [Producto y alcance](docs/01-product-and-scope.md) · [Arquitectura](docs/02-architecture.md) · [Protocolo de actualización](docs/08-update-protocol.md)
-- [Últimas notas de la versión (1.36.0)](releases/1.36.0.md) · [Procedimiento de publicación](docs/09-release.md)
+- [Últimas notas de la versión (1.49.0)](releases/1.49.0.md) · [Procedimiento de publicación](docs/09-release.md)
 
 ## Desarrollo local
 
