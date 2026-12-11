@@ -330,6 +330,31 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   await write('sites.json', matrix);
   const siteKeys = value => value.sites.map(({ id, status }) => [id, status]);
   trace.length = 0;
+  const draftFile = path.join(directory, 'drafts.json');
+  const planMatrix = (...args) => run('plan-site-deployments', '--matrix', draftFile, ...args);
+  const draft = { ...matrix, sites: matrix.sites.map(({ plan, ...site }) => site) };
+  await write('drafts.json', draft);
+  const planned = JSON.parse((await planMatrix('--concurrency', '2')).stdout);
+  assert.equal(planned.format, 'saylo-deployment-plan-matrix/v1');
+  assert.equal(planned.matrixSha256, createHash('sha256').update(JSON.stringify(draft)).digest('hex'));
+  assert.equal(planned.passed, true);
+  assert.deepEqual(siteKeys(planned), [['alpha', 'planned'], ['beta', 'planned']]);
+  for (const [index, row] of planned.sites.entries()) {
+    const filename = path.join(directory, matrix.sites[index].plan);
+    assert.deepEqual(row.plan, JSON.parse(await readFile(filename, 'utf8')));
+    await writeFile(filename, JSON.stringify(row.plan));
+  }
+  await assert.rejects(run('verify-site-deployments', '--matrix', draftFile), /needs a plan file/);
+  await write('drafts.json', { ...draft, sites: [draft.sites[0], { ...draft.sites[1], receipt: 'missing-receipt.json' }] });
+  await assert.rejects(planMatrix('--concurrency', '2'), error => {
+    const report = JSON.parse(error.stdout);
+    assert.equal(report.passed, false);
+    assert.deepEqual(siteKeys(report), [['alpha', 'planned'], ['beta', 'plan-rejected']]);
+    assert.deepEqual(report.sites[0].plan, planned.sites[0].plan);
+    return error.code === 1 && report.sites[1].error.code === 'DEPLOYMENT_PLAN_REJECTED';
+  });
+  assert.deepEqual(trace, []);
+
   const betaReceipt = path.join(directory, beta.entry.receipt);
   await writeFile(betaReceipt, JSON.stringify(receipt) + '\n');
   await assert.rejects(runMatrix('--concurrency', '2'), error => {
@@ -381,6 +406,12 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   }
   await write('sites.json', matrix);
   trace.length = 0;
+  await write('drafts.json', matrix);
+  const scopedPlans = JSON.parse((await planMatrix()).stdout);
+  assert.equal(scopedPlans.passed, true);
+  assert.deepEqual(scopedPlans.sites.map(row => row.plan.planId), approvedIds);
+  assert.deepEqual(scopedPlans.sites.map(row => row.plan.site.mode), ['changed', 'changed']);
+  assert.deepEqual(trace, []);
   const scoped = JSON.parse((await runMatrix()).stdout);
   assert.equal(scoped.passed, true);
   assert.deepEqual(scoped.sites.map(row => row.verification.plan.planId), approvedIds);

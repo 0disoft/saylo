@@ -401,7 +401,7 @@ For changed-page verification, pass `--previous-build` and `--previous-verificat
 
 ### Verify a matrix of site deployments
 
-Create and approve a plan for each site with `verify-site-deployment --create-plan`. Write a `saylo-deployment-matrix/v1` JSON file with a nonempty `sites` array. Give each site a unique `id`, an HTTP(S) `origin`, and its own `build`, `receipt`, `endpoints` and `plan` files. Relative file paths start at the matrix file's directory.
+Write a `saylo-deployment-matrix/v1` JSON file with a nonempty `sites` array. Give each site a unique `id`, an HTTP(S) `origin`, and its own `build`, `receipt`, `endpoints` and `plan` files. Relative file paths start at the matrix file's directory.
 
 ```json
 {
@@ -414,6 +414,15 @@ Create and approve a plan for each site with `verify-site-deployment --create-pl
   ]
 }
 ```
+
+Create the plans offline from the same matrix. Plan creation accepts site entries without a `plan` path and does not read any existing plan files.
+
+```sh
+npx --no-install saylo-catalog-release plan-site-deployments \
+  --matrix deployments.json --concurrency 2 > draft-plans.json
+```
+
+The `saylo-deployment-plan-matrix/v1` report includes the matrix SHA-256 and each site's `planned` or `plan-rejected` result in input order. Exit 1 indicates at least one site's evidence was rejected. Review each successful row's `plan` and save that object to the site's `plan` file before verification. Each object has the same `saylo-deployment-plan/v1` format as the output of `verify-site-deployment --create-plan`.
 
 ```sh
 npx --no-install saylo-catalog-release verify-site-deployments \
