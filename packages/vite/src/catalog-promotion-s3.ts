@@ -107,7 +107,10 @@ export function createS3CatalogPromotionStore(options: S3CatalogPromotionStoreOp
     },
     async openArtifact(relativePath, signal) {
       const artifact = await artifactResponse(relativePath, signal);
-      if (artifact) return artifact.response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
+      if (!artifact) return;
+      const { response, lifetime } = artifact;
+      return response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal: lifetime })
+        ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
     },
     async compareAndSwap(expected, manifest, signal) {
       assertPointer(expected);

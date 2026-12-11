@@ -129,9 +129,11 @@ export function createPromotionVerification(options: CatalogPromotionVerificatio
       receive(bytes.byteLength);
       return Uint8Array.from(bytes);
     } catch (cause) {
+      const reason: unknown = lifetime.aborted ? lifetime.reason : cause;
+      const timedOut = reason instanceof Error && reason.name === 'TimeoutError';
       const error = cause instanceof CatalogLoadError ? cause : new CatalogLoadError(
-        lifetime.aborted ? lifetime.reason?.name === 'TimeoutError' ? 'TIMEOUT' : 'ABORTED' : 'CATALOG_HTTP',
-        lifetime.aborted ? 'Catalog release request expired or was cancelled.' : 'Unable to read the catalog release artifact.', { cause });
+        timedOut ? 'TIMEOUT' : lifetime.aborted ? 'ABORTED' : 'CATALOG_HTTP',
+        timedOut || lifetime.aborted ? 'Catalog release request expired or was cancelled.' : 'Unable to read the catalog release artifact.', { cause });
       if (!paths.has(error)) paths.set(error, path);
       throw error;
     }

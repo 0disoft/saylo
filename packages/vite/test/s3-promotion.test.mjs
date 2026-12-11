@@ -123,6 +123,36 @@ test('S3 read deadlines cover an unresponsive signed fetch and an unresponsive a
   assert.equal((await bodyCancelled.promise).name, 'TimeoutError');
 });
 
+test('streamed S3 promotion verification keeps the store deadline after response headers', { timeout: 3000 }, async t => {
+  const { a, contract } = releases();
+  const timeoutMs = 12_345;
+  const rootDeadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => ms === timeoutMs ? rootDeadline.signal : timeout(ms));
+  const started = defer(), cancelled = defer();
+  const reason = new DOMException('The S3 read deadline expired', 'TimeoutError');
+  const keepAlive = setTimeout(() => {}, 3000);
+  t.after(() => clearTimeout(keepAlive));
+  const store = createS3CatalogPromotionStore({ baseUrl: 'https://s3.example.test/bucket/', timeoutMs,
+    async fetch(url) {
+      if (url.pathname.endsWith('/current.json')) return new Response(null, { status: 404 });
+      return new Response(new ReadableStream({
+        pull() { started.resolve(); },
+        cancel(error) { cancelled.resolve(error); },
+      }, { highWaterMark: 0 }));
+    },
+  });
+  const reports = [];
+  const check = assert.rejects(planCatalogPromotion({ store, contract, verificationTimeoutMs: 400,
+    verificationReadLimits: { maxArtifactBytes: 128 }, onVerification: report => reports.push(report),
+  }, a.manifestPath), error => error.code === 'TIMEOUT' && error.cause === reason);
+  await started.promise;
+  rootDeadline.abort(reason);
+  await check;
+  assert.equal(await cancelled.promise, reason);
+  assert.deepEqual(reports[0].profiles[0].failure, { stage: 'profile', code: 'TIMEOUT', artifact: a.manifestPath });
+});
+
 test('apply stops waiting for a legacy pointer adapter without ever invoking compare-and-swap', { timeout: 3_000 }, async () => {
   const { contract, a } = releases();
   const objects = new Map(releaseObjects(a));
