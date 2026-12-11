@@ -72,15 +72,30 @@ Compare the published artifacts with `npm run verify:registry`. The current comm
 | `publish` | boolean. Default `false` |
 | `verify_nuxt` | boolean. Default `false`. Verifies the same tarballs with Nuxt production SSR and Chromium |
 | `verify_astro` | boolean. Default `false`. Verifies the same tarballs with the Astro site audit and Chromium |
+| `resume_run_id` | Optional failed or cancelled publishing run. Requires `publish=true` and the original release inputs and commit |
 | `verify_oidc` | boolean. Default `false`. When `true`, verify the OIDC token exchange for all six release-target Trusted Publishers before validation or publication; all six exchanges passed in release run 44522926893 |
 
-The publishing job runs on Ubuntu, Node 24, and npm 11, on `main` in repository `0disoft/saylo`. Its environment is `npm-release` with `contents: read` and `id-token: write` permissions. After metadata validation, optional OIDC verification, dependency installation and audits, and `npm run check`, the job runs `npm run release:verify-artifacts -- --version <version> --tag <tag>`. That command verifies one set of tarballs with independent JS, TS, and SvelteKit SSR consumers and runs the publication dry run. The same SvelteKit installation verifies HTTP catalog v1, v2 and v3, including partial availability and rollback. It records the version, tag, and manifest SHA-256 in `.release/npm/release-verification.json`. The job uploads the tarballs, manifest, and verification records together. When `publish` is true, `release:publish --publish` checks the records and tarball hashes before contacting the registry. Publish order is core → react → svelte → vue → typegen → vite through OIDC.
+The publishing job runs on Ubuntu, Node 24, and npm 11, on `main` in repository `0disoft/saylo`. Its environment is `npm-release` with `contents: read`, `actions: read`, and `id-token: write` permissions. After metadata validation, optional OIDC verification, dependency installation and audits, and `npm run check`, the job runs `npm run release:verify-artifacts -- --version <version> --tag <tag>`. That command verifies one set of tarballs with independent JS, TS, and SvelteKit SSR consumers and runs the publication dry run. The same SvelteKit installation verifies HTTP catalog v1, v2 and v3, including partial availability and rollback. It records the version, tag, and manifest SHA-256 in `.release/npm/release-verification.json`. The job uploads the tarballs, manifest, and verification records together. When `publish` is true, `release:publish --publish` checks the records and tarball hashes before contacting the registry. Publish order is core → react → svelte → vue → typegen → vite through OIDC.
 
 Starting at 1.19, the release record also links to `.release/npm/release-browser-verification.json`, which records Chromium and Firefox runs of the same packed SvelteKit app. This covers hydration, language changes, lazy route namespaces, open dialog focus, and form state through navigation. The release check needs both browsers installed. For a non-default Firefox installation, set `FIREFOX_BIN`. Existing historical release records retain their original requirements.
 
 Starting at 1.20, the release checks all six published packages for the requested version under the dispatch tag, matching npm metadata, and matching SHA-512 hashes of the downloaded tarballs. Pending reads retry for up to two minutes across the release. A digest mismatch fails that package immediately.
 
 Starting at 1.30, the [public verification workflow](../.github/workflows/verify-npm-publication.yml) runs as a separate job with Actions and contents read permissions. The upload includes `publication-source.json` with the original run, attempt, source commit, version, tag, verification profiles, and manifest SHA-256. Public verification checks the artifact's run and source commit, the original attempt's successful publish step, and the manifest before reading npm. The job summary distinguishes verified, unconfirmed, and failed outcomes.
+
+### Resume a partial npm publication
+
+Start a new release dispatch with `resume_run_id` after the original verify and upload steps passed and its publish step failed or was cancelled. Use the same commit on `main`, version, distribution tag, and Nuxt and Astro options. The original artifact must still be retained and its download digest must match. The resume job checks all six tarball hashes against the original manifest and verifies the matching consumer records before it uploads the same files under the new run. It records the original run in the job summary. The original upload stays available for comparison.
+
+```sh
+gh workflow run release.yml --repo 0disoft/saylo --ref main \
+  -f version=1.50.0 -f dist_tag=latest -f verify_nuxt=true -f verify_astro=true \
+  -f publish=true -f resume_run_id="$FAILED_RELEASE_RUN_ID"
+```
+
+The resumed run skips builds and consumer runs and uses the usual OIDC publisher. It checks every existing package before writing to npm and skips a version only if its integrity and tag match. The public verification job uses the resumed run ID. If that publish step also fails, its run ID can be used for another fresh dispatch while the artifact is available. A dry-run upload, expired artifact, or changed source commit requires a fresh validation.
+
+### Recheck a completed publication
 
 If publication succeeded and the public check is unconfirmed, dispatch the public verification workflow with the original publishing run ID while its artifact is retained. It uses the original inputs and artifact without rebuilding or publishing.
 

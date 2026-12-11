@@ -10,7 +10,7 @@ import { assertReleaseVerification, astroVerificationFile, browserReportFile, nu
   verifyReleaseArtifacts } from '../release-artifacts.mjs';
 import { expectedSvelteKitChecks } from '../pack-fixtures/sveltekit-scenario.mjs';
 import { candidateCheckpoint, sha256 } from '../release-candidate-progress.mjs';
-import { checkPublication, locatePublication, sealPublication } from '../release-publication.mjs';
+import { checkPublication, locatePublication, resumePublication, sealPublication } from '../release-publication.mjs';
 import { verifyPublishedArtifacts } from '../verify-published-release.mjs';
 
 async function fixture(t, version = '0.1.0-alpha.5') {
@@ -105,6 +105,97 @@ test('a completed publication can resume public verification with the original a
   await writeFile(sourcePath, JSON.stringify({ ...source, manifestSha256: 'b'.repeat(64) }));
   await assert.rejects(resume(), /requires the original tarball manifest/);
   assert.equal(registryChecks, 2);
+});
+
+test('an interrupted publish resumes from the verified upload and binds the new attempt to the same bytes', async t => {
+  const f = await fixture(t);
+  const version = f.packs[0].version;
+  const input = { version, tag: 'alpha', publish: false, nuxt: true, astro: true };
+  const repo = { full_name: '0disoft/saylo' };
+  const head = 'a'.repeat(40);
+  const env = { GITHUB_REPOSITORY: repo.full_name,
+    GITHUB_WORKFLOW_REF: '0disoft/saylo/.github/workflows/release.yml@refs/heads/main',
+    GITHUB_SHA: head, GITHUB_RUN_ID: '439', GITHUB_RUN_ATTEMPT: '1' };
+  const run = { id: 438, path: '.github/workflows/release.yml', event: 'workflow_dispatch', head_branch: 'main',
+    repository: repo, head_repository: repo, head_sha: head, status: 'completed', run_attempt: 2 };
+  const artifact = { id: 534, name: 'saylo-npm-' + version, expired: false,
+    workflow_run: { id: run.id, head_sha: head, head_branch: 'main' } };
+  const verified = { name: 'Verify one set of release tarballs with the selected consumers', conclusion: 'success' };
+  const upload = { name: 'Upload verified release artifacts', conclusion: 'success' };
+  const publish = { name: 'Publish verified artifacts through OIDC', conclusion: 'failure' };
+  const job = { name: 'release', status: 'completed', steps: [verified, upload, publish] };
+  const records = {
+    'runs/438': run,
+    'runs/438/artifacts?per_page=100': { total_count: 1, artifacts: [artifact] },
+    'runs/438/attempts/2/jobs': { jobs: [job] },
+  };
+  const read = async endpoint => {
+    assert.ok(Object.hasOwn(records, endpoint), endpoint);
+    return records[endpoint];
+  };
+  await verifyReleaseArtifacts({ directory: f.root, input, async check() {} });
+  const original = await sealPublication(f.root, input, { ...env, GITHUB_RUN_ID: '438', GITHUB_RUN_ATTEMPT: '2' });
+  const proofPath = path.join(f.root, astroVerificationFile);
+  const sourcePath = path.join(f.root, 'publication-source.json');
+  const originalBytes = await readFile(sourcePath);
+  const proofs = [releaseVerificationFile, nuxtVerificationFile, astroVerificationFile, 'manifest.json',
+    ...f.packs.map(pack => pack.filename)];
+  const contents = await Promise.all(proofs.map(file => readFile(path.join(f.root, file))));
+  const resume = (expected = input, execution = env, id = '534') =>
+    resumePublication(f.root, '438', id, expected, execution, read);
+
+  await assert.rejects(resume({ ...input, version: '0.2.0-alpha.5' }), /original release version/);
+  await assert.rejects(resume({ ...input, tag: 'next' }), /original dist-tag/);
+  await assert.rejects(resume({ ...input, nuxt: false }), /original Nuxt profile/);
+  await assert.rejects(resume({ ...input, astro: false }), /original Astro profile/);
+  await assert.rejects(resume(input, { ...env, GITHUB_SHA: 'b'.repeat(40) }), /original release commit/);
+  await assert.rejects(resume(input, { ...env, GITHUB_RUN_ID: '438' }), /new release run/);
+  await assert.rejects(resume(input, env, '999'), /downloaded artifact differs/);
+  run.status = 'in_progress';
+  await assert.rejects(resume(), /finish/);
+  run.status = 'completed';
+  upload.conclusion = 'skipped';
+  await assert.rejects(resume(), /verify and upload/);
+  upload.conclusion = 'success';
+  publish.conclusion = 'success';
+  await assert.rejects(resume(), /use public npm verification/);
+  publish.conclusion = 'failure';
+  await assert.rejects(checkPublication(f.root, '438', '534', read), /did not finish publishing/);
+
+  await writeFile(proofPath, '{}');
+  await assert.rejects(resume(), /Astro verification differs/);
+  await writeFile(proofPath, contents[2]);
+  const tarball = path.join(f.root, f.packs.at(-1).filename);
+  await writeFile(tarball, 'changed');
+  await assert.rejects(resume(), /integrity differs/);
+  await writeFile(tarball, contents.at(-1));
+  await writeFile(path.join(f.root, 'manifest.json'), Buffer.concat([contents[3], Buffer.from(' ')]));
+  await assert.rejects(resume(), /original tarball manifest/);
+  await writeFile(path.join(f.root, 'manifest.json'), contents[3]);
+  assert.deepEqual(await readFile(sourcePath), originalBytes);
+
+  const { source } = await resume();
+  assert.deepEqual(source, { ...original, runId: '439', attempt: '1' });
+  assert.deepEqual(JSON.parse(await readFile(sourcePath, 'utf8')), source);
+  assert.deepEqual(await Promise.all(proofs.map(file => readFile(path.join(f.root, file)))), contents);
+
+  records['runs/439'] = { ...run, id: 439, run_attempt: 1 };
+  records['runs/439/artifacts?per_page=100'] = { total_count: 1, artifacts: [
+    { ...artifact, id: 535, workflow_run: { ...artifact.workflow_run, id: 439 } },
+  ] };
+  const resumedJob = { ...job, steps: [{ name: 'Verify original artifacts for publication resume', conclusion: 'success' }, upload, publish] };
+  records['runs/439/attempts/1/jobs'] = { jobs: [resumedJob] };
+  const again = await resumePublication(f.root, '439', '535', input, { ...env, GITHUB_RUN_ID: '440' }, read);
+  assert.deepEqual(again.source, { ...source, runId: '440' });
+  await writeFile(sourcePath, JSON.stringify(source));
+  publish.conclusion = 'success';
+  const result = await checkPublication(f.root, '439', '535', read, async (options, directory, gate) => {
+    assert.deepEqual(options, input);
+    assert.equal(directory, f.root);
+    assert.equal(gate.expectedManifestSha256, original.manifestSha256);
+    return { exitCode: 0 };
+  });
+  assert.equal(result.exitCode, 0);
 });
 
 test('copies exactly the verified artifacts without repacking or changing the input manifest', async t => {
