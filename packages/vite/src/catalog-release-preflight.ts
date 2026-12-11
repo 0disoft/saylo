@@ -16,9 +16,9 @@ interface CatalogPairVerificationOptions {
   readonly skipVerified?: (key: CatalogKey) => boolean;
 }
 
-export function readCatalogVerificationConcurrency(value = DEFAULT_CONCURRENCY): number {
+export function readCatalogVerificationConcurrency(value = DEFAULT_CONCURRENCY, name = 'verificationConcurrency'): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CONCURRENCY)
-    throw new RangeError(`verificationConcurrency must be an integer between 1 and ${MAX_CONCURRENCY}.`);
+    throw new RangeError(`${name} must be an integer between 1 and ${MAX_CONCURRENCY}.`);
   return value;
 }
 

@@ -89,9 +89,11 @@ export async function verifyAstroDeployment({ directory, build, run }) {
       locale: 'en', catalogNamespacesForRoute: () => ['common'] });
     const bootFile = 'dist/catalog/boot.json';
     await write(bootFile, { manifestUrl, boot });
+    await write('dist/catalog/about-boot.json', { manifestUrl, boot });
     const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [{
       id: 'catalog-fixture', pointerUrl, contractId: release.catalogRevision.contractId,
-      routes: [{ url: ssr + '/catalog/boot.json', locale: 'en', namespaces: ['common'] }],
+      routes: [{ url: ssr + '/catalog/boot.json', locale: 'en', namespaces: ['common'] },
+        { url: ssr + '/catalog/about-boot.json', locale: 'en', namespaces: ['common'] }],
     }] };
     await write(endpointsFile, endpoints);
     const args = ['scripts/verify-deployment.mjs', '--build', buildEvidence, '--receipt', receiptFile, '--endpoints', endpointsFile];
@@ -146,8 +148,10 @@ export async function verifyAstroDeployment({ directory, build, run }) {
       const requestsBeforePlanning = [siteRequests.length, ssrRequests.length];
       assert.deepEqual(JSON.parse((await cli([...input, '--create-plan'])).stdout), plan);
       assert.deepEqual([siteRequests.length, ssrRequests.length], requestsBeforePlanning);
-      const report = JSON.parse((await cli([...input, '--plan', file(planFile)])).stdout);
+      const report = JSON.parse((await cli([...input, '--plan', file(planFile), '--verification-route-concurrency', '2'])).stdout);
       assert.deepEqual(stableVerification(report), stableVerification(plannedReport));
+      assert.deepEqual(ssrRequests.slice(requestsBeforePlanning[1]).filter(url => url.endsWith('boot.json')).sort(),
+        ['/catalog/about-boot.json', '/catalog/boot.json']);
 
       const requestsBeforeRejection = [siteRequests.length, ssrRequests.length];
       await assert.rejects(cli([...input, '--ads', '--plan', file(planFile)]), error => {

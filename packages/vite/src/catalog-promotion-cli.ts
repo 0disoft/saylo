@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { CatalogError, CatalogLoadError } from '@0disoft/saylo-core';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import { TranslationReviewError } from '@0disoft/saylo-typegen/review-check';
+import { parseDeploymentRouteConcurrency } from './catalog-deployment-audit.js';
 import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
@@ -48,6 +49,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
                                                     Compare an applied receipt with live pointers and route boot data.
   verify-site-deployment --help                     Plan or verify a live site and its SSR catalog from build evidence.
   --verification-concurrency <1-32>                Concurrent catalog reads (default 8) or deployment targets (default 4).
+  --verification-route-concurrency <1-32>          Concurrent routes per deployment target (default 1).
   --verification-max-requests <count>              Cap GETs per deployment target (default 128).
   --verification-max-artifact-bytes <bytes>        Cap an individual artifact read.
   --verification-max-total-bytes <bytes>           Cap physical artifact reads in one verification.
@@ -140,7 +142,7 @@ async function main(args: readonly string[]) {
     against: { type: 'string' }, 'verification-concurrency': { type: 'string' },
     'verification-max-artifact-bytes': { type: 'string' }, 'verification-max-total-bytes': { type: 'string' },
     'verification-timeout-ms': { type: 'string' }, 'verification-report': { type: 'boolean' },
-    endpoints: { type: 'string' }, 'verification-max-requests': { type: 'string' },
+    endpoints: { type: 'string' }, 'verification-max-requests': { type: 'string' }, 'verification-route-concurrency': { type: 'string' },
     listing: { type: 'string' }, 'minimum-age-ms': { type: 'string' }, 'retain-manifest': { type: 'string', multiple: true },
     'retain-rollout-receipt': { type: 'string', multiple: true },
     'retain-transition-receipt': { type: 'string', multiple: true },
@@ -161,14 +163,15 @@ async function main(args: readonly string[]) {
     throw new TypeError('--config, --locales-dir and --release-format are only supported by check-build.');
   if (positionals.length === 1 && command === 'verify-deployment') {
     if (!values.receipt || !values.endpoints || Object.keys(values).some(key =>
-      key !== 'receipt' && key !== 'endpoints' && key !== 'verification-max-requests' &&
+      key !== 'receipt' && key !== 'endpoints' && key !== 'verification-max-requests' && key !== 'verification-route-concurrency' &&
       !(key !== 'verification-report' && verificationFlags.some(flag => flag === key))))
       throw new TypeError('verify-deployment requires --receipt and --endpoints with optional verification limits.');
     const { concurrency, maxArtifactBytes, maxTotalBytes, timeoutMs } = verificationSettings(values);
+    const routeConcurrency = parseDeploymentRouteConcurrency(values['verification-route-concurrency']);
     const maxRequests = readInteger(values['verification-max-requests'], 'verification-max-requests', 1);
     const [receipt, targets] = await Promise.all([readJson(values.receipt), readJson(values.endpoints)]);
     const report = await verifyCatalogDeployment(receipt, targets, {
-      ...(concurrency === undefined ? {} : { concurrency }), ...(maxRequests === undefined ? {} : { maxRequests }),
+      routeConcurrency, ...(concurrency === undefined ? {} : { concurrency }), ...(maxRequests === undefined ? {} : { maxRequests }),
       ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }), ...(maxTotalBytes === undefined ? {} : { maxTotalBytes }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
@@ -178,6 +181,8 @@ async function main(args: readonly string[]) {
   }
   if (values.endpoints !== undefined || values['verification-max-requests'] !== undefined)
     throw new TypeError('--endpoints and --verification-max-requests require verify-deployment.');
+  if (values['verification-route-concurrency'] !== undefined)
+    throw new TypeError('--verification-route-concurrency requires verify-deployment or verify-site-deployment.');
   const transition = command === 'transition-plan' || command === 'transition-apply' || command === 'transition-rollback';
   if (command !== 'plan' && command !== 'apply' && command !== 'rollback' && !transition && verificationFlags.some(flag => values[flag] !== undefined))
     throw new TypeError('Verification options are only supported by plan, apply and rollback.');

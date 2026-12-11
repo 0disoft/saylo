@@ -1202,12 +1202,16 @@ test('deployment audit verifies overlapping v3 route scopes over HTTP', async t 
   const contractId = getCatalogRevisionContractId(fixture.contract);
   const routes = new Map();
   const trace = [];
-  let corrupt;
+  let corrupt, blockFirst;
   const origin = await listenOnLoopback(t, async (request, response) => {
     const file = request.url.slice(1);
     trace.push(file);
     if (file === 'current.json') return response.end(JSON.stringify({ manifest: manifestPath }));
-    if (routes.has(file)) return response.end(JSON.stringify(routes.get(file)));
+    if (routes.has(file)) {
+      if (file === 'route-3' && blockFirst) await blockFirst.release.promise;
+      if (file === 'route-6') blockFirst?.refilled.resolve();
+      return response.end(JSON.stringify(routes.get(file)));
+    }
     const asset = file === manifestPath ? blobs.get('manifest.json') : sharedBlobs.get(file);
     response.writeHead(asset === undefined ? 404 : 200).end(file === corrupt ? '{}' : asset);
   });
@@ -1243,11 +1247,80 @@ test('deployment audit verifies overlapping v3 route scopes over HTTP', async t 
   t.diagnostic(JSON.stringify({ requests: target.requests, artifactRequests: artifacts.length,
     receivedBytes: target.receivedBytes, durationMs: target.durationMs }));
 
+  trace.length = 0;
+  const blocked = { release: Promise.withResolvers(), refilled: Promise.withResolvers() };
+  blockFirst = blocked;
+  const check = verifyCatalogDeployment(receipt, endpoints, { routeConcurrency: 3, timeoutMs: 8_000 });
+  try {
+    assert.equal(await Promise.race([blocked.refilled.promise.then(() => true), check.then(() => false)]), true,
+      'Another worker must continue while the first route is held.');
+    assert.ok(trace.includes('route-3'));
+  } finally {
+    blocked.release.resolve();
+    blockFirst = undefined;
+  }
+  const parallel = await check;
+  assert.equal(parallel.outcome, 'verified');
+  assert.deepEqual(parallel.targets[0].routes, target.routes);
+  assert.equal(parallel.targets[0].requests, target.requests);
+  assert.equal(parallel.targets[0].receivedBytes, target.receivedBytes);
+  assert.deepEqual(trace.filter(file => file === manifestPath || file.startsWith('blobs/')).sort(), [...artifacts].sort());
+
+  const [requestLimited] = (await verifyCatalogDeployment(receipt, endpoints, {
+    routeConcurrency: 3, maxRequests: target.requests - 1,
+  })).targets;
+  assert.equal(requestLimited.requests, target.requests - 1);
+  assert.deepEqual(requestLimited.routes.map(route => route.url), endpoints.targets[0].routes.map(route => route.url));
+  assert.ok(requestLimited.routes.some(route => route.code === 'CATALOG_REQUEST_LIMIT'));
+  const [byteLimited] = (await verifyCatalogDeployment(receipt, endpoints, {
+    routeConcurrency: 3, maxTotalBytes: target.receivedBytes - 1,
+  })).targets;
+  assert.ok(byteLimited.routes.some(route => route.code === 'CATALOG_ACTIVATION_LIMIT'));
+
   corrupt = artifacts.find(file => file.startsWith('blobs/'));
   assert.ok(corrupt);
   const next = await verifyCatalogDeployment(receipt, endpoints);
   assert.equal(next.outcome, 'rejected', 'A second audit must fetch its own artifacts.');
   assert.equal(next.targets[0].routes[0].code, 'CATALOG_INTEGRITY');
+});
+
+test('parallel revision audit readers share current artifacts, isolate a caller abort and retry failed work', async () => {
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath, releaseId, blobs, sharedBlobs } = fixture.release();
+  const audit = new AbortController(), local = new AbortController();
+  const index = Promise.withResolvers(), pair = Promise.withResolvers(), pairStarted = Promise.withResolvers();
+  const reads = [];
+  const revision = await openRevisionPayload(JSON.parse(blobs.get('manifest.json')), new URL(manifestPath, origin), releaseId,
+    async (url, digest, signal) => {
+      assert.equal(signal, audit.signal);
+      const file = url.pathname.slice(1);
+      reads.push(file);
+      if (reads.length === 1) await index.promise;
+      if (reads.length === 2) {
+        pairStarted.resolve();
+        await pair.promise;
+      }
+      const contents = sharedBlobs.get(file);
+      assert.equal(hash(contents), digest);
+      return { payload: JSON.parse(contents), byteLength: Buffer.byteLength(contents) };
+    }, { cacheAuditArtifacts: true, auditReadSignal: audit.signal, timeoutMs: 5000 });
+
+  const abandoned = assert.rejects(revision.openScope(['section-0'], local.signal), { name: 'AbortError' });
+  const continuing = revision.openScope(['section-0'], audit.signal);
+  local.abort();
+  await abandoned;
+  assert.equal(reads.length, 1);
+  index.resolve();
+
+  const scopes = await Promise.all([continuing, revision.openScope(['section-0'], audit.signal)]);
+  const results = Promise.allSettled(scopes.map(scope => scope.loadCatalog('fr', 'section-0', audit.signal)));
+  await pairStarted.promise;
+  pair.reject(new Error('catalog temporarily unavailable'));
+  assert.deepEqual((await results).map(item => item.status), ['rejected', 'rejected']);
+  assert.equal(reads.length, 2, 'Both callers must share the failing physical read.');
+  assert.equal((await scopes[0].loadCatalog('fr', 'section-0', audit.signal)).status, 'present');
+  assert.equal(reads.length, 3);
+  assert.equal(reads[1], reads[2]);
 });
 
 test('v3 audit scope reuse evicts the oldest verified indexes and catalogs at its entry limits', async () => {
@@ -1298,7 +1371,7 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
     const status = responseStatuses.get(request.url);
     if (status) return response.writeHead(status).end();
     if (request.url === '/current.json') return response.end(JSON.stringify({ manifest: selected }));
-    if (request.url === '/home') {
+    if (request.url === '/home' || request.url === '/about') {
       if (redirected) return response.writeHead(302, { location: '/redirect-destination' }).end();
       if (stall) { response.writeHead(200).write('{'); return; }
       return response.end(JSON.stringify(currentBoot));
@@ -1318,6 +1391,8 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   }
   await setBoot(false);
   assert.equal((await verifyCatalogDeployment(first, endpoints)).outcome, 'verified');
+  const multiple = { ...target, routes: [...target.routes, { ...target.routes[0], url: url('about') }] };
+  assert.equal((await verifyCatalogDeployment(first, { ...endpoints, targets: [multiple] }, { routeConcurrency: 2 })).outcome, 'verified');
   selected = shared.manifestPath;
   await setBoot(true);
   const files = ['receipt.json', 'endpoints.json'];
@@ -1328,6 +1403,11 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   const { stdout } = await invoke();
   const verified = JSON.parse(stdout);
   assert.equal(verified.outcome, 'verified');
+  await writeFile(path.join(f.root, files[1]), JSON.stringify({ ...endpoints, targets: [multiple] }));
+  const parallel = JSON.parse((await invoke('--verification-route-concurrency', '2')).stdout);
+  assert.equal(parallel.outcome, 'verified');
+  assert.deepEqual(parallel.targets[0].routes.map(route => route.url), multiple.routes.map(route => route.url));
+  await writeFile(path.join(f.root, files[1]), JSON.stringify(endpoints));
   const { requests, receivedBytes } = verified.targets[0];
   assert.equal((await verifyCatalogDeployment(receipt, endpoints, { maxTotalBytes: receivedBytes })).outcome, 'verified');
   await assert.rejects(invoke('--verification-max-requests', String(requests - 1)), failure => {
@@ -1341,6 +1421,8 @@ test('deployment CLI verifies existing boot formats and bounds failed HTTP obser
   assert.equal(oversized.pointer.code, 'CATALOG_ARTIFACT_LIMIT');
   assert.equal(oversized.requests, 1);
   const beforeInvalid = requestCount;
+  await assert.rejects(invoke('--verification-route-concurrency', '33'), /--verification-route-concurrency/);
+  await assert.rejects(verifyCatalogDeployment(receipt, endpoints, { routeConcurrency: 1.5 }), /routeConcurrency/);
   await assert.rejects(verifyCatalogDeployment(receipt, { ...endpoints, targets: [target, target] }), /unique id/);
   await assert.rejects(invoke('--store', root), /requires --receipt and --endpoints/);
   assert.equal(requestCount, beforeInvalid, 'Invalid input is rejected before fetching endpoints.');

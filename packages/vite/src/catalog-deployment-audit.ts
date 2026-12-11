@@ -34,6 +34,8 @@ export interface CatalogDeploymentVerificationOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly signal?: AbortSignal;
   readonly concurrency?: number;
+  /** Maximum concurrent route checks within each target. Defaults to 1. */
+  readonly routeConcurrency?: number;
   readonly timeoutMs?: number;
   readonly maxRequests?: number;
   readonly maxArtifactBytes?: number;
@@ -225,6 +227,26 @@ const verified = { outcome: 'verified' } as const;
 const mismatch = (code: string) => ({ outcome: 'mismatch' as const, code });
 const bootMismatch = () => mismatch('CATALOG_BOOT_RELEASE');
 
+const defaultRouteConcurrency = 1;
+
+export function parseDeploymentRouteConcurrency(value: string | undefined): number {
+  if (value === undefined) return defaultRouteConcurrency;
+  return readCatalogVerificationConcurrency(/^\d+$/.test(value) ? Number(value) : NaN, '--verification-route-concurrency');
+}
+
+async function verifyConcurrently<Input, Result>(items: readonly Input[], concurrency: number,
+  verify: (item: Input) => Promise<Result>): Promise<Result[]> {
+  const results: Result[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await verify(items[index]!);
+    }
+  }));
+  return results;
+}
+
 function decodeRouteBoot(boot: string) {
   let format: unknown;
   try { format = JSON.parse(boot)?.format; }
@@ -246,7 +268,7 @@ async function matchBoot(source: CatalogSource, snapshot: ReturnType<typeof deco
 }
 
 async function auditTarget(target: ReturnType<typeof readTargets>[number], expected: ReturnType<typeof receiptExpected>,
-  probe: ReturnType<ReturnType<typeof networkFor>>): Promise<TargetVerification> {
+  probe: ReturnType<ReturnType<typeof networkFor>>, routeConcurrency: number): Promise<TargetVerification> {
   const { id, pointerUrl, contractId } = target;
   const started = performance.now();
   let pointerAddress: ObservedPointer | undefined;
@@ -257,14 +279,14 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
       const manifest = resolveHttpCatalogPointerManifest(await probe.json(pointerUrl), pointerUrl);
       pointerAddress = immutableAddress(manifest);
       if (pointerAddress.releaseId !== expected.releaseId) return mismatch('CATALOG_POINTER_RELEASE');
-      const release = await openHttpCatalogAuditRelease(manifest, { ...probe, ...(contractId === undefined ? {} : { contractId }) });
+      const release = await openHttpCatalogAuditRelease(manifest, { ...probe, ...(contractId === undefined ? {} : { contractId }),
+        ...(routeConcurrency > 1 ? { auditReadSignal: probe.signal } : {}) });
       source = release.catalogSource;
       revision = release.catalogRevision;
       return verified;
     } catch (cause) { return probe.failure(cause); }
   })();
-  const routes: TargetVerification['routes'][number][] = [];
-  for (const { url, locale, namespaces } of target.routes) {
+  const routes = await verifyConcurrently(target.routes, routeConcurrency, async ({ url, locale, namespaces }) => {
     const route = { url: url.href, expected: { locale, namespaces } };
     let observed: ObservedBoot | undefined;
     try {
@@ -297,11 +319,11 @@ async function auditTarget(target: ReturnType<typeof readTargets>[number], expec
         const scope = revision ? await revision.openScope(namespaces, probe.signal) : source;
         result = await matchBoot(scope!, snapshot, probe.signal) ? verified : mismatch('CATALOG_BOOT_CONTENT');
       }
-      routes.push({ ...route, observed, ...result });
+      return { ...route, observed, ...result };
     } catch (cause) {
-      routes.push({ ...route, ...(observed ? { observed } : {}), ...probe.failure(cause) });
+      return { ...route, ...(observed ? { observed } : {}), ...probe.failure(cause) };
     }
-  }
+  });
   const { requests, receivedBytes } = probe.stats;
   return { id, pointerUrl: pointerUrl.href, ...(contractId ? { contractId } : {}),
     outcome: pointer.outcome === 'verified' && routes.every(route => route.outcome === 'verified') ? 'verified' : 'rejected',
@@ -330,14 +352,8 @@ export async function verifyCatalogDeployment(receipt: Receipt, input: CatalogDe
   const { expected, targets } = deploymentEvidence(receipt, input);
   const openProbe = networkFor(options);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
-  const results: TargetVerification[] = [];
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, async () => {
-    while (next < targets.length) {
-      const index = next++;
-      results[index] = await auditTarget(targets[index]!, expected, openProbe());
-    }
-  }));
+  const routeConcurrency = readCatalogVerificationConcurrency(options.routeConcurrency ?? defaultRouteConcurrency, 'routeConcurrency');
+  const results = await verifyConcurrently(targets, concurrency, target => auditTarget(target, expected, openProbe(), routeConcurrency));
   return { format: 'saylo-catalog-deployment-verification/v1',
     outcome: results.every(target => target.outcome === 'verified') ? 'verified' : 'rejected',
     expected, targets: results };

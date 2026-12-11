@@ -36,7 +36,7 @@ export interface HttpCatalogRelease {
 }
 
 type RevisionReleaseOptions = Omit<HttpCatalogReleaseOptions, 'initialSnapshot'> & { readonly contractId?: string };
-type AuditCacheOptions = { readonly cacheAuditArtifacts?: boolean };
+type AuditCacheOptions = { readonly cacheAuditArtifacts?: boolean; readonly auditReadSignal?: AbortSignal };
 
 export type DecodedCatalogs = ReadonlyMap<string, WeakRef<ParsedCatalog>>;
 export interface CachedBlob {
@@ -189,7 +189,7 @@ async function openPinnedRevision(manifestUrl: string | URL, options: RevisionRe
 }
 
 /** Keep the verified v3 artifacts for one audit target, with no cache shared across targets. */
-export async function openHttpCatalogAuditRelease(manifestUrl: string | URL, options: RevisionReleaseOptions):
+export async function openHttpCatalogAuditRelease(manifestUrl: string | URL, options: RevisionReleaseOptions & AuditCacheOptions):
   Promise<{ readonly catalogSource?: CatalogSource; readonly catalogRevision?: CatalogRevision }> {
   if (options.contractId === undefined) return openRelease(manifestUrl, options);
   return { catalogRevision: await openPinnedRevision(manifestUrl, { ...options, cacheAuditArtifacts: true }) };

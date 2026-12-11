@@ -301,6 +301,8 @@ The defaults are four concurrent targets, 128 GETs, 4 MiB per response, 16 MiB o
 
 For v3 targets with a `contractId`, overlapping route scopes share verified namespace indexes and decoded catalogs during that target's audit. The cache retains up to 32 indexes or 1 MiB of their encoded bytes and up to 64 catalogs or 3 MiB of their encoded bytes. Each route's boot response is still fetched and checked. The report's request and byte counts measure network reads. A new target or audit takes fresh observations.
 
+Use `--verification-route-concurrency <1-32>` to overlap route checks within each target when route responses are slow. The default is one route at a time. Parallel v3 route checks share an in-flight read of the same immutable artifact within their target and contract. Each route still fetches and validates its own boot. The routes share the target's request, byte, and time limits, and results stay in input order. Node callers can pass `routeConcurrency` to `verifyCatalogDeployment`.
+
 Node applications can use the same check with `verifyCatalogDeployment(receipt, targets, options)` from `@0disoft/saylo-vite/catalog-promotion`.
 
 ### Verify a static site and its SSR catalog from a separate CI job
@@ -318,6 +320,8 @@ npx --no-install saylo-catalog-release verify-site-deployment \
 ```
 
 `--create-plan` reads the local files and emits a `saylo-deployment-plan/v1` without contacting the deployments. Supply the approved plan with `--plan` and the same inputs to verify it. A mismatched plan is rejected before either audit starts. Omit both options for a full audit without plan approval. Verification emits `saylo-deployment-verification/v1` with the static HTML and sitemap audit and the SSR catalog audit. Exit status 0 means both passed. Exit status 1 indicates a failed audit or rejected input.
+
+The combined command also accepts `--verification-route-concurrency` for the SSR portion. The setting leaves the plan ID and static site audit unchanged.
 
 For changed-page verification, pass `--previous-build` and `--previous-verification` to both commands. If routes moved, include the approved `--redirects` file. Add `--ads` to both commands to check live ads.txt syntax and seller entries. The Astro starter's `deployment:verify -- --ads` also checks the configured AdSense publisher.
 
