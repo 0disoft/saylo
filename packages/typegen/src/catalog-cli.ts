@@ -43,9 +43,9 @@ async function runCatalog(args: readonly string[]): Promise<void> {
   json = invocation.values.json ?? false;
   if (invocation.kind === 'help') console.log(catalogHelp);
   else {
-    const { command, values, writesFiles, xliffProfile } = invocation;
+    const { command, values, writesFiles, xliffProfile, handoffProfile } = invocation;
     if (writesFiles) cancellation = createCliCancellation();
-    json ||= values['select-work'] === true || ['snapshot', 'export', 'refresh'].includes(command);
+    json ||= values['select-work'] === true || values.handoff !== undefined || ['snapshot', 'export', 'refresh'].includes(command);
     const filename = values.config ?? (existsSync('saylo.config.json') ? 'saylo.config.json' : undefined);
     const loaded = filename === undefined ? {} : loadProjectConfig(filename);
     const config = resolveProjectConfig({ ...loaded,
@@ -58,8 +58,9 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     if (command === 'approve' && !config.reviews) throw new CatalogUsageError('approve requires --reviews <file.json> or config.reviews.');
     if (command === 'review-report' && !config.baseline) throw new CatalogUsageError('review-report requires --baseline <file.json> or config.baseline.');
     if (values['require-approved'] && !config.reviews) throw new CatalogUsageError('--require-approved requires --reviews <file.json> or config.reviews.');
-    const xliffLocale = values.format === 'xliff' ? config.checkLocales?.[0] : undefined;
-    if (values.format === 'xliff' && (!xliffLocale || xliffLocale === config.baseLocale))
+    const singleXliff = command === 'export' && values.format === 'xliff';
+    const xliffLocale = singleXliff ? config.checkLocales?.[0] : undefined;
+    if (singleXliff && (!xliffLocale || xliffLocale === config.baseLocale))
       throw new CatalogUsageError('XLIFF export requires a target locale different from the base locale.');
     const inspected = await inspectProject(config);
     const registry = config.messageRegistry === undefined ? undefined : await readMessageRegistry(config.messageRegistry,
@@ -76,13 +77,21 @@ async function runCatalog(args: readonly string[]): Promise<void> {
     const metadata = values.metadata === undefined ? undefined : await readTranslationMetadata(values.metadata);
     const selection = values.selection === undefined || command === 'review-report' || command === 'import' ? undefined
       : await readTranslationSelection(values.selection, config.baseLocale, command === 'export' ? report.locales : undefined, registry);
-    const workOptions = { withContext: values['with-context'] === true || xliffLocale !== undefined,
+    const workOptions = { withContext: values['with-context'] === true || values.format === 'xliff',
       ...(metadata ? { metadata } : {}), ...(selection === undefined ? {} : { selection }) };
     const xliffCheckpoint = values['xliff-checkpoint'];
     const encodeWork = (work: TranslationWorkfile) => registry ? managedWorkfile(work, registry) : work;
     const readWork = (file: string) => readTranslationWorkfile(file, config.baseLocale, xliffCheckpoint, xliffProfile);
     const readResolvedWork = async (file: string) => resolveManagedWorkfile(await readWork(file), registry);
     cancellation?.throwIfCancelled();
+    const outputOptions = () => {
+      const protectedFiles = [filename, config.messageRegistry, values.file, values.metadata, values.selection, values['key-usage'],
+        command === 'export' ? undefined : xliffCheckpoint,
+        command === 'snapshot' ? undefined : config.baseline, approvals?.file]
+        .filter((file): file is string => file !== undefined);
+      return { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal,
+        ...(registry ? { beforePublish: async () => registry.assertCurrent(cancellation?.signal) } : {}) };
+    };
     const emitJson = async (value: unknown, blocked: boolean, canSave: boolean) => {
       const po = command === 'export' && values.format === 'po' && canSave;
       const outputText = po ? serializeTranslationPo(value as TranslationWorkfile) : canSave && xliffLocale && xliffCheckpoint === undefined
@@ -93,12 +102,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         else console.log(outputText ?? JSON.stringify(value));
         return;
       }
-      const protectedFiles = [filename, config.messageRegistry, values.file, values.metadata, values.selection, values['key-usage'],
-        command === 'export' ? undefined : xliffCheckpoint,
-        command === 'snapshot' ? undefined : config.baseline, approvals?.file]
-        .filter((file): file is string => file !== undefined);
-      const options = { localesDir: config.localesDir, protectedFiles, signal: cancellation!.signal,
-        ...(registry ? { beforePublish: async () => registry.assertCurrent(cancellation?.signal) } : {}) };
+      const options = outputOptions();
       let writtenFiles: readonly string[];
       if (xliffLocale && xliffCheckpoint !== undefined) {
         const { serializeTranslationXliffExchange } = await import('./catalog-xliff.js');
@@ -117,11 +121,26 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         values['require-approved'] ? readTranslationSelectionEntries(values.selection!, config.baseLocale, undefined, registry) : undefined,
       ]);
       const work = resolved?.work;
+      const handoffPlan = values.handoff === undefined ? undefined : planCatalogSync(inspected.inspection, report, index);
       const result = createCatalogReviewReport(inspected.inspection, report, baseline!, {
         ...(approvals ? { approvals: approvals.approvals } : {}), ...(work ? { work } : {}), ...(usage ? { usage } : {}),
         ...(approvalSelection ? { approvalSelection } : {}),
+        ...(handoffPlan ? { syncPlan: handoffPlan } : {}),
       }, index);
-      if (values['select-work']) {
+      if (values.handoff !== undefined && handoffPlan) {
+        if (result.blocked) console.log(JSON.stringify(result));
+        else {
+          const { writeTranslationHandoff } = await import('./catalog-handoff.js');
+          const output = await writeTranslationHandoff(values.handoff, result, handoffPlan, index, {
+            format: values.format === 'xliff' || values.format === 'po' ? values.format : 'json',
+            ...(handoffProfile ? { profile: handoffProfile } : {}), ...(registry ? { registry } : {}),
+            work: workOptions, output: outputOptions(),
+            baseline: createReviewBaseline(inspected.inspection, config.baseLocale, index),
+          });
+          cancellation!.throwIfCancelled(output.writtenFiles);
+          console.log(JSON.stringify(output));
+        }
+      } else if (values['select-work']) {
         if (result.blocked) await emitJson(result, true, false);
         else {
           const selected = selectReviewWork(result);

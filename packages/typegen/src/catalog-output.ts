@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, lstat, open, realpath, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafePath } from './catalog-io.js';
 import { writeAndCloseStagedFile } from './staged-file.js';
@@ -35,16 +35,13 @@ export function writeXliffExchangeOutput(filename: string, source: string, check
     options);
 }
 
-interface CatalogArtifact {
+export interface CatalogArtifact {
   readonly filename: string;
   readonly value: unknown;
   readonly format: 'json' | 'po' | 'xliff';
 }
 
-async function outputPath(filename: string, format: CatalogArtifact['format'], options: CatalogOutputOptions) {
-  const extension = format === 'xliff' ? '.xlf or .xliff' : `.${format}`;
-  if (!(format === 'xliff' ? /\.(?:xlf|xliff)$/i.test(filename) : filename.endsWith(extension)))
-    throw new Error(`--out-file must name a new ${extension} file.`);
+async function newOutputPath(filename: string, options: CatalogOutputOptions) {
   const target = path.resolve(filename), directory = path.dirname(target), parent = await realpath(directory);
   if (path.relative(directory, parent)) throw new Error('Output parent must be an existing, non-symlink directory.');
   if (options.localesDir !== undefined) {
@@ -60,6 +57,31 @@ async function outputPath(filename: string, format: CatalogArtifact['format'], o
   return { parent, target };
 }
 
+async function outputPath(filename: string, format: CatalogArtifact['format'], options: CatalogOutputOptions) {
+  const extension = format === 'xliff' ? '.xlf or .xliff' : `.${format}`;
+  if (!(format === 'xliff' ? /\.(?:xlf|xliff)$/i.test(filename) : filename.endsWith(extension)))
+    throw new Error(`--out-file must name a new ${extension} file.`);
+  return newOutputPath(filename, options);
+}
+
+export function catalogArtifactSource({ value, format }: CatalogArtifact): string {
+  const source = format === 'json' ? JSON.stringify(value, null, 2) : value;
+  if (typeof source !== 'string') throw new Error('Output must be JSON serializable or text.');
+  return source.endsWith('\n') ? source : source + '\n';
+}
+
+/** Reserve a new directory exclusively and publish its artifacts in the supplied order. */
+export async function writeCatalogOutputDirectory(directory: string, artifacts: readonly CatalogArtifact[],
+  options: CatalogOutputOptions): Promise<readonly string[]> {
+  if (artifacts.some(({ filename }) => !filename || /[\\/]/.test(filename) || filename === '.' || filename === '..'))
+    throw new TypeError('Directory outputs require simple filenames.');
+  const { parent, target } = await newOutputPath(directory, options);
+  options.signal?.throwIfAborted();
+  assertSafePath(parent, target);
+  await mkdir(target);
+  return writeArtifacts(artifacts.map(artifact => ({ ...artifact, filename: path.join(target, artifact.filename) })), options);
+}
+
 async function writeArtifacts(artifacts: readonly CatalogArtifact[], options: CatalogOutputOptions): Promise<readonly string[]> {
   const writtenFiles: string[] = [];
   const staged: { parent: string; target: string; temp: string }[] = [];
@@ -67,18 +89,17 @@ async function writeArtifacts(artifacts: readonly CatalogArtifact[], options: Ca
   const cleanupErrors: unknown[] = [];
   try {
     options.signal?.throwIfAborted();
-    const outputs = await Promise.all(artifacts.map(async ({ filename, value, format }) => ({
-      ...await outputPath(filename, format, options), source: format === 'json' ? JSON.stringify(value, null, 2) : value,
+    const outputs = await Promise.all(artifacts.map(async artifact => ({
+      ...await outputPath(artifact.filename, artifact.format, options), source: catalogArtifactSource(artifact),
     })));
     for (const { parent, target, source } of outputs) {
-      if (typeof source !== 'string') throw new Error('Output must be JSON serializable or text.');
       options.signal?.throwIfAborted();
       const temp = path.join(parent, `.${path.basename(target)}.saylo-output-${randomUUID()}.tmp`);
       const handle = await open(temp, 'wx', 0o666);
       staged.push({ parent, target, temp });
       await writeAndCloseStagedFile(handle, 'Output staging and handle cleanup failed', () => {
         options.signal?.throwIfAborted();
-        return handle.writeFile(source.endsWith('\n') ? source : source + '\n');
+        return handle.writeFile(source);
       });
     }
     options.signal?.throwIfAborted();

@@ -11,7 +11,7 @@ interface BatchInput {
   readonly xliffProfile?: XliffProfile;
 }
 
-const format = 'saylo-translation-batch/v1';
+export const translationBatchFormat = 'saylo-translation-batch/v1';
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPath = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && !value.includes('\0');
@@ -21,7 +21,7 @@ export async function readTranslationBatchManifest(filename: string, signal?: Ab
   try {
     const bytes = await readFile(file, { signal });
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (!record(value) || value.format !== format || !Array.isArray(value.files) || !value.files.length ||
+    if (!record(value) || value.format !== translationBatchFormat || !Array.isArray(value.files) || !value.files.length ||
         Object.keys(value).length !== 2)
       throw new TypeError('Expected a saylo-translation-batch/v1 object with a nonempty files array.');
     const directory = path.dirname(file);
@@ -55,7 +55,7 @@ export async function readTranslationBatch(filename: string, baseLocale: string,
   const loaded = await mapFileTasks(manifest.inputs, ({ file, xliffCheckpoint, xliffProfile }) =>
     readTranslationWorkfileWithFingerprint(file, baseLocale, xliffCheckpoint, signal, xliffProfile), signal ? { signal } : {});
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([format, manifest.file, manifest.sha256, loaded.map(input => input.fingerprint)]))
+    .update(JSON.stringify([translationBatchFormat, manifest.file, manifest.sha256, loaded.map(input => input.fingerprint)]))
     .digest('hex');
   return { workfiles: loaded.map(({ file, work }) => ({ file, work })), fingerprint,
     inputDigests: [{ file: manifest.file, sha256: manifest.sha256 }, ...loaded.flatMap(input => input.inputDigests)] };

@@ -3,7 +3,7 @@ import type { CatalogReviewBaseline } from './catalog-review.js';
 import { approvalIdentity, checkSelectedApprovals, reviewApprovalStatus } from './catalog-approvals.js';
 import type { ReviewApprovals } from './catalog-approvals.js';
 import { planCatalogSync } from './catalog-sync.js';
-import type { CatalogSyncChange } from './catalog-sync.js';
+import type { CatalogSyncChange, CatalogSyncPlan } from './catalog-sync.js';
 import { reviewWorkConflicts } from './catalog-refresh.js';
 import type { TranslationRefreshConflict } from './catalog-refresh.js';
 import type { TranslationWorkfile } from './catalog-workfile.js';
@@ -67,13 +67,14 @@ function classifySource(previous: string | undefined, current: string | undefine
 
 export function createCatalogReviewReport(input: CatalogInspection, checked: CatalogCheckReport, baseline: CatalogReviewBaseline | undefined, options: {
   approvals?: ReviewApprovals; work?: TranslationWorkfile; usage?: UsageEvidence; approvalSelection?: readonly TranslationWorkIdentity[];
+  syncPlan?: CatalogSyncPlan;
 } = {}, index = createCatalogWorkIndex(input.files, checked.baseLocale)) {
   const { approvals, work, usage, approvalSelection } = options;
   const { baseLocale } = checked;
   const current = index.sourceHashes();
   const previous = baseline?.messages ?? current;
   const targets = checked.locales.filter(locale => locale !== baseLocale);
-  const plan = planCatalogSync(input, checked, index);
+  const plan = options.syncPlan ?? planCatalogSync(input, checked, index);
   const refresh = work ? reviewWorkConflicts(checked, work, index) : undefined;
   const { bases, pairs } = index;
   const unavailable = new Set(input.invalidCatalogs.map(file => catalogPairKey(file.locale, file.namespace)));

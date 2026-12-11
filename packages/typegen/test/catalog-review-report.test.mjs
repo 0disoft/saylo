@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +10,11 @@ import { inspectProject } from '../dist/catalog-audit.js';
 import { translationHash } from '../dist/catalog-approvals.js';
 import { createReviewBaseline } from '../dist/catalog-review.js';
 import { readTranslationWorkfile } from '../dist/catalog-workfile.js';
+import { readTranslationBatch } from '../dist/catalog-work-batch.js';
+import { writeTranslationHandoff } from '../dist/catalog-handoff.js';
+import { createCatalogReviewReport } from '../dist/catalog-review-report.js';
+import { createCatalogWorkIndex } from '../dist/catalog-work-index.js';
+import { planCatalogSync } from '../dist/catalog-sync.js';
 
 const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
 async function fixture(t) {
@@ -36,8 +42,135 @@ async function fixture(t) {
     assert.equal(result.status, expected, result.stdout + result.stderr);
     return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout;
   };
-  return { root, files, write, baseline, command, run: (expected, ...args) => command(expected, 'review-report', ...args) };
+  return { root, config, files, write, baseline, command, run: (expected, ...args) => command(expected, 'review-report', ...args) };
 }
+
+test('review handoff freezes a multi-locale XLIFF batch for guarded return and separate approval', async t => {
+  const f = await fixture(t);
+  const read = name => readFile(path.join(f.root, name), 'utf8');
+  const json = async name => JSON.parse(await read(name));
+  const [base, fr, ko] = f.files;
+  await f.write(base, { title: 'Before', removed: 'Remove me', same: 'Unchanged', welcome: 'Welcome {name}' });
+  await f.write('notes.json', { format: 'saylo-translation-metadata/v1', messages: { 'common:welcome': { description: 'A greeting' } } });
+  const args = ['--format', 'xliff', '--locales', 'ko,fr', '--handoff-xliff-profile', 'crowdin', '--metadata', 'notes.json', '--json'];
+  const original = await Promise.all([...f.files, 'baseline.json', 'reviews.json'].map(read));
+  const result = f.run(0, '--handoff', 'outgoing', ...args);
+  assert.equal(result.outcome, 'ready');
+  assert.equal(result.writtenFiles.at(-1), path.join(f.root, 'outgoing', 'batch.json'));
+  const receipt = await json('outgoing/handoff.json');
+  assert.equal(receipt.format, 'saylo-translation-handoff/v1');
+  assert.equal(receipt.baseLocale, 'en');
+  assert.deepEqual(receipt.tasks.map(({ locale, count, xliffProfile }) => [locale, count, xliffProfile]), [
+    ['fr', 1, 'crowdin'], ['ko', 1, 'crowdin'],
+  ]);
+  assert.deepEqual((await readdir(path.join(f.root, 'outgoing'))).sort(), [...receipt.files.map(entry => entry.file), 'handoff.json'].sort());
+  for (const { file, sha256 } of receipt.files) assert.equal(createHash('sha256').update(await read('outgoing/' + file)).digest('hex'), sha256);
+  const fresh = createReviewBaseline((await inspectProject({ ...f.config, localesDir: path.join(f.root, 'locales') })).inspection, 'en');
+  assert.deepEqual(await json('outgoing/baseline.json'), fresh);
+  const selection = await json('outgoing/selection.json');
+  assert.deepEqual(selection.entries, ['fr', 'ko'].map(locale => ({ locale, namespace: 'common', id: 'welcome' })));
+  const { workfiles } = await readTranslationBatch(path.join(f.root, 'outgoing/batch.json'), 'en');
+  for (const { work } of workfiles) {
+    assert.equal(work.entries[0].sourceHash, fresh.messages['common:welcome']);
+    assert.equal(work.entries[0].translation, null);
+    assert.equal(work.entries[0].context.metadata.description, 'A greeting');
+  }
+  assert.deepEqual(await Promise.all([...f.files, 'baseline.json', 'reviews.json'].map(read)), original);
+  f.run(0, '--handoff', 'again', ...args);
+  for (const file of await readdir(path.join(f.root, 'outgoing'))) assert.equal(await read('again/' + file), await read('outgoing/' + file));
+
+  await cp(path.join(f.root, 'outgoing'), path.join(f.root, 'returned'), { recursive: true });
+  for (const [locale, translation] of [['fr', 'Bienvenue {name}'], ['ko', '환영합니다 {name}']]) {
+    const file = `returned/work-${locale}.xlf`;
+    const edited = (await read(file)).replace('state="initial"', 'state="final"')
+      .replace('</source>', `</source><target xml:space="preserve">${translation}</target>`);
+    await writeFile(path.join(f.root, file), edited);
+  }
+  const importArgs = ['import', '--batch-manifest', 'returned/batch.json', '--selection', 'returned/selection.json', '--json'];
+  const preview = f.command(0, ...importArgs, '--dry-run', '--plan-id');
+  assert.equal(preview.changes.length, 2);
+  assert.deepEqual(await Promise.all(f.files.map(read)), original.slice(0, 3));
+  f.command(0, ...importArgs, '--apply', '--expect-plan', preview.planId);
+  assert.equal((await json(fr)).welcome, 'Bienvenue {name}');
+  assert.equal((await json(ko)).welcome, '환영합니다 {name}');
+  assert.equal(await read('reviews.json'), original[4]);
+  const approval = f.command(0, 'approve', '--file', 'returned/work-fr.xlf', '--xliff-checkpoint', 'returned/work-fr.checkpoint.json',
+    '--xliff-profile', 'crowdin', '--apply', '--json');
+  assert.deepEqual(approval.changes.map(change => [change.locale, change.id]), [['fr', 'welcome']]);
+});
+
+test('handoff exports existing JSON and PO contracts with managed identities', async t => {
+  const f = await fixture(t);
+  await f.write(f.files[0], { title: 'Before', removed: 'Remove me', same: 'Unchanged', added: 'New' });
+  f.command(0, 'registry', '--project', 'handoff-test', '--out-file', 'registry.json', '--json');
+  await f.write('saylo.config.json', { ...f.config, messageRegistry: 'registry.json', baseline: 'managed.json', reviews: undefined });
+  f.command(0, 'snapshot', '--out-file', 'managed.json', '--json');
+  const json = async name => JSON.parse(await readFile(path.join(f.root, name), 'utf8'));
+  const registry = await json('registry.json');
+  const { messageId } = registry.entries.find(entry => entry.key === 'common:added');
+  for (const format of ['json', 'po']) {
+    const result = f.run(0, '--handoff', format, '--format', format, '--locales', 'fr', '--json');
+    assert.equal(result.outcome, 'ready');
+    assert.deepEqual(await json(format + '/batch.json'), {
+      format: 'saylo-translation-batch/v1', files: [{ file: 'work-fr.' + format }],
+    });
+    assert.deepEqual(await json(format + '/baseline.json'), await json('managed.json'));
+    assert.deepEqual(await json(format + '/selection.json'), { format: 'saylo-translation-selection/v2',
+      baseLocale: 'en', projectId: registry.projectId, entries: [{ locale: 'fr', messageId }] });
+    const { workfiles: [{ work }] } = await readTranslationBatch(path.join(f.root, format, 'batch.json'), 'en');
+    assert.equal(work.format, 'saylo-translation-work/v4');
+    assert.equal(work.entries[0].messageId, messageId);
+    const report = f.command(0, 'import', '--batch-manifest', format + '/batch.json', '--selection', format + '/selection.json',
+      '--dry-run', '--json');
+    assert.deepEqual(report.changes, []);
+  }
+});
+
+test('handoff reports empty and blocked reviews and reserves a new directory only for work', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(f.run(0, '--handoff', 'empty', '--json'), {
+    format: 'saylo-translation-handoff-result/v1', outcome: 'no-work', writtenFiles: [],
+  });
+  await assert.rejects(readdir(path.join(f.root, 'empty')), { code: 'ENOENT' });
+  assert.match(f.run(2, '--handoff', 'invalid', '--select-work', '--json').error.message, /--handoff/);
+  assert.match(f.run(2, '--handoff', 'invalid', '--handoff-xliff-profile', 'crowdin', '--json').error.message, /--format xliff/);
+  await f.write(f.files[0], { title: 'Before', removed: 'Remove me', same: 'Unchanged', added: 'New' });
+  assert.match(f.run(2, '--handoff', 'locales/out', '--json').error.message, /outside the locales directory/);
+  await mkdir(path.join(f.root, 'existing'));
+  await f.write('existing/untouched.json', { value: 1 });
+  assert.match(f.run(2, '--handoff', 'existing', '--json').error.message, /already exists/);
+  assert.deepEqual(await readdir(path.join(f.root, 'existing')), ['untouched.json']);
+  await writeFile(path.join(f.root, f.files[1]), '{');
+  const blocked = f.run(1, '--handoff', 'blocked', '--json');
+  assert.equal(blocked.format, 'saylo-review-report/v1');
+  assert.equal(blocked.blocked, true);
+  await assert.rejects(readdir(path.join(f.root, 'blocked')), { code: 'ENOENT' });
+});
+
+test('handoff never exposes a batch manifest after a partial publish', async t => {
+  const f = await fixture(t);
+  await f.write(f.files[0], { title: 'Before', removed: 'Remove me', same: 'Unchanged', added: 'New' });
+  const localesDir = path.join(f.root, 'locales');
+  const { inspection, report } = await inspectProject({ ...f.config, localesDir });
+  const index = createCatalogWorkIndex(inspection.files, 'en');
+  const plan = planCatalogSync(inspection, report, index);
+  const review = createCatalogReviewReport(inspection, report, f.baseline, { syncPlan: plan }, index);
+  const directory = path.join(f.root, 'handoff');
+  const failure = new Error('Receipt filesystem write failed');
+  const { link } = await import('node:fs/promises');
+  await assert.rejects(writeTranslationHandoff(directory, review, plan, index, {
+    format: 'json', baseline: createReviewBaseline(inspection, 'en', index), work: {},
+    output: { localesDir, async publish(temp, target) {
+      if (path.basename(target) === 'handoff.json') throw failure;
+      await link(temp, target);
+    } },
+  }), error => {
+    assert.equal(error.cause, failure);
+    assert.deepEqual(error.writtenFiles.map(file => path.basename(file)), ['baseline.json', 'selection.json', 'work-fr.json', 'work-ko.json']);
+    return true;
+  });
+  assert.deepEqual((await readdir(directory)).sort(), ['baseline.json', 'selection.json', 'work-fr.json', 'work-ko.json']);
+});
 
 test('review report joins baseline deltas, locale tasks, approval drift, conflicts and Vite usage without writes', async t => {
   const f = await fixture(t);

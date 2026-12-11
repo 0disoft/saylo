@@ -104,6 +104,8 @@ npx saylo export --format xliff --locales fr --out-file fr.xlf --config saylo.co
 
 See [PO exchange](../../docs/translation-po.md) and [XLIFF 2.0 exchange](../../docs/translation-xliff.md) for format details.
 
+Use `npx saylo review-report --baseline baseline.json --handoff outgoing --format xliff` to create per-locale workfiles, local checkpoints and an import batch from pending review tasks. [Translation handoff workflow](../../docs/translation-review-report.md#create-a-translation-handoff)
+
 #### Preview & apply imports
 
 ```sh

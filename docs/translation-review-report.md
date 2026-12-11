@@ -33,6 +33,27 @@ Export and refresh admit current tasks only for the selected identities. Refresh
 
 The selection works with JSON v1–v3, PO, and XLIFF. For XLIFF export, keep the existing single target option, for example `--locales fr --format xliff`, and use a selection for that locale. Catalog validation still runs with the configured project scope. Omit `--selection` to use the existing whole-workfile workflow.
 
+## Create a translation handoff
+
+```sh
+saylo review-report --baseline baseline.json --locales fr,ko --handoff outgoing --format xliff
+```
+
+Use a new directory whose parent exists outside the locale tree. Saylo selects pending add and review tasks from one inspection and saves the current source hashes in `baseline.json` and the assigned identities in `selection.json`. A configured message registry carries its stable IDs into the snapshot, selection and workfiles.
+
+Each locale with work has its own `work-<locale>` file. The format defaults to JSON and accepts `po` or `xliff`. XLIFF includes a separate local checkpoint per locale. Add `--handoff-xliff-profile crowdin` to record the existing Crowdin return profile in the XLIFF batch. Use `--metadata` to include translator notes or `--with-context` to include arguments and allowed rich-text tags in JSON or PO.
+
+`handoff.json` records the tasks and SHA-256 digests of the generated files. The same inputs produce the same file bytes. Keep the original directory to preserve those hashes and send each translator only their language's workfile. Copy the directory to `returned` and put the edited files there under their original names. Keep the selection and XLIFF checkpoints from the original handoff.
+
+```sh
+saylo import --batch-manifest returned/batch.json --selection returned/selection.json --dry-run --diff --plan-id --json
+saylo import --batch-manifest returned/batch.json --selection returned/selection.json --apply --expect-plan "$PLAN_ID"
+```
+
+Use the dry run's `planId` for the apply. The generated `batch.json` uses the existing import format. Import validates the returned work against the live catalogs and the frozen selection. Use `saylo approve` or the local review editor to record approval separately.
+
+When there are no tasks, the command exits 0 with `outcome: "no-work"` and leaves the destination uncreated. A blocked review exits 1 with its diagnostics. The batch manifest is published last, so an interrupted write can leave artifacts without an import entry point. Use a fresh output directory when regenerating a handoff.
+
 ## Merge work from multiple teams
 
 ```sh

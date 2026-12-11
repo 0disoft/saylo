@@ -33,14 +33,16 @@ Options:
   --batch-manifest <file.json> Import an explicit batch of workfiles and optional XLIFF checkpoints.
   --batch-checkpoint <file.json> Record a manifest import for recovery and separate review approval.
   --resume                  Preview or apply only remaining changes from a batch checkpoint.
-  --with-context            Export/refresh v2 workfiles with advisory argument types and allowed tags.
+  --with-context            Include advisory argument types and allowed tags in new workfiles.
   --workfile-only           Print or save a conflict-free refreshed JSON workfile (refresh only).
-  --metadata <file.json>    Export/refresh v3 workfiles with descriptions, glossary, screenshots and limits.
-  --format <json|po|xliff>   Translation export format. XLIFF requires one target with --locales.
+  --metadata <file.json>    Include translation notes, glossary, screenshots and limits in new workfiles.
+  --format <json|po|xliff>   Format for export or a handoff. Single-file XLIFF export requires one target.
   --xliff-checkpoint <file.json> Export a separate checkpoint with --out-file or read it with one XLIFF workfile.
   --xliff-profile <crowdin>  Interpret a Crowdin return with its separate XLIFF checkpoint.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
   --select-work              Emit the review's translation selection as JSON (review-report only).
+  --handoff <new-directory> Save a snapshot, selection and per-locale workfiles from review-report.
+  --handoff-xliff-profile <crowdin> Declare how to read XLIFF returns in the generated batch manifest.
   --selection <file.json>    Scope export/refresh/import or review-report --require-approved.
   --require-approved        Require current approval for every selected entry (review-report only).
   --reviewer <name>         Record operator-supplied reviewer context with approve; not authentication.
@@ -53,7 +55,7 @@ Exit codes: doctor/check 0 clean/1 issues; sync/export/import/approve/refresh/re
 All commands use exit 2 for usage/config/filesystem failures. init --apply creates a first catalog;
 only import --apply updates translations in existing catalogs.
 approve --apply writes only the reviews ledger. Import/snapshot never approve translations.
-Apply/--out-file commands wait for cleanup on SIGINT/SIGTERM, then exit 130/143 and report already written files.`;
+Apply/--out-file/--handoff commands wait for cleanup on SIGINT/SIGTERM, then exit 130/143 and report already written files.`;
 export class CatalogUsageError extends Error {}
 
 const commands = ['check', 'sync', 'snapshot', 'export', 'import', 'approve', 'refresh', 'review-report'] as const;
@@ -71,6 +73,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'xliff-profile': { type: 'string' }, 'key-usage': { type: 'string' },
     'select-work': { type: 'boolean' }, selection: { type: 'string' },
+    handoff: { type: 'string' }, 'handoff-xliff-profile': { type: 'string' },
     'require-approved': { type: 'boolean' },
     'plan-id': { type: 'boolean' }, 'expect-plan': { type: 'string' },
   } });
@@ -84,6 +87,13 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (xliffProfile !== undefined && (parsed['xliff-checkpoint'] === undefined || command === 'export'))
     throw new CatalogUsageError('--xliff-profile crowdin requires reading one XLIFF workfile with --xliff-checkpoint.');
   const values = { ...otherValues, file: files.at(-1) };
+  const handoff = values.handoff !== undefined;
+  const handoffProfile = values['handoff-xliff-profile'];
+  if (handoff && (command !== 'review-report' || !values.handoff?.trim() || values['select-work'] ||
+      values['require-approved'] || values['out-file'] !== undefined))
+    throw new CatalogUsageError('--handoff requires review-report and a new directory, separate from --select-work, --require-approved and --out-file.');
+  if (handoffProfile !== undefined && (!handoff || values.format !== 'xliff' || handoffProfile !== 'crowdin'))
+    throw new CatalogUsageError('--handoff-xliff-profile crowdin requires --handoff and --format xliff.');
   if (command === 'sync' && !values['dry-run']) throw new CatalogUsageError('sync requires --dry-run; applying changes is not supported.');
   if (values.diff && (command !== 'import' || !values['dry-run'] || values.apply))
     throw new CatalogUsageError('--diff is only supported with import --dry-run.');
@@ -92,17 +102,17 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (values['expect-plan'] !== undefined && (command !== 'import' || !values.apply || values['dry-run'] ||
       !/^[a-f0-9]{64}$/.test(values['expect-plan'])))
     throw new CatalogUsageError('--expect-plan requires import --apply and a SHA-256 plan ID.');
-  if (values['with-context'] && !['export', 'refresh'].includes(command))
-    throw new CatalogUsageError('--with-context is only supported with export or refresh.');
+  if (values['with-context'] && !['export', 'refresh'].includes(command) && !handoff)
+    throw new CatalogUsageError('--with-context is only supported with export, refresh or review-report --handoff.');
   if (values['workfile-only'] && command !== 'refresh')
     throw new CatalogUsageError('--workfile-only is only supported with refresh.');
-  if (values.format !== undefined && (command !== 'export' || !['json', 'po', 'xliff'].includes(values.format)))
-    throw new CatalogUsageError('--format json|po|xliff is only supported with export.');
-  if (values.format === 'po' && values.json && values['out-file'] === undefined)
+  if (values.format !== undefined && ((command !== 'export' && !handoff) || !['json', 'po', 'xliff'].includes(values.format)))
+    throw new CatalogUsageError('--format json|po|xliff is only supported with export or review-report --handoff.');
+  if (command === 'export' && values.format === 'po' && values.json && values['out-file'] === undefined)
     throw new CatalogUsageError('PO stdout cannot also be JSON. Use --out-file for a JSON write report.');
-  if (values.format === 'xliff' && (!values.locales?.trim() || values.locales.includes(',')))
+  if (command === 'export' && values.format === 'xliff' && (!values.locales?.trim() || values.locales.includes(',')))
     throw new CatalogUsageError('XLIFF export requires exactly one target locale with --locales.');
-  if (values.format === 'xliff' && values.json && values['out-file'] === undefined)
+  if (command === 'export' && values.format === 'xliff' && values.json && values['out-file'] === undefined)
     throw new CatalogUsageError('XLIFF stdout cannot also be JSON. Use --out-file for a JSON write report.');
   if (values['xliff-checkpoint'] !== undefined) {
     if (!values['xliff-checkpoint'].endsWith('.json')) throw new CatalogUsageError('--xliff-checkpoint must name a .json file.');
@@ -121,7 +131,8 @@ export function parseCatalogArguments(args: readonly string[]) {
     throw new CatalogUsageError('--require-approved requires review-report with --selection and cannot be combined with --select-work.');
   if (values.selection !== undefined && !['export', 'refresh', 'import'].includes(command) && !values['require-approved'])
     throw new CatalogUsageError('--selection is only supported with export, refresh, import or review-report --require-approved.');
-  if (values.metadata !== undefined && !['export', 'refresh'].includes(command)) throw new CatalogUsageError('--metadata is only supported with export or refresh.');
+  if (values.metadata !== undefined && !['export', 'refresh'].includes(command) && !handoff)
+    throw new CatalogUsageError('--metadata is only supported with export, refresh or review-report --handoff.');
   if ((values.reviewer !== undefined || values['reviewed-at'] !== undefined) && command !== 'approve')
     throw new CatalogUsageError('Review attribution is only supported with approve.');
   if (values['reviewed-at'] !== undefined && values.reviewer === undefined) throw new CatalogUsageError('--reviewed-at requires --reviewer.');
@@ -157,6 +168,6 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (['import', 'snapshot'].includes(command) && values.reviews)
     throw new CatalogUsageError('--reviews is supported with check, sync, export, approve, refresh or review-report.');
   if (command === 'snapshot' && values.baseline) throw new CatalogUsageError('snapshot prints a new checkpoint; --baseline is a comparison input, not an output path.');
-  return { kind: 'command', command, values, files, xliffProfile,
-    writesFiles: (usesWorkfile && values.apply === true) || values['out-file'] !== undefined } as const;
+  return { kind: 'command', command, values, files, xliffProfile, handoffProfile,
+    writesFiles: (usesWorkfile && values.apply === true) || values['out-file'] !== undefined || handoff } as const;
 }
