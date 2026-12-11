@@ -79,9 +79,11 @@ export function readDeploymentTargets(input: CatalogDeploymentTargets, contractI
     const urls = new Set<string>();
     const routes = Array.from(target.routes, (route: unknown) => {
       if (!isRecord(route) || !hasOnly(route, ['url', 'locale', 'namespaces']) || !text(route.locale) ||
-          Intl.getCanonicalLocales(route.locale)[0] !== route.locale || !Array.isArray(route.namespaces) || !route.namespaces.length)
-        throw new TypeError('Each route needs a URL, a canonical locale and at least one namespace.');
+          Intl.getCanonicalLocales(route.locale)[0] !== route.locale || !Array.isArray(route.namespaces))
+        throw new TypeError('Each route needs a URL, a canonical locale and a namespace array.');
       const { namespaces } = route;
+      if (contractId !== undefined && !namespaces.length)
+        throw new TypeError('Each revision route needs at least one namespace.');
       if (!Array.from(namespaces).every(namespace) || !unique(namespaces))
         throw new TypeError('Route namespaces must be valid and distinct.');
       const url = readDeploymentHttpUrl(route.url);

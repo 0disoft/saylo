@@ -1252,6 +1252,39 @@ test('deployment target generation maps configured scopes and ready source recom
   assert.deepEqual(await readdir(f.root, { recursive: true }), before);
 });
 
+test('deployment targets and verification accept valid empty snapshot boot scopes', async () => {
+  const fixtures = ['v1', 'v2'].map(format => [format, createActivationFixture(format, { namespaces: 1, messagesPerCatalog: 1 })]);
+  const url = file => new URL(file, origin).href;
+  const app = { id: 'legacy', origin: new URL(origin).origin, pointerUrl: url('current.json'),
+    routeCatalogScopes: { routes: { '/home': [] } }, routes: [{ routeId: '/home', path: '/probe' }] };
+  assert.throws(() => createCatalogDeploymentTargets([{ ...app, contract: fixtures[0][1].contract, releaseFormat: 'v3' }]),
+    /revision route needs at least one namespace/);
+
+  for (const [releaseFormat, fixture] of fixtures) {
+    const { manifestPath, blobs } = fixture.release();
+    const manifestUrl = url(manifestPath);
+    const responses = new Map([[manifestUrl, blobs.get('manifest.json')],
+      [app.pointerUrl, JSON.stringify({ manifest: manifestPath })]]);
+    const fetch = async input => {
+      const body = responses.get(input.href);
+      return body === undefined ? new Response(null, { status: 404 }) : new Response(body);
+    };
+    const { catalogSource } = await openHttpCatalogRelease(manifestUrl, { fetch });
+    const { boot } = await prepareRequestBoot({ catalogSource, locale: 'fr', catalogNamespacesForRoute: () => [] });
+    assert.deepEqual(decodeBootSnapshot(boot).loadedNamespaces, []);
+    responses.set(url('probe'), JSON.stringify({ manifestUrl, boot }));
+    const receipt = { format: 'saylo-catalog-promotion-receipt/v1',
+      plan: { format: 'saylo-catalog-promotion/v1', store: 'fixture', contract: 'a'.repeat(64),
+        expected: { manifest: null, revision: null }, manifest: manifestPath },
+      current: { manifest: manifestPath, revision: 'published' } };
+    const targets = createCatalogDeploymentTargets([{ ...app, releaseFormat, contract: fixture.contract }]);
+    assert.deepEqual(targets.targets[0].routes, [{ url: url('probe'), locale: 'fr', namespaces: [] }]);
+    const report = await verifyCatalogDeployment(receipt, targets, { fetch });
+    assert.equal(report.outcome, 'verified', releaseFormat);
+    assert.equal(report.targets[0].requests, 3);
+  }
+});
+
 test('deployment target generation rejects ambiguous scopes, malformed contracts and unmapped requests', async t => {
   const f = await fixture(t);
   const app = { id: 'app', contract: f.contract, releaseFormat: 'v1', origin: 'https://app.example.invalid',
