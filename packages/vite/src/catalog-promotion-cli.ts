@@ -24,6 +24,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release create-deployment-build --site <origin> --publication <file.json> --route-index <file.json> --output-dir <directory>
        saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
+       saylo-catalog-release verify-site-deployments --matrix <file.json> [--concurrency <1-32>]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
        saylo-catalog-release check-build --profiles <build-profiles.json>
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
@@ -58,6 +59,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
                                                     Compare an applied receipt with live pointers and route boot data.
   create-deployment-build --help                    Fingerprint built HTML and print v1 deployment evidence.
   verify-site-deployment --help                     Plan or verify a live site and its SSR catalog from build evidence.
+  verify-site-deployments --help                    Verify several sites from their approved plans and evidence.
   --verification-concurrency <1-32>                Concurrent catalog reads (default 8) or deployment targets (default 4).
   --verification-route-concurrency <1-32>          Concurrent routes per deployment target (default 1).
   --verification-request-concurrency <count>      Maximum in-flight SSR audit GETs across deployment targets.
@@ -250,6 +252,11 @@ async function createDeploymentBuild(args: readonly string[]) {
 async function main(args: readonly string[]) {
   if (args[0] === 'create-deployment-targets') { await createDeploymentTargets(args.slice(1)); return; }
   if (args[0] === 'create-deployment-build') { await createDeploymentBuild(args.slice(1)); return; }
+  if (args[0] === 'verify-site-deployments') {
+    const { runSiteDeploymentMatrixCli } = await import('./site-deployment/deployment-matrix.mjs');
+    process.exitCode = await runSiteDeploymentMatrixCli(args.slice(1));
+    return;
+  }
   if (args[0] === 'verify-site-deployment') {
     const { runSiteDeploymentCli } = await import('./site-deployment/deployment-cli.mjs');
     process.exitCode = await runSiteDeploymentCli(args.slice(1));

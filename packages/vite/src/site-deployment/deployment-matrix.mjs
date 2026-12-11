@@ -1,0 +1,91 @@
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { readDeploymentRequestConcurrency } from '../catalog-deployment-audit.js';
+import { readCatalogVerificationConcurrency } from '../catalog-release-preflight.js';
+import { mapConcurrently } from '../scheduling.js';
+import { readEvidence } from './deployment-evidence.mjs';
+import { readApprovedDeployment, rejectedDeploymentPlan, verifySiteDeployment } from './deployment-verification.mjs';
+import { siteOrigin } from './site-origin.mjs';
+
+const inputFormat = 'saylo-deployment-matrix/v1';
+const reportFormat = 'saylo-deployment-verification-matrix/v1';
+const requiredFiles = ['build', 'receipt', 'endpoints', 'plan'];
+const optionalFiles = { previousBuild: 'previous-build', previousVerification: 'previous-verification', redirects: 'redirects' };
+const fields = new Set(['id', 'origin', ...requiredFiles, ...Object.keys(optionalFiles),
+  'ads', 'carryHtmlEvidence', 'routeConcurrency', 'requestConcurrency']);
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = value => typeof value === 'string' && value.trim().length > 0;
+
+function readMatrix(data, root) {
+  if (!object(data) || data.format !== inputFormat || Object.keys(data).length !== 2 ||
+      !Array.isArray(data.sites) || !data.sites.length)
+    throw new TypeError(`Expected a nonempty ${inputFormat} manifest.`);
+  const ids = new Set();
+  return data.sites.map((entry, index) => {
+    if (!object(entry) || !text(entry.id) || ids.has(entry.id) || Object.keys(entry).some(key => !fields.has(key)))
+      throw new TypeError(`Matrix sites[${index}] must have a unique id and supported fields.`);
+    const { id, ads, carryHtmlEvidence, routeConcurrency, requestConcurrency } = entry;
+    ids.add(id);
+    const label = `Matrix site "${id}"`;
+    const origin = siteOrigin(typeof entry.origin === 'string' ? entry.origin : undefined, label + ' needs an HTTP(S) origin.');
+    const values = { ads, 'carry-html-evidence': carryHtmlEvidence };
+    for (const key of requiredFiles) {
+      if (!text(entry[key])) throw new TypeError(`${label} needs a ${key} file.`);
+      values[key] = path.resolve(root, entry[key]);
+    }
+    for (const [key, flag] of Object.entries(optionalFiles)) {
+      if (entry[key] === undefined) continue;
+      if (!text(entry[key])) throw new TypeError(`${label} needs a file for ${key}.`);
+      values[flag] = path.resolve(root, entry[key]);
+    }
+    if ((ads !== undefined && typeof ads !== 'boolean') ||
+        (carryHtmlEvidence !== undefined && typeof carryHtmlEvidence !== 'boolean'))
+      throw new TypeError(`${label} ads and carryHtmlEvidence must be booleans.`);
+    const options = {
+      readOrigin: () => origin,
+      routeConcurrency: routeConcurrency === undefined ? undefined
+        : readCatalogVerificationConcurrency(routeConcurrency, label + ' routeConcurrency'),
+      requestConcurrency: requestConcurrency === undefined ? undefined
+        : readDeploymentRequestConcurrency(requestConcurrency, label + ' requestConcurrency'),
+    };
+    return { id, origin, values, options };
+  });
+}
+
+async function verifyMatrix(filename, concurrency) {
+  const { data, sha256: matrixSha256 } = await readEvidence(filename);
+  const sites = readMatrix(data, path.dirname(filename));
+  const approvals = await mapConcurrently(sites, concurrency, async site => {
+    try { return { ...site, prepared: await readApprovedDeployment(site.values, site.origin) }; }
+    catch (error) { return { ...site, rejection: rejectedDeploymentPlan(error) }; }
+  });
+  if (approvals.some(item => item.rejection)) {
+    const skipped = approvals.map(({ id, origin, rejection }) => rejection === undefined
+      ? { id, origin, status: 'skipped' }
+      : { id, origin, status: 'plan-rejected', verification: rejection });
+    return { format: reportFormat, matrixSha256, passed: false, sites: skipped };
+  }
+  const reports = await mapConcurrently(approvals, concurrency, async ({ id, origin, values, options, prepared }) => {
+    const verification = await verifySiteDeployment(values, options, prepared);
+    return { id, origin, status: verification.passed ? 'passed' : 'failed', verification };
+  });
+  return { format: reportFormat, matrixSha256, passed: reports.every(row => row.verification.passed), sites: reports };
+}
+
+/** @param {readonly string[]} args */
+export async function runSiteDeploymentMatrixCli(args) {
+  const { values } = parseArgs({ args: [...args], options: {
+    matrix: { type: 'string' }, concurrency: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  } });
+  if (values.help) {
+    console.log('Usage: saylo-catalog-release verify-site-deployments --matrix <file.json> [--concurrency <1-32>]');
+    return 0;
+  }
+  if (!text(values.matrix)) throw new TypeError('Supply --matrix <file.json>.');
+  const concurrency = values.concurrency === undefined ? 1
+    : readCatalogVerificationConcurrency(/^\d+$/.test(values.concurrency) ? Number(values.concurrency) : NaN, '--concurrency');
+  const report = await verifyMatrix(path.resolve(values.matrix), concurrency);
+  console.log(JSON.stringify(report, null, 2));
+  return report.passed ? 0 : 1;
+}

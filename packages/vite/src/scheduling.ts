@@ -18,6 +18,19 @@ export const schedule: Schedule = (milliseconds, callback) => {
 
 export const createRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
 
+export async function mapConcurrently<Input, Result>(items: readonly Input[], concurrency: number,
+  run: (item: Input) => Promise<Result>): Promise<Result[]> {
+  const results: Result[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]!);
+    }
+  }));
+  return results;
+}
+
 export function untilAborted<T>(task: Promise<T>, signal: AbortSignal, discard?: (value: T) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);

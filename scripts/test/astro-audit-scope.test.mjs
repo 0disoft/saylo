@@ -8,7 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
+import { getCatalogRevisionContractId } from '@0disoft/saylo-vite/catalog-promotion';
+import { openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
 import { createDeploymentBuildEvidence } from '@0disoft/saylo-vite/site-deployment';
+import { createActivationFixture } from '../../benchmarks/http-catalog-activation-fixture.mjs';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
 import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
 import { prepareDeploymentPlan } from '../../examples/astro-starter/scripts/deployment-plan.mjs';
@@ -227,6 +231,176 @@ test('offline deployment plans bind the fully verified baseline and reviewed red
   await writeFile(values['previous-build'], baseline + '\n');
   await assert.rejects(prepare(), /passing full deployment verification/);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('deployment matrix preflights every plan and isolates live results and HTML evidence', { timeout: 30_000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'saylo-deployment-matrix-'));
+  t.after(async () => {
+    assert.equal(path.dirname(directory), path.resolve(tmpdir()));
+    assert.ok(path.basename(directory).startsWith('saylo-deployment-matrix-'));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath, blobs, sharedBlobs } = fixture.release();
+  const contractId = getCatalogRevisionContractId(fixture.contract);
+  const receipt = { format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract: contractId, store: 'fixture', manifest: manifestPath,
+      expected: { manifest: null, revision: null } },
+    current: { manifest: manifestPath, revision: 'applied' } };
+  const publication = { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] };
+  const trace = [];
+  let overlap;
+  const matrixFile = path.join(directory, 'sites.json');
+  const cli = fileURLToPath(new URL('../../packages/vite/dist/catalog-promotion-cli.js', import.meta.url));
+  const run = (...args) => exec(process.execPath, [cli, ...args],
+    { cwd: path.dirname(directory), windowsHide: true, timeout: 12_000 });
+  const write = (file, value) => writeFile(path.join(directory, file), JSON.stringify(value));
+  const matrix = { format: 'saylo-deployment-matrix/v1', sites: [] };
+  const runMatrix = (...args) => run('verify-site-deployments', '--matrix', matrixFile, ...args);
+  const createPlan = async (entry) => {
+    const file = name => path.join(directory, name);
+    const planned = await run('verify-site-deployment', '--create-plan', '--site', entry.origin,
+      '--build', file(entry.build), '--receipt', file(entry.receipt), '--endpoints', file(entry.endpoints),
+      ...(entry.carryHtmlEvidence ? ['--carry-html-evidence'] : []),
+      ...(entry.previousBuild ? ['--previous-build', file(entry.previousBuild), '--previous-verification', file(entry.previousVerification)] : []),
+      ...(entry.redirects ? ['--redirects', file(entry.redirects)] : []));
+    await writeFile(file(entry.plan), planned.stdout);
+    return JSON.parse(planned.stdout).planId;
+  };
+  async function createSite(id) {
+    const site = { moved: false, failSitemap: false };
+    let origin, current, boot;
+    const server = createServer(async (request, response) => {
+      trace.push({ id, url: request.url });
+      const pathname = request.url.slice(1);
+      if (pathname === 'pointer.json') return response.end(JSON.stringify({ manifest: manifestPath }));
+      if (pathname === 'boot.json') return response.end(JSON.stringify(boot));
+      const asset = pathname === manifestPath ? blobs.get('manifest.json') : sharedBlobs.get(pathname);
+      if (asset) return response.end(asset);
+      if (pathname === 'sitemap.xml') {
+        if (overlap) {
+          overlap.entered.add(id);
+          if (overlap.entered.size === 2) overlap.gate.resolve();
+          await overlap.gate.promise;
+        }
+        if (site.failSitemap) return response.writeHead(503).end();
+        const rows = current.pages.map(page => `<url><loc>${page.url}</loc>${page.alternates.map(link =>
+          `<xhtml:link rel="alternate" hreflang="${link.locale}" href="${link.url}"/>`).join('')}</url>`);
+        return response.writeHead(200, { 'content-type': 'application/xml' }).end(
+          `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${rows.join('')}</urlset>`);
+      }
+      if (site.moved && request.url === oldPath) return response.writeHead(308, { location: newPath }).end();
+      const page = current.pages.find(row => row.url === origin + request.url);
+      if (!page) return response.writeHead(404).end();
+      response.writeHead(200, { 'content-type': 'text/html' }).end(html(page));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    origin = `http://127.0.0.1:${server.address().port}`;
+    const routeIndexes = indexes(origin);
+    for (const index of Object.values(routeIndexes)) for (const page of index.pages)
+      page.htmlSha256 = createHash('sha256').update(html(page)).digest('hex');
+    current = routeIndexes.before;
+    const manifestUrl = origin + '/' + manifestPath;
+    const revision = await openHttpCatalogRevision(manifestUrl, { contractId });
+    const namespaces = ['section-0'];
+    const catalogSource = await revision.openScope(namespaces);
+    boot = { manifestUrl, boot: (await prepareRequestBoot({ revision, catalogSource, locale: 'fr',
+      catalogNamespacesForRoute: () => namespaces })).boot };
+    await mkdir(path.join(directory, id));
+    const entry = { id, origin, build: id + '/build.json', receipt: id + '/receipt.json', endpoints: id + '/targets.json',
+      plan: id + '/plan.json', carryHtmlEvidence: true, routeConcurrency: 2, requestConcurrency: 1 };
+    const writeBuild = (file, routeIndex) => write(file, { format: 'saylo-deployment-build/v1', publication, routeIndex });
+    await Promise.all([
+      writeBuild(entry.build, current), write(entry.receipt, receipt),
+      write(entry.endpoints, { format: 'saylo-catalog-deployment-targets/v1', targets: [{ id, contractId,
+        pointerUrl: origin + '/pointer.json', routes: [{ url: origin + '/boot.json', locale: 'fr', namespaces }] }] }),
+    ]);
+    await createPlan(entry);
+    return { site, entry, routeIndexes, async move() {
+      current = routeIndexes.after;
+      site.moved = true;
+      await writeBuild(entry.build, current);
+    } };
+  }
+  const [alpha, beta] = await Promise.all([createSite('alpha'), createSite('beta')]);
+  matrix.sites = [alpha.entry, beta.entry];
+  await write('sites.json', matrix);
+  const siteKeys = value => value.sites.map(({ id, status }) => [id, status]);
+  trace.length = 0;
+  const betaReceipt = path.join(directory, beta.entry.receipt);
+  await writeFile(betaReceipt, JSON.stringify(receipt) + '\n');
+  await assert.rejects(runMatrix('--concurrency', '2'), error => {
+    const report = JSON.parse(error.stdout);
+    assert.equal(report.format, 'saylo-deployment-verification-matrix/v1');
+    assert.equal(report.matrixSha256, createHash('sha256').update(JSON.stringify(matrix)).digest('hex'));
+    assert.equal(report.passed, false);
+    assert.deepEqual(siteKeys(report), [['alpha', 'skipped'], ['beta', 'plan-rejected']]);
+    assert.equal(report.sites[0].verification, undefined);
+    return error.code === 1 && report.sites[1].verification.error.code === 'DEPLOYMENT_PLAN_REJECTED';
+  });
+  assert.deepEqual(trace, []);
+  await write(beta.entry.receipt, receipt);
+  await assert.rejects(runMatrix('--concurrency', '33'), /--concurrency.*1 and 32/);
+  await write('sites.json', { ...matrix, sites: [alpha.entry, { ...beta.entry, id: 'alpha' }] });
+  await assert.rejects(runMatrix(), /unique id/);
+  await write('sites.json', { ...matrix, sites: [alpha.entry, { ...beta.entry, requestConcurrency: '2' }] });
+  await assert.rejects(runMatrix(), /Matrix site "beta" requestConcurrency must be a positive safe integer/);
+  assert.deepEqual(trace, []);
+  await write('sites.json', matrix);
+
+  let baseline;
+  overlap = { entered: new Set(), gate: Promise.withResolvers() };
+  try {
+    baseline = JSON.parse((await runMatrix('--concurrency', '2')).stdout);
+    assert.deepEqual([...overlap.entered].sort(), ['alpha', 'beta']);
+  } finally {
+    overlap.gate.resolve();
+    overlap = undefined;
+  }
+  assert.equal(baseline.passed, true);
+  assert.deepEqual(siteKeys(baseline), [['alpha', 'passed'], ['beta', 'passed']]);
+  assert.deepEqual(baseline.sites.map(row => row.verification.htmlEvidence.origin), [alpha.entry.origin, beta.entry.origin]);
+
+  const approvedIds = [];
+  for (const [index, { entry, routeIndexes }] of [alpha, beta].entries()) {
+    entry.previousBuild = entry.id + '/prior-build.json';
+    entry.previousVerification = entry.id + '/prior-report.json';
+    await writeFile(path.join(directory, entry.previousBuild), await readFile(path.join(directory, entry.build)));
+    const previous = baseline.sites[index].verification;
+    if (index === 0) {
+      const plan = planRouteChanges(routeIndexes.before, routeIndexes.after, { status: 308 });
+      entry.redirects = entry.id + '/redirects.json';
+      await write(entry.redirects, approveRouteRedirects(plan, plan.planId));
+      await alpha.move();
+    } else previous.htmlEvidence.pages.find(row => row.url === entry.origin + '/').verifiedAt = 0;
+    await write(entry.previousVerification, previous);
+    approvedIds.push(await createPlan(entry));
+  }
+  await write('sites.json', matrix);
+  trace.length = 0;
+  const scoped = JSON.parse((await runMatrix()).stdout);
+  assert.equal(scoped.passed, true);
+  assert.deepEqual(scoped.sites.map(row => row.verification.plan.planId), approvedIds);
+  const [a, b] = scoped.sites.map(row => row.verification.site.report.coverage);
+  assert.equal(a.redirects.checked, 1);
+  assert.equal(a.html.checked, 2);
+  assert.equal(b.redirects.checked, 0);
+  assert.equal(b.html.checked, 1);
+  assert.equal(b.html.inherited, beta.routeIndexes.before.pages.length - 1);
+  assert.deepEqual(trace.filter(row => row.url === oldPath).map(row => row.id), ['alpha']);
+  const firstBeta = trace.findIndex(row => row.id === 'beta');
+  assert.ok(firstBeta > 0);
+  assert.ok(trace.slice(firstBeta).every(row => row.id === 'beta'), 'Default concurrency verifies one site at a time.');
+
+  alpha.site.failSitemap = true;
+  await assert.rejects(runMatrix(), error => {
+    const report = JSON.parse(error.stdout);
+    assert.deepEqual(siteKeys(report), [['alpha', 'failed'], ['beta', 'passed']]);
+    assert.equal(report.sites[0].verification.site.passed, false);
+    assert.equal(report.sites[0].verification.catalog.passed, true);
+    return error.code === 1 && report.passed === false;
+  });
 });
 
 test('live audit checks all sitemap entries, only selected HTML, redirects without following, and shared budgets', async t => {

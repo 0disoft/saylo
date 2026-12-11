@@ -163,6 +163,17 @@ export async function verifyAstroDeployment({ directory, build, run }) {
       assert.deepEqual(ssrRequests.slice(requestsBeforePlanning[1]).filter(url => url.endsWith('boot.json')).sort(),
         ['/catalog/about-boot.json', '/catalog/boot.json']);
 
+      const matrixFile = '.saylo/packed-matrix.json';
+      await write(matrixFile, { format: 'saylo-deployment-matrix/v1', sites: [{
+        id: 'astro-site', origin: site, build: path.basename(buildEvidence), receipt: path.basename(receiptFile),
+        endpoints: path.basename(endpointsFile), plan: path.basename(planFile), routeConcurrency: 2, requestConcurrency: 1,
+      }] });
+      const matrix = JSON.parse((await invoke(['verify-site-deployments', '--matrix', file(matrixFile)])).stdout);
+      assert.equal(matrix.format, 'saylo-deployment-verification-matrix/v1');
+      assert.equal(matrix.passed, true);
+      assert.deepEqual(matrix.sites.map(row => [row.id, row.status]), [['astro-site', 'passed']]);
+      assert.deepEqual(stableVerification(matrix.sites[0].verification), report);
+
       const requestsBeforeRejection = [siteRequests.length, ssrRequests.length];
       await assert.rejects(cli([...input, '--ads', '--plan', file(planFile)]), error => {
         assert.equal(error.code, 1);

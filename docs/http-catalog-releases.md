@@ -399,6 +399,31 @@ The combined command applies `--verification-route-concurrency` and `--verificat
 
 For changed-page verification, pass `--previous-build` and `--previous-verification` to both commands. If routes moved, include the approved `--redirects` file. Add `--ads` to both commands to check live ads.txt syntax and seller entries. The Astro starter's `deployment:verify -- --ads` also checks the configured AdSense publisher.
 
+### Verify a matrix of site deployments
+
+Create and approve a plan for each site with `verify-site-deployment --create-plan`. Write a `saylo-deployment-matrix/v1` JSON file with a nonempty `sites` array. Give each site a unique `id`, an HTTP(S) `origin`, and its own `build`, `receipt`, `endpoints` and `plan` files. Relative file paths start at the matrix file's directory.
+
+```json
+{
+  "format": "saylo-deployment-matrix/v1",
+  "sites": [
+    { "id": "guide", "origin": "https://guide.example", "build": "guide/build.json",
+      "receipt": "guide/receipt.json", "endpoints": "guide/targets.json", "plan": "guide/plan.json" },
+    { "id": "news", "origin": "https://news.example", "build": "news/build.json",
+      "receipt": "news/receipt.json", "endpoints": "news/targets.json", "plan": "news/plan.json" }
+  ]
+}
+```
+
+```sh
+npx --no-install saylo-catalog-release verify-site-deployments \
+  --matrix deployments.json --concurrency 2 > deployment-matrix-report.json
+```
+
+For a scoped plan, supply `previousBuild`, `previousVerification` and any approved `redirects` for that site. Set `ads` or `carryHtmlEvidence` to match the site's approved plan. Optional numeric `routeConcurrency` and `requestConcurrency` set that site's SSR limits. The matrix's `--concurrency` controls how many sites can run at once and defaults to 1.
+
+All plans and evidence are checked before any live requests. If a plan is rejected, its row reports `plan-rejected`, and the other approved rows report `skipped`. When preflight passes, all sites run independently, even if one audit fails. The `saylo-deployment-verification-matrix/v1` report preserves input order and includes the exact matrix SHA-256, an overall `passed` flag and each site's report under `verification`. Exit status 0 requires every site to pass. For the next scoped run, save each passing site's nested `verification` object as its own previous verification file.
+
 ### Carry HTML observations across consecutive deployments
 
 Add `--carry-html-evidence` to both plan creation and verification. Start with a full verification. Save its build evidence and verification report as trusted CI artifacts. For each subsequent deployment, pass the preceding deployment's files as `--previous-build` and `--previous-verification`. Include the same approved redirects in both commands when URLs move. The Astro starter's `deployment:plan` and `deployment:verify` accept the same option.

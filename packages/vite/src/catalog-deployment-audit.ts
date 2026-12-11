@@ -12,7 +12,7 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
-import { timeoutDuration, untilAborted } from './scheduling.js';
+import { mapConcurrently, timeoutDuration, untilAborted } from './scheduling.js';
 
 export interface CatalogDeploymentVerificationOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -117,7 +117,7 @@ function receiptExpected(receipt: Receipt) {
     ...(contractIds ? { contractIds } : {}) };
 }
 
-function readRequestConcurrency(value: number, name: string) {
+export function readDeploymentRequestConcurrency(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(name + ' must be a positive safe integer.');
   return value;
 }
@@ -164,7 +164,7 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
   const timeoutMs = timeoutDuration(options.timeoutMs ?? 15_000);
   const request = options.fetch ?? globalThis.fetch.bind(globalThis);
   const acquire = options.requestConcurrency === undefined ? undefined
-    : createRequestLimit(readRequestConcurrency(options.requestConcurrency, 'requestConcurrency'));
+    : createRequestLimit(readDeploymentRequestConcurrency(options.requestConcurrency, 'requestConcurrency'));
   return () => {
     const deadline = AbortSignal.timeout(timeoutMs);
     const stop = new AbortController();
@@ -233,20 +233,7 @@ export function parseDeploymentRouteConcurrency(value: string | undefined): numb
 
 export function parseDeploymentRequestConcurrency(value: string | undefined): number | undefined {
   if (value === undefined) return;
-  return readRequestConcurrency(/^\d+$/.test(value) ? Number(value) : NaN, '--verification-request-concurrency');
-}
-
-async function verifyConcurrently<Input, Result>(items: readonly Input[], concurrency: number,
-  verify: (item: Input) => Promise<Result>): Promise<Result[]> {
-  const results: Result[] = [];
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await verify(items[index]!);
-    }
-  }));
-  return results;
+  return readDeploymentRequestConcurrency(/^\d+$/.test(value) ? Number(value) : NaN, '--verification-request-concurrency');
 }
 
 function decodeRouteBoot(boot: string) {
@@ -288,7 +275,7 @@ async function auditTarget(target: ReturnType<typeof readDeploymentTargets>[numb
       return verified;
     } catch (cause) { return probe.failure(cause); }
   })();
-  const routes = await verifyConcurrently(target.routes, routeConcurrency, async ({ url, locale, namespaces }) => {
+  const routes = await mapConcurrently(target.routes, routeConcurrency, async ({ url, locale, namespaces }) => {
     const route = { url: url.href, expected: { locale, namespaces } };
     let observed: ObservedBoot | undefined;
     try {
@@ -352,7 +339,7 @@ export async function verifyCatalogDeployment(receipt: Receipt, input: CatalogDe
   const openProbe = networkFor(options);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
   const routeConcurrency = readCatalogVerificationConcurrency(options.routeConcurrency ?? defaultRouteConcurrency, 'routeConcurrency');
-  const results = await verifyConcurrently(targets, concurrency, target => auditTarget(target, expected, openProbe(), routeConcurrency));
+  const results = await mapConcurrently(targets, concurrency, target => auditTarget(target, expected, openProbe(), routeConcurrency));
   return { format: 'saylo-catalog-deployment-verification/v1',
     outcome: results.every(target => target.outcome === 'verified') ? 'verified' : 'rejected',
     expected, targets: results };
