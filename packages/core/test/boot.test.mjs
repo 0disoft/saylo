@@ -208,6 +208,30 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
   assert.equal(serializeRevisionBootSnapshot(legacy), prepared.boot);
   for (const namespaces of [['demo', 'demo'], ['demo', '../help'], ['help']])
     assert.throws(() => decodeRevisionBootSnapshot(JSON.stringify({ ...serialized, namespaces })), { code: 'INVALID_REVISION_BOOT' });
+
+  const fixedRevision = { ...revision, namespaces: Object.freeze(['help', 'demo']) };
+  const first = await createRevisionI18n({ revision: fixedRevision, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => first.dispose());
+  const second = await createRevisionI18n({ revision: fixedRevision, locale: 'en', initialNamespaces: ['demo'] });
+  t.after(() => second.dispose());
+  assert.equal(second.getNamespaces(), first.getNamespaces());
+  assert.equal(second.getRevisionBootSnapshot().namespaces, first.getNamespaces());
+  assert.equal(serializeRevisionBootSnapshot(second.getRevisionBootSnapshot()), prepared.boot);
+
+  const mutable = ['demo', 'help'];
+  assert.equal(serializeRevisionBootSnapshot({ ...boot, namespaces: mutable }), prepared.boot);
+  mutable[1] = 'demo';
+  assert.throws(() => serializeRevisionBootSnapshot({ ...boot, namespaces: mutable }), /unique namespaces/);
+
+  let extra = 'help';
+  const accessor = ['demo', 'help'];
+  Object.defineProperty(accessor, 1, { get: () => extra });
+  Object.freeze(accessor);
+  assert.equal(serializeRevisionBootSnapshot({ ...boot, namespaces: accessor }), prepared.boot);
+  extra = '<extension>';
+  const changed = serializeRevisionBootSnapshot({ ...boot, namespaces: accessor });
+  assert.ok(changed.includes('\\u003cextension>'));
+  assert.deepEqual(JSON.parse(changed).namespaces, ['<extension>', 'demo']);
 });
 
 test('a pre-aborted revision scope replacement leaves the pending selection intact', async t => {

@@ -42,18 +42,43 @@ type Options = Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialName
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const badBoot = () => new CatalogLoadError('INVALID_REVISION_BOOT', 'Revision boot does not match the pinned release, app contract or scope.');
 
+interface NamespaceDirectory {
+  readonly names: readonly string[];
+  readonly members: ReadonlySet<string>;
+  wire?: string;
+}
+
+const directories = new WeakMap<readonly string[], NamespaceDirectory>();
+const arrayIterator = Array.prototype[Symbol.iterator];
+
+function namespaceDirectory(namespaces: readonly string[]): NamespaceDirectory {
+  const cached = directories.get(namespaces);
+  if (cached && namespaces[Symbol.iterator] === arrayIterator) return cached;
+  const names = Object.freeze(requestedScope(namespaces, namespaces));
+  const directory = { names, members: new Set(names) };
+  directories.set(names, directory);
+  // A frozen array may still expose changing getters or a custom iterator.
+  if (Array.isArray(namespaces) && Object.isFrozen(namespaces) && namespaces[Symbol.iterator] === arrayIterator &&
+      names.every((_, index) => Object.getOwnPropertyDescriptor(namespaces, index)?.writable === false))
+    directories.set(namespaces, directory);
+  return directory;
+}
+
 function revisionBoot(releaseId: string, contractId: string, snapshot: BootSnapshot, namespaces: readonly string[]): RevisionBootSnapshot {
-  const directory = requestedScope(namespaces, namespaces);
+  const { names, members } = namespaceDirectory(namespaces);
   if (!digest.test(releaseId) || !digest.test(contractId) || snapshot.manifest.sessionId !== releaseId + ':' + contractId ||
       !same(snapshot.loadedNamespaces, snapshot.manifest.availableNamespaces) ||
-      snapshot.loadedNamespaces.some(name => !directory.includes(name))) throw badBoot();
-  return Object.freeze({ format: bootFormat, releaseId, contractId, snapshot, namespaces: Object.freeze(directory) });
+      snapshot.loadedNamespaces.some(name => !members.has(name))) throw badBoot();
+  return Object.freeze({ format: bootFormat, releaseId, contractId, snapshot, namespaces: names });
 }
 
 export function serializeRevisionBootSnapshot(boot: RevisionBootSnapshot): string {
   const { releaseId, contractId, snapshot, namespaces } = revisionBoot(boot.releaseId, boot.contractId, boot.snapshot, boot.namespaces);
+  const directory = namespaceDirectory(namespaces);
+  const wire = directory.wire ??= JSON.stringify(namespaces)
+    .replace(/[<\u2028\u2029]/g, value => '\\u' + value.charCodeAt(0).toString(16).padStart(4, '0'));
   return '{"format":"' + bootFormat + '","releaseId":"' + releaseId + '","contractId":"' + contractId +
-    '","namespaces":' + JSON.stringify(namespaces).replace(/[<\u2028\u2029]/g, value => '\\u' + value.charCodeAt(0).toString(16).padStart(4, '0')) +
+    '","namespaces":' + wire +
     ',"snapshot":' + serializeBootSnapshot(snapshot, { compact: true }) + '}';
 }
 
@@ -185,7 +210,7 @@ function waitFor<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 function connectRevision<S extends Schema>(i18n: PrefetchingI18n<S>, revision: CatalogRevision,
   scope: ReturnType<typeof createScope>): RevisionI18n<S> {
-  const available = Object.freeze(requestedScope(revision.namespaces, revision.namespaces));
+  const { names: available } = namespaceDirectory(revision.namespaces);
   const snapshots = new WeakMap<StoreSnapshot<S>, StoreSnapshot<S>>();
   function withDirectory(snapshot: StoreSnapshot<S>) {
     const old = snapshots.get(snapshot);
