@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-vite",
-  "version": "1.48.0",
+  "version": "1.49.0",
   "type": "module",
   "description": "Vite 8 plugin and dev client that live-update Saylo catalogs without a full reload.",
   "repository": {
@@ -69,8 +69,8 @@
   },
   "dependencies": {
     "@babel/parser": "7",
-    "@0disoft/saylo-core": "1.48.0",
-    "@0disoft/saylo-typegen": "1.48.0",
+    "@0disoft/saylo-core": "1.49.0",
+    "@0disoft/saylo-typegen": "1.49.0",
     "parse5": "8",
     "saxes": "6.0.0"
   },
