@@ -3,8 +3,8 @@ import path from 'node:path';
 import { findRelativeModule, moduleId, namespaceId } from './auto-key-modules.js';
 import { scanKeyUsage } from './key-usage.js';
 import type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions } from './key-usage.js';
-import { assertRouteCatalogScopes, readRouteCatalogScopes } from './route-catalog-scopes.js';
-import type { RouteCatalogScopesOptions } from './types.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, ROUTE_CATALOG_SCOPES_FORMAT } from './route-catalog-scopes.js';
+import type { RouteCatalogScopesDocument, RouteCatalogScopesOptions } from './types.js';
 
 export interface RouteCatalogEntries {
   readonly format: 'saylo-route-catalog-entries/v1';
@@ -99,6 +99,20 @@ function visitEntries(root: string, entries: readonly string[], files: ReadonlyM
     seen.add(id);
     for (const dependency of edges.get(id) ?? []) if (!seen.has(dependency)) queue.push(dependency);
   }
+}
+
+export function createRouteCatalogScopesDocument(report: RouteCatalogAnalysisReport,
+  configuredScopes: RouteCatalogScopesOptions | undefined): RouteCatalogScopesDocument {
+  const configured = readRouteCatalogScopes(configuredScopes);
+  const shared = configured?.shared ?? [];
+  const sharedNames = new Set(shared);
+  const routes = new Map(configured?.routes);
+  for (const route of report.routes) {
+    if (route.status === 'ready' && route.suggestedNamespaces) routes.set(route.routeId, route.suggestedNamespaces);
+  }
+  return { format: ROUTE_CATALOG_SCOPES_FORMAT, baseLocale: report.baseLocale, shared,
+    routes: Object.fromEntries([...routes].sort(([a], [b]) => compare(a, b))
+      .map(([id, names]) => [id, names.filter(name => !sharedNames.has(name))])) };
 }
 
 /** Analyze route scopes without executing source or changing the runtime route configuration. */

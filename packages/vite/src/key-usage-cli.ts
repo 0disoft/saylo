@@ -9,7 +9,7 @@ import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
 import type { KeyUsageOptions } from './key-usage.js';
 import { draftKeyRegistration, readRegistrationInput, registerKeys } from './key-registration.js';
-import { inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
+import { createRouteCatalogScopesDocument, inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
 
 const help = `Usage: saylo-key-usage --from <path> [options]
 
@@ -22,6 +22,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
+  --emit-route-scopes        Print a scope document for review. Requires --route-entries.
   --draft-registration      Generate a registration JSON array from JS/TS export const sayloMessages declarations.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
   --apply                   Apply a registration preview. Requires --register and --expect-plan.
@@ -30,6 +31,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
 
 Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
 With --route-entries, stdout contains a saylo-route-catalog-recommendations/v1 report.
+With --emit-route-scopes, stdout contains saylo-route-catalog-scopes/v1 and any blocking report goes to stderr.
 With --draft-registration, stdout contains the additions array and stderr contains any diagnostics.
 Exit codes: 0 complete report, 1 partial report with blocking diagnostics, 2 command or input error.`;
 
@@ -75,7 +77,7 @@ async function run() {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     astro: { type: 'boolean' },
-    'route-entries': { type: 'string' },
+    'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' },
     'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   } });
@@ -91,6 +93,8 @@ async function run() {
     throw new TypeError('--apply requires --register and a valid --expect-plan from the preview.');
   if (values['expect-plan'] !== undefined && !values.apply) throw new TypeError('--expect-plan requires --apply.');
   const routeEntries = values['route-entries'];
+  const emitRouteScopes = values['emit-route-scopes'];
+  if (emitRouteScopes && routeEntries === undefined) throw new TypeError('--emit-route-scopes requires --route-entries.');
   if (routeEntries !== undefined && (!routeEntries.trim() || values['draft-registration'] || values.register !== undefined))
     throw new TypeError('--route-entries requires a JSON file and is separate from registration commands.');
   for (const value of [values.root, values.config]) {
@@ -119,9 +123,12 @@ async function run() {
   }
   if (routeEntries !== undefined) {
     const source = await readFile(path.resolve(root, routeEntries), 'utf8');
-    const report = await inspectRouteCatalogScopes({ ...options,
-      routeEntries: readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, ''))) });
-    console.log(JSON.stringify(report));
+    const entries = readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, '')));
+    const report = await inspectRouteCatalogScopes({ ...options, routeEntries: entries });
+    if (emitRouteScopes) {
+      console.log(JSON.stringify(createRouteCatalogScopesDocument(report, entries.configuredScopes), null, 2));
+      if (report.blocked) console.error(JSON.stringify(report));
+    } else console.log(JSON.stringify(report));
     process.exitCode = report.blocked ? 1 : 0;
     return;
   }

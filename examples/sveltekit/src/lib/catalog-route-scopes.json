@@ -1,0 +1,9 @@
+{
+  "format": "saylo-route-catalog-scopes/v1",
+  "baseLocale": "ko",
+  "shared": ["demo"],
+  "routes": {
+    "/(saylo)": [],
+    "/(saylo)/about": ["about"]
+  }
+}

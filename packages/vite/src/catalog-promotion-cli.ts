@@ -222,12 +222,21 @@ async function createDeploymentTargets(args: readonly string[]) {
   const root = path.dirname(path.resolve(filename));
   const apps = await Promise.all(data.apps.map(async (item: unknown) => {
     const entry = item as Record<string, unknown> | null;
-    if (!entry || typeof entry.contract !== 'string' || !entry.contract.trim() ||
-        (entry.routeRecommendations !== undefined && (typeof entry.routeRecommendations !== 'string' || !entry.routeRecommendations.trim())))
-      throw new TypeError('Each deployment app needs a contract file and optional route recommendations file.');
-    const [contract, routeRecommendations] = await Promise.all([readJson(path.resolve(root, entry.contract)),
-      typeof entry.routeRecommendations === 'string' ? readJson(path.resolve(root, entry.routeRecommendations)) : undefined]);
-    return { ...entry, contract, ...(entry.routeRecommendations === undefined ? {} : { routeRecommendations }) } as CatalogDeploymentApp;
+    if (!entry || typeof entry.contract !== 'string' || !entry.contract.trim())
+      throw new TypeError('Each deployment app needs a contract file.');
+    const { routeCatalogScopesFile, routeRecommendations: recommendationsFile, ...app } = entry;
+    for (const file of [routeCatalogScopesFile, recommendationsFile]) {
+      if (file !== undefined && (typeof file !== 'string' || !file.trim()))
+        throw new TypeError('Scope and recommendation file references must be nonempty paths.');
+    }
+    if ('routeCatalogScopesDocument' in app) throw new TypeError('Use routeCatalogScopesFile to reference a scopes document.');
+    const [contract, routeRecommendations, routeCatalogScopesDocument] = await Promise.all([
+      readJson(path.resolve(root, entry.contract)),
+      typeof recommendationsFile === 'string' ? readJson(path.resolve(root, recommendationsFile)) : undefined,
+      typeof routeCatalogScopesFile === 'string' ? readJson(path.resolve(root, routeCatalogScopesFile)) : undefined,
+    ]);
+    return { ...app, contract, ...(recommendationsFile === undefined ? {} : { routeRecommendations }),
+      ...(routeCatalogScopesFile === undefined ? {} : { routeCatalogScopesDocument }) } as CatalogDeploymentApp;
   }));
   console.log(JSON.stringify(createCatalogDeploymentTargets(apps)));
 }

@@ -123,6 +123,11 @@ test('route analysis follows explicit entries, aliases, side effects, reexports 
   assert.deepEqual(home.suggestedNamespaces, ['common', 'deep', 'lazy', 'manual', 'pinned', 'product', 'side']);
   assert.ok(home.evidence.find(item => item.namespace === 'product').usages.some(use => use.file === 'src/widget.svelte' && use.line === 1));
   assert.deepEqual(other.suggestedNamespaces, ['common', 'manual', 'other']);
+  const draft = f.run(['--from', 'src', '--alias', '@app=src', '--route-entries', 'routes.json', '--emit-route-scopes']);
+  assert.equal(draft.status, 0, draft.stderr || draft.stdout);
+  assert.equal(draft.stderr, '');
+  assert.deepEqual(JSON.parse(draft.stdout), { format: 'saylo-route-catalog-scopes/v1', baseLocale: 'en',
+    shared: ['manual'], routes: { '/home': ['common', 'deep', 'lazy', 'pinned', 'product', 'side'], '/other': ['common', 'other'] } });
   assert.deepEqual(await readdir(f.root), before);
   assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'routes.json'), 'utf8')), routeEntries);
 });
@@ -139,7 +144,10 @@ test('route analysis withholds only scopes affected by unresolved modules, dynam
     "import './unseen.js';",
     "import { helper } from '$unmapped';",
   ].join('\n'));
-  const routeEntries = { format: 'saylo-route-catalog-entries/v1', routes: {
+  await f.write('locales/en/manual.json', '{"title":"Manual"}');
+  const routeEntries = { format: 'saylo-route-catalog-entries/v1',
+    configuredScopes: { shared: ['manual'], routes: { '/loaders': ['common'], '/unscanned': [] } },
+    routes: {
     '/dynamic': ['src/view.ts'], '/loaders': ['src/loaders.ts'], '/missing': ['src/not-scanned.ts'], '/ready': ['src/ready.ts'],
     '/unsupported': ['src/unsupported.ts'],
   } };
@@ -151,6 +159,14 @@ test('route analysis withholds only scopes affected by unresolved modules, dynam
   const { blocked, routes } = JSON.parse(scan.stdout);
   assert.equal(blocked, true);
   const [dynamic, loaders, missing, ready, unsupported] = routes;
+  const draft = f.run([...args, '--emit-route-scopes']);
+  assert.equal(draft.status, 1, draft.stdout + draft.stderr);
+  assert.deepEqual(JSON.parse(draft.stderr), JSON.parse(scan.stdout));
+  assert.deepEqual(JSON.parse(draft.stdout), { format: 'saylo-route-catalog-scopes/v1', baseLocale: 'en',
+    shared: ['manual'], routes: { '/loaders': ['common'], '/ready': ['common'], '/unscanned': [] } });
+  const invalid = f.run(['--from', 'src', '--emit-route-scopes']);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /requires --route-entries/);
   for (const route of [dynamic, loaders, missing, unsupported]) {
     assert.equal(route.status, 'needs-review');
     assert.equal(Object.hasOwn(route, 'suggestedNamespaces'), false);
@@ -160,7 +176,7 @@ test('route analysis withholds only scopes affected by unresolved modules, dynam
     ['DYNAMIC_IMPORT', 1], ['DYNAMIC_IMPORT', 2], ['UNRESOLVED_IMPORT', 3], ['UNRESOLVED_IMPORT', 4], ['UNRESOLVED_IMPORT', 5],
   ]);
   assert.equal(missing.diagnostics[0].code, 'ENTRY_NOT_SCANNED');
-  assert.deepEqual(ready.suggestedNamespaces, ['common']);
+  assert.deepEqual(ready.suggestedNamespaces, ['common', 'manual']);
   assert.deepEqual(unsupported.diagnostics.map(issue => [issue.code, issue.location.file]), [['UNSUPPORTED_SOURCE', 'src/invalid.ts']]);
 
   await f.write('routes.json', JSON.stringify({ ...routeEntries, shared: ['src/loaders.ts'] }));

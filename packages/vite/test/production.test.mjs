@@ -722,3 +722,41 @@ test('route scopes are shared by browser and server and reject missing base name
     await invalid.configResolved({ root, command: 'serve' }); // Live catalog recovery can restore missing namespaces.
   } finally { await invalid.closeBundle(); }
 });
+
+test('reviewed scope files resolve against the Vite root and use the inline normalizer on both build sides', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-route-scopes-file-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'locales/en'), { recursive: true });
+  for (const ns of ['common', 'details']) await writeFile(path.join(root, 'locales/en', ns + '.json'), '{"title":"Title"}');
+  const scopeFile = path.join(root, 'approved.json');
+  const options = { localesDir: 'locales', baseLocale: 'en', routeCatalogScopesFile: 'approved.json' };
+  const scopes = { shared: ['common'], routes: { '/details': ['common', 'details'] } };
+  const document = { format: 'saylo-route-catalog-scopes/v1', baseLocale: 'en', ...scopes };
+  const save = value => writeFile(scopeFile, '\uFEFF' + JSON.stringify(value));
+  const resolved = { root, command: 'build' };
+  assert.throws(() => saylo({ ...options, routeCatalogScopes: scopes }), /either routeCatalogScopes or routeCatalogScopesFile/);
+  const filePlugin = saylo(options);
+  const inline = saylo({ ...options, routeCatalogScopesFile: undefined, routeCatalogScopes: scopes });
+  try {
+    await save(document);
+    await Promise.all([filePlugin.configResolved(resolved), inline.configResolved(resolved)]);
+    const id = filePlugin.resolveId('virtual:saylo/route-catalog-scopes');
+    const watched = new Set();
+    const context = name => ({ environment: { name }, addWatchFile: file => watched.add(file) });
+    const inlineCode = inline.load.call(context('client'), id);
+    for (const name of ['client', 'ssr']) assert.equal(filePlugin.load.call(context(name), id), inlineCode);
+    assert.ok(watched.has(scopeFile));
+    await filePlugin.buildStart.call(context('client'));
+    await save({ ...document, routes: { '/checkout': ['details'] } });
+    await filePlugin.buildStart.call(context('client'));
+    const code = filePlugin.load.call(context('client'), id);
+    assert.equal(code, filePlugin.load.call(context('ssr'), id));
+    const { catalogNamespacesForRoute } = await import('data:text/javascript,' + encodeURIComponent(code));
+    assert.deepEqual(catalogNamespacesForRoute('/checkout'), ['common', 'details']);
+    assert.deepEqual(catalogNamespacesForRoute('/details'), ['common']);
+    await save({ ...document, baseLocale: 'ko' });
+    await assert.rejects(filePlugin.configResolved(resolved), /approved\.json.*baseLocale/);
+    await save({ ...document, routes: { '/details': ['missing'] } });
+    await assert.rejects(filePlugin.configResolved(resolved), /namespaces absent.*"missing"/);
+  } finally { await Promise.all([filePlugin.closeBundle(), inline.closeBundle()]); }
+});

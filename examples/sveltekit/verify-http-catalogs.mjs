@@ -11,7 +11,6 @@ import { decodeBootSnapshot, decodeRevisionBootSnapshot } from '@0disoft/saylo-c
 import { writeCatalogRelease } from '@0disoft/saylo-vite';
 import { applyCatalogPromotion, createCatalogDeploymentTargets, createFileCatalogPromotionStore, planCatalogPromotion, planCatalogRollback,
   readCatalogReleaseInventory, verifyCatalogDeployment } from '@0disoft/saylo-vite/catalog-promotion';
-import { routeCatalogScopes } from './src/lib/catalog-route-scopes.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const { values } = parseArgs({ options: {
@@ -20,6 +19,7 @@ const { values } = parseArgs({ options: {
 const releaseFormat = values['release-format'];
 assert.ok(['v1', 'v2', 'v3'].includes(releaseFormat), 'Choose --release-format v1, v2 or v3.');
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'saylo-sveltekit-http-'));
+const routeCatalogScopesDocument = JSON.parse(await readFile(new URL('./src/lib/catalog-route-scopes.json', import.meta.url), 'utf8'));
 const browserFile = await readFile(new URL('./test/http-catalogs-browser.mjs', import.meta.url));
 const catalogDir = path.join(scratch, 'cdn');
 const artifactDir = path.join(scratch, 'output');
@@ -233,11 +233,12 @@ try {
     assert.equal(await check('/about', 'en', 'B', b), bSessions[0]);
     const endpoints = createCatalogDeploymentTargets([{
       id: 'sveltekit', origin: appOrigin, pointerUrl: process.env.SAYLO_CATALOG_RELEASE_POINTER, contract, releaseFormat,
-      routeCatalogScopes, routes: [
+      routeCatalogScopesDocument, routes: [
         { routeId: '/(saylo)', path: '/?locale=ko&__saylo_audit=1', locale: 'ko' },
         { routeId: '/(saylo)/about', path: '/about?locale=en&__saylo_audit=1', locale: 'en' },
       ],
     }]);
+    assert.deepEqual(endpoints.targets[0].routes.map(route => route.namespaces), [['demo'], ['about', 'demo']]);
     const audit = await verifyCatalogDeployment(receipt, endpoints);
     assert.equal(audit.outcome, 'verified', JSON.stringify(audit));
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, receipt));

@@ -1,3 +1,5 @@
+export const ROUTE_CATALOG_SCOPES_FORMAT = 'saylo-route-catalog-scopes/v1';
+
 interface RouteCatalogScopes {
   readonly shared: readonly string[];
   readonly routes: readonly (readonly [string, readonly string[]])[];
@@ -28,6 +30,15 @@ export function readRouteCatalogScopes(value: unknown): RouteCatalogScopes | und
   return { shared, routes };
 }
 
+export function readRouteCatalogScopesDocument(value: unknown, baseLocale: string): RouteCatalogScopes {
+  if (!record(value) || value.format !== ROUTE_CATALOG_SCOPES_FORMAT)
+    throw new TypeError('Expected a saylo-route-catalog-scopes/v1 document.');
+  const { format, baseLocale: documentLocale, ...scopes } = value;
+  if (documentLocale !== baseLocale)
+    throw new RangeError('Route catalog scopes document baseLocale must match the project baseLocale.');
+  return readRouteCatalogScopes(scopes)!;
+}
+
 export function assertRouteCatalogScopes(scopes: RouteCatalogScopes, available: ReadonlyMap<string, unknown>) {
   const names = new Set([...scopes.shared, ...scopes.routes.flatMap(([, namespaces]) => namespaces)]);
   const missing = [...names].filter(name => !available.has(name)).sort(ordered);
@@ -35,7 +46,7 @@ export function assertRouteCatalogScopes(scopes: RouteCatalogScopes, available: 
 }
 
 export function renderRouteCatalogScopes(scopes: RouteCatalogScopes | undefined): string {
-  if (!scopes) throw new Error('virtual:saylo/route-catalog-scopes requires the routeCatalogScopes plugin option.');
+  if (!scopes) throw new Error('virtual:saylo/route-catalog-scopes requires the routeCatalogScopes or routeCatalogScopesFile plugin option.');
   const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   return `const shared = Object.freeze(${encode(scopes.shared)});
 const routes = new Map(${encode(scopes.routes)}.map(([id, scope]) => [id, Object.freeze(scope)]));

@@ -167,7 +167,15 @@ Resolve entry paths against the project root and include them in the `--from` sc
 
 The JSON report groups evidence by namespace with source locations. A `ready` route suggests observed namespaces plus any supplied `configuredScopes` for that route. A route with unresolved imports, an opaque source or uncertain keys reports `needs-review` and omits `suggestedNamespaces`, even when global `--dynamic-key` declarations are present. Shared entries can affect every route. Exit code 1 indicates that at least one route needs review. Exit code 2 indicates a command or input error.
 
-Review the recommendations before copying them into `routeCatalogScopes`. The CLI and its Node API, `inspectRouteCatalogScopes`, only read inputs.
+The CLI and its Node API, `inspectRouteCatalogScopes`, only read inputs. To draft a reusable scope file, run:
+
+```sh
+npx --no-install saylo-key-usage --from src --route-entries route-entries.json --emit-route-scopes > route-scopes.draft.json
+```
+
+Stdout contains a `saylo-route-catalog-scopes/v1` document. The draft adds suggestions from `ready` routes, keeps explicit `configuredScopes` (including routes outside the scan), and preserves the configured shared list. Routes needing review only appear in the draft if they already have an explicit manual scope. Exit code 1 still signals a partial analysis and sends the diagnostic report to stderr.
+
+Review the draft, resolve outstanding routes manually as needed, and save the approved file. In the Vite plugin options, set `routeCatalogScopesFile: 'route-scopes.json'` relative to the Vite root. The file's canonical `baseLocale` must match the project. Production builds validate its namespaces against the base catalogs. Choose one of the file or inline options. Both use the same virtual module and unmapped routes still use the shared list. Restart the dev server after editing the file. For [deployment verification](../../docs/http-catalog-releases.md#generate-ssr-verification-targets-from-build-contracts), keep the approved bytes with the build and reference that same file.
 
 ## HTTP catalog releases
 

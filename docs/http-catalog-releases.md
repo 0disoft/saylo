@@ -344,7 +344,7 @@ Merge your build contracts and route catalog scopes with the URLs that your depl
       "releaseFormat": "v3",
       "origin": "https://shop.example.com",
       "pointerUrl": "https://cdn.example.com/store/current.json",
-      "routeCatalogScopes": { "shared": ["common"], "routes": { "/products": ["products"] } },
+      "routeCatalogScopesFile": "route-scopes.json",
       "routes": [
         { "routeId": "/products", "path": "/en/products?__saylo_audit=1", "locale": "en" },
         { "routeId": "/products", "path": "/ko/products?__saylo_audit=1", "locale": "ko" }
@@ -361,9 +361,11 @@ npx --no-install saylo-catalog-release verify-deployment --receipt applied.json 
 
 File references are relative to the map. Set `releaseFormat` to the format actually deployed. The generator derives the v3 contract ID from the build and omits it for v1 or v2. The locale defaults to the build contract's initial locale. Route IDs match your application scopes, including framework-specific route group names. Supply an explicit empty array for a route that uses only shared namespaces. Each request path can include the query your server expects.
 
-You can replace `routeCatalogScopes` with `"routeRecommendations": "route-recommendations.json"` to use the suggested scopes from [route analysis](../packages/vite/README.md#route-catalog-scopes--prefetch). Use this when the deployed build uses those scopes. Only mapped routes must be ready in the report. Generation rejects unknown route IDs, locales or namespaces and does not contact either origin. Run the verifier after deployment to check the actual response.
+Keep the approved `saylo-route-catalog-scopes/v1` document with the build. Point both the Vite plugin and the deployment map at the same approved file. The generator checks its base locale and namespaces against the build contract, then reads the mapped routes from the document.
 
-Node callers can pass objects containing the contract and scope data to `createCatalogDeploymentTargets(apps)` from `@0disoft/saylo-vite/catalog-promotion`. The result uses the same `saylo-catalog-deployment-targets/v1` format as a manually written file.
+Existing maps can supply inline `routeCatalogScopes` or use `"routeRecommendations": "route-recommendations.json"` to use the suggested scopes from [route analysis](../packages/vite/README.md#route-catalog-scopes--prefetch). Use this when the deployed build uses those scopes. Only mapped routes must be ready in the report. Generation rejects unknown route IDs, locales or namespaces and does not contact either origin. Run the verifier after deployment to check the actual response.
+
+Node callers can pass the parsed JSON as `routeCatalogScopesDocument` alongside the contract to `createCatalogDeploymentTargets(apps)` from `@0disoft/saylo-vite/catalog-promotion`. The result uses the same `saylo-catalog-deployment-targets/v1` format as a manually written file.
 
 ### Generate evidence for a static build
 

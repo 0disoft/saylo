@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createBaseSchema } from '@0disoft/saylo-core';
 import { isGeneratedFile, TypeGenerator } from '@0disoft/saylo-typegen';
@@ -20,7 +21,7 @@ import { createAstFormatter } from './ast-formatter.js';
 import { readCheckLocales } from './complete-translations.js';
 import { validateBuildCatalogs } from './build-validation.js';
 import { writeViteConfigReport } from './config-report.js';
-import { assertRouteCatalogScopes, readRouteCatalogScopes, renderRouteCatalogScopes } from './route-catalog-scopes.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument, renderRouteCatalogScopes } from './route-catalog-scopes.js';
 import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
 import { selectMessageProject } from './catalog-contract-policy.js';
 import { readCatalogReleaseFormat } from './catalog-release.js';
@@ -49,7 +50,14 @@ export default function saylo(options: SayloViteOptions): Plugin {
   if (configReportSources !== undefined && typeof configReportSources !== 'boolean') throw new TypeError('configReportSources must be a boolean.');
   const configSources = configReportSources ? describeProjectSettingSources(options, 'vite-option') : undefined;
   const checkLocales = readCheckLocales(options.checkLocales);
-  const routeCatalogScopes = readRouteCatalogScopes(options.routeCatalogScopes);
+  const { routeCatalogScopesFile } = options;
+  if (routeCatalogScopesFile !== undefined && (typeof routeCatalogScopesFile !== 'string' || !routeCatalogScopesFile.trim()))
+    throw new TypeError('routeCatalogScopesFile must name a JSON file.');
+  if (routeCatalogScopesFile !== undefined && options.routeCatalogScopes !== undefined)
+    throw new TypeError('Use either routeCatalogScopes or routeCatalogScopesFile.');
+  const inlineScopes = readRouteCatalogScopes(options.routeCatalogScopes);
+  let routeCatalogScopes = inlineScopes;
+  let scopeFile: string | undefined;
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
   if (options.emitCatalogRelease !== undefined && typeof options.emitCatalogRelease !== 'boolean') throw new TypeError('emitCatalogRelease must be a boolean.');
@@ -180,6 +188,15 @@ export default function saylo(options: SayloViteOptions): Plugin {
       requireComplete: production && (options.requireCompleteTranslations === true || reviewedBuild),
       ...(production && reviewedBuild ? { reviews: reviewsFile! } : {}), ...(projectRegistry ? { messageRegistry: projectRegistry } : {}) });
   }
+  async function loadRouteCatalogScopes() {
+    if (!scopeFile) { routeCatalogScopes = inlineScopes; return; }
+    try {
+      const source = await readFile(scopeFile, 'utf8');
+      routeCatalogScopes = readRouteCatalogScopesDocument(JSON.parse(source.replace(/^\uFEFF/, '')), baseLocale);
+    } catch (error) {
+      throw new Error(`Cannot load route catalog scopes file ${scopeFile}: ${diagnosticMessage(error)}`, { cause: error });
+    }
+  }
   let buildRoot = '';
   let isAliased = (_specifier: string) => false;
   return {
@@ -196,6 +213,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
     },
     async configResolved(config) {
       buildRoot = config.root;
+      scopeFile = routeCatalogScopesFile === undefined ? undefined : path.resolve(buildRoot, routeCatalogScopesFile);
+      await loadRouteCatalogScopes();
       const aliases = config.resolve?.alias ?? [];
       isAliased = specifier => aliases.some(({ find }) => typeof find === 'string'
         ? specifier === find || specifier.startsWith(`${find}/`)
@@ -227,6 +246,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
     },
     async buildStart() {
       if (!production) return;
+      if (scopeFile) this.addWatchFile?.(scopeFile);
       this.addWatchFile?.(root);
       if (reviewedBuild) this.addWatchFile?.(reviewsFile!);
       if (messageRegistryFile) this.addWatchFile?.(messageRegistryFile);
@@ -235,6 +255,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
         this.addWatchFile?.(file);
       }
       if (builds++ > 0) {
+        await loadRouteCatalogScopes();
         const scanned = await scanCatalogsStrict(root, richText);
         files = new Map(scanned.files.map(file => [file.file, file]));
         localeDirectories = scanned.localeDirectories;
@@ -273,7 +294,10 @@ export default function saylo(options: SayloViteOptions): Plugin {
       if (production && options.astRuntime !== false) return astFormatter.resolve(id, importer, this);
     },
     load(id) {
-      if (id === RESOLVED_ROUTE_SCOPES) return renderRouteCatalogScopes(routeCatalogScopes);
+      if (id === RESOLVED_ROUTE_SCOPES) {
+        if (production && scopeFile) this.addWatchFile?.(scopeFile);
+        return renderRouteCatalogScopes(routeCatalogScopes);
+      }
       if (production && ([RESOLVED, RESOLVED_LAZY, RESOLVED_SERVER, RESOLVED_RELEASE_CONTRACT].includes(id) || chunks.has(id.startsWith('\0') ? id.slice(1) : id))) {
         for (const source of keySources) this.addWatchFile?.(source);
         this.addWatchFile?.(root);
@@ -386,7 +410,7 @@ export default function saylo(options: SayloViteOptions): Plugin {
   };
 }
 
-export type { SayloViteOptions, RouteCatalogScopesOptions, LiveDiagnostic, EagerCatalogSnapshot, EagerCatalogUpdate, EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
+export type { SayloViteOptions, RouteCatalogScopesDocument, RouteCatalogScopesOptions, LiveDiagnostic, EagerCatalogSnapshot, EagerCatalogUpdate, EagerCatalogEvent, EagerSnapshotRequest } from './types.js';
 export type { AutoIncludeKeys } from './auto-keys.js';
 export { inspectKeyUsage } from './key-usage.js';
 export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';

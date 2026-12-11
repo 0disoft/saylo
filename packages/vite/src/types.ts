@@ -9,6 +9,12 @@ export interface RouteCatalogScopesOptions {
   readonly routes: Readonly<Record<string, readonly string[]>>;
 }
 
+/** Reviewed route scopes consumed by both the Vite build and deployment target generator. */
+export interface RouteCatalogScopesDocument extends RouteCatalogScopesOptions {
+  readonly format: 'saylo-route-catalog-scopes/v1';
+  readonly baseLocale: string;
+}
+
 export interface SayloViteOptions {
   /** Relative to Vite root: <localesDir>/<locale>/<namespace>.json. */
   readonly localesDir: string;
@@ -22,6 +28,8 @@ export interface SayloViteOptions {
   readonly initialNamespaces?: readonly string[];
   /** Route IDs are supplied by the app. Each route extends the shared namespace list. */
   readonly routeCatalogScopes?: RouteCatalogScopesOptions;
+  /** Reviewed route scopes JSON, relative to Vite root. Mutually exclusive with routeCatalogScopes. */
+  readonly routeCatalogScopesFile?: string;
   readonly timeZone?: string;
   /** Namespace -> message ID -> allowed rich text tags. E.g. { common: { terms: ['link'] } }. */
   readonly richText?: Readonly<Record<string, NonNullable<CatalogOptions['richText']>>>;

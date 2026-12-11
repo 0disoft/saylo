@@ -4,8 +4,8 @@ import { SHA256 } from './catalog-release-layout.js';
 import { CONTRACT_FORMAT, readCatalogReleaseFormat } from './catalog-release.js';
 import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
 import type { RouteCatalogAnalysisReport } from './route-catalog-analysis.js';
-import { readRouteCatalogScopes } from './route-catalog-scopes.js';
-import type { RouteCatalogScopesOptions } from './types.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument } from './route-catalog-scopes.js';
+import type { RouteCatalogScopesDocument, RouteCatalogScopesOptions } from './types.js';
 
 const format = 'saylo-catalog-deployment-targets/v1';
 
@@ -43,8 +43,9 @@ export type CatalogDeploymentApp = {
   readonly pointerUrl: string;
   readonly routes: readonly CatalogDeploymentRouteMapping[];
 } & (
-  | { readonly routeCatalogScopes: RouteCatalogScopesOptions; readonly routeRecommendations?: never }
-  | { readonly routeRecommendations: RouteCatalogAnalysisReport; readonly routeCatalogScopes?: never }
+  | { readonly routeCatalogScopes: RouteCatalogScopesOptions; readonly routeRecommendations?: never; readonly routeCatalogScopesDocument?: never }
+  | { readonly routeRecommendations: RouteCatalogAnalysisReport; readonly routeCatalogScopes?: never; readonly routeCatalogScopesDocument?: never }
+  | { readonly routeCatalogScopesDocument: RouteCatalogScopesDocument; readonly routeCatalogScopes?: never; readonly routeRecommendations?: never }
 );
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -122,8 +123,14 @@ function validateContract(contract: CatalogReleaseContract) {
 }
 
 function collectScopes(app: CatalogDeploymentApp) {
-  if ((app.routeCatalogScopes === undefined) === (app.routeRecommendations === undefined))
-    throw new TypeError('Supply exactly one of routeCatalogScopes and routeRecommendations.');
+  const sources = [app.routeCatalogScopes, app.routeRecommendations, app.routeCatalogScopesDocument];
+  if (sources.filter(source => source !== undefined).length !== 1)
+    throw new TypeError('Supply exactly one of routeCatalogScopes, routeRecommendations and routeCatalogScopesDocument.');
+  if (app.routeCatalogScopesDocument !== undefined) {
+    const scopes = readRouteCatalogScopesDocument(app.routeCatalogScopesDocument, app.contract.baseLocale);
+    assertRouteCatalogScopes(scopes, new Map(app.contract.schemas.map(schema => [schema.namespace, schema])));
+    return new Map(scopes.routes);
+  }
   if (app.routeCatalogScopes !== undefined) return new Map(readRouteCatalogScopes(app.routeCatalogScopes)!.routes);
   const report = app.routeRecommendations;
   if (!isRecord(report) || report.format !== 'saylo-route-catalog-recommendations/v1' ||
@@ -148,7 +155,7 @@ export function createCatalogDeploymentTargets(apps: readonly CatalogDeploymentA
   if (!Array.isArray(apps) || !apps.length) throw new TypeError('At least one app is required to create deployment targets.');
   const targets = Array.from(apps, (app: CatalogDeploymentApp) => {
     if (!isRecord(app) || !hasOnly(app, ['id', 'contract', 'releaseFormat', 'origin', 'pointerUrl', 'routes',
-      'routeCatalogScopes', 'routeRecommendations']) || !text(app.id) || !Array.isArray(app.routes) || !app.routes.length ||
+      'routeCatalogScopes', 'routeRecommendations', 'routeCatalogScopesDocument']) || !text(app.id) || !Array.isArray(app.routes) || !app.routes.length ||
       app.releaseFormat === undefined)
       throw new TypeError('Each app needs an id, contract, explicit releaseFormat, origins and mapped routes.');
     const { id, contract, pointerUrl } = app;

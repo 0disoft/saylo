@@ -1280,6 +1280,15 @@ test('deployment target generation maps configured scopes and ready source recom
   const v3 = f.assets(await f.config(true, 'v3')).find(asset => asset.fileName.endsWith('/manifest.json'));
   assert.equal(JSON.parse(v3.source).profiles[0].contractId, expected.targets[0].contractId);
   assert.deepEqual(createCatalogDeploymentTargets([mapped, legacy]), expected);
+  const { routeRecommendations, ...app } = mapped;
+  const doc = { format: 'saylo-route-catalog-scopes/v1', baseLocale: f.contract.baseLocale,
+    shared: ['demo'], routes: { '/about': ['help'] } };
+  assert.deepEqual(createCatalogDeploymentTargets([{ ...app, routeCatalogScopesDocument: doc }, legacy]), expected);
+  assert.throws(() => createCatalogDeploymentTargets([{ ...mapped, routeCatalogScopesDocument: doc }]), /exactly one/);
+  assert.throws(() => createCatalogDeploymentTargets([{ ...app, routeCatalogScopesDocument: { ...doc, baseLocale: 'fr' } }]), /baseLocale/);
+  assert.throws(() => createCatalogDeploymentTargets([{ ...app, routeCatalogScopesDocument: {
+    ...doc, routes: { ...doc.routes, '/unmapped': ['missing'] },
+  } }]), /namespaces absent.*"missing"/);
   await mkdir(path.join(f.root, 'maps'));
   await save('contract.json', f.contract);
   await save('maps/recommendations.json', recommendations);
@@ -1289,11 +1298,23 @@ test('deployment target generation maps configured scopes and ready source recom
   ] });
   const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
   const args = [cli, 'create-deployment-targets', '--deployment-map', path.join(f.root, 'maps/map.json')];
-  const before = await readdir(f.root, { recursive: true });
+  await writeFile(path.join(f.root, 'approved.json'), '\uFEFF' + JSON.stringify(doc));
+  const before = (await readdir(f.root, { recursive: true })).sort();
   const result = await promisify(execFile)(process.execPath, args, { cwd: os.tmpdir(), windowsHide: true });
   assert.equal(result.stderr, '');
   assert.deepEqual(JSON.parse(result.stdout), expected);
-  assert.deepEqual(await readdir(f.root, { recursive: true }), before);
+  const map = { format: 'saylo-catalog-deployment-map/v1', apps: [
+    { ...app, contract: '../contract.json', routeCatalogScopesFile: '../approved.json' },
+    { ...legacy, contract: '../contract.json' },
+  ] };
+  await save('maps/map.json', map);
+  const fromFile = await promisify(execFile)(process.execPath, args, { cwd: os.tmpdir(), windowsHide: true });
+  assert.equal(fromFile.stderr, '');
+  assert.deepEqual(JSON.parse(fromFile.stdout), expected);
+  map.apps[0].routeRecommendations = 'recommendations.json';
+  await save('maps/map.json', map);
+  await assert.rejects(promisify(execFile)(process.execPath, args, { cwd: os.tmpdir(), windowsHide: true }), /exactly one/);
+  assert.deepEqual((await readdir(f.root, { recursive: true })).sort(), before);
 });
 
 test('deployment targets and verification accept valid empty snapshot boot scopes', async () => {

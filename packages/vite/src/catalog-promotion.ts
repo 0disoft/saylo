@@ -359,3 +359,4 @@ export async function planCatalogTransitionRollback(options: CatalogTransitionOp
   return makeTransitionPlan(options, { phase: 'rollback', manifest: receipt.plan.expected.manifest!, retainUntil,
     currentContractIds: receipt.plan.targetContractIds, targetContractIds: receipt.plan.currentContractIds }, receipt.current);
 }
+export type { RouteCatalogScopesDocument } from './types.js';
