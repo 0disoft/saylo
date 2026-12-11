@@ -111,6 +111,12 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     return url?.origin === origin && !url.username && !url.password && !url.search && !url.hash ? url.href : undefined;
   }
 
+  function reportedUrl(value) {
+    if (value === undefined) return;
+    const url = URL.parse(value, origin);
+    return url && (url.protocol === 'http:' || url.protocol === 'https:') ? url.origin + url.pathname : '[invalid HTTP URL]';
+  }
+
   let expected, scope, buildSha256, htmlByPath;
   if (exactBuild) {
     let build;
@@ -168,7 +174,8 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     for (const [tag, raw] of links) {
       const locale = languageTag(tag, true);
       const target = pageUrl(raw);
-      if (!locale || !target) reportIssue('invalid-alternate', { url, source, locale: locale ?? tag?.trim().toLowerCase(), target: raw });
+      if (!locale || !target) reportIssue('invalid-alternate',
+        { url, source, locale: locale ?? tag?.trim().toLowerCase(), target: reportedUrl(raw) });
       else if (byLocale.has(locale)) reportIssue('duplicate-hreflang', { url, source, locale });
       else byLocale.set(locale, target);
     }
@@ -183,7 +190,7 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     try {
       for (const { locations, links } of sitemapRows(sitemap)) {
         const url = pageUrl(locations[0]);
-        if (locations.length !== 1 || !url) issue('invalid-sitemap-url', { locations });
+        if (locations.length !== 1 || !url) issue('invalid-sitemap-url', { locations: locations.map(reportedUrl) });
         else if (listed.has(url)) issue('duplicate-sitemap-url', { url });
         else listed.set(url, alternates(links, url, 'sitemap'));
       }
@@ -238,7 +245,7 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
       reportIssue('build-html-mismatch', { url, expectedSha256, foundSha256: output.sha256 });
     const page = htmlPage(output.body);
     if (page.canonical.length !== 1 || pageUrl(page.canonical[0]) !== url)
-      reportIssue('invalid-canonical', { url, found: page.canonical });
+      reportIssue('invalid-canonical', { url, found: page.canonical.map(reportedUrl) });
     if (!page.locale) reportIssue('missing-html-lang', { url });
     const links = alternates(page.links, url, 'html', reportIssue);
     const sitemapLinks = listed.get(url);

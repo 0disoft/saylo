@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAuditReader } from '../../examples/astro-starter/scripts/audit-http.mjs';
+import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
 import { inspectAdsTxt } from '../../examples/astro-starter/scripts/check-ads.mjs';
 
 const origin = 'https://example.test';
@@ -83,6 +84,38 @@ test('audit counts each redirect hop and keeps normal pages on their original or
   const page = await createAuditReader(budgets, request).read(origin + '/', accepts);
   assert.equal(page.status, 302);
   assert.equal(requests.at(-1), origin + '/');
+});
+
+test('live site audit preserves URL diagnostics without reporting credentials, queries or fragments', async t => {
+  const homepage = origin + '/';
+  const sitemapUrl = origin + '/sitemap.xml';
+  const request = t.mock.method(globalThis, 'fetch', async url => {
+    if (url === sitemapUrl) return new Response(
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+        <url><loc>${homepage}</loc>
+          <xhtml:link rel="alternate" hreflang="fr" href="${origin}/fr/?signature=fixture-alternate"/>
+        </url>
+        <url><loc>${origin}/draft/?signature=fixture-sitemap#fixture-sitemap-fragment</loc></url>
+      </urlset>`, { headers: { 'content-type': 'application/xml' } });
+    assert.equal(url, homepage);
+    return new Response(
+      `<html lang="en"><head>
+        <link rel="canonical" href="https://fixture-user:fixture-password@example.test/?signature=fixture-canonical">
+        <link rel="alternate" hreflang="ko" href="/ko/#fixture-html-fragment">
+        <link rel="alternate" hreflang="ja" href="mailto:fixture-address@example.test">
+      </head></html>`, { headers: { 'content-type': 'text/html' } });
+  });
+
+  const report = await auditSite({ live: true }, { SAYLO_SITE_URL: origin });
+  assert.equal(report.passed, false);
+  assert.deepEqual(report.issues, [
+    { code: 'invalid-alternate', url: homepage, source: 'sitemap', locale: 'fr', target: origin + '/fr/' },
+    { code: 'invalid-sitemap-url', locations: [origin + '/draft/'] },
+    { code: 'invalid-canonical', url: homepage, found: [homepage] },
+    { code: 'invalid-alternate', url: homepage, source: 'html', locale: 'ko', target: origin + '/ko/' },
+    { code: 'invalid-alternate', url: homepage, source: 'html', locale: 'ja', target: '[invalid HTTP URL]' },
+  ]);
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), [sitemapUrl, homepage]);
 });
 
 test('audit limits streamed bytes without preventing the next page after a per-response failure', async () => {
