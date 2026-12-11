@@ -10,7 +10,7 @@ import type { CatalogTransitionReceipt } from './catalog-transition-plan.js';
 import { releaseManifestDigest, releaseManifestPath, SHA256 } from './catalog-release-layout.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
-import { createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
+import { cancelHttpResponse, createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
 import { mapConcurrently, timeoutDuration, untilAborted } from './scheduling.js';
 
@@ -181,14 +181,23 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const lifetime = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
       assertCanRequest(lifetime);
-      const release = acquire ? await acquire(lifetime) : undefined;
+      let release = acquire ? await acquire(lifetime) : undefined;
       try {
         if (release) assertCanRequest(lifetime);
         stats.requests++;
-        const response = await request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
+        const pending = request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
           referrerPolicy: 'no-referrer', signal: lifetime });
+        const response = await untilAborted(pending, lifetime, release ? undefined : cancelHttpResponse).catch(cause => {
+          if (release && lifetime.aborted) {
+            // End the audit wait, but keep the network slot until the outstanding GET is cleaned up.
+            const finish = release;
+            release = undefined;
+            void pending.then(cancelHttpResponse, () => {}).then(finish, finish);
+          }
+          throw cause;
+        });
         if (!response.ok) {
-          const cancellation = response.body?.cancel().catch(() => {});
+          const cancellation = cancelHttpResponse(response);
           if (release && cancellation) await untilAborted(cancellation, lifetime);
           throw new DeploymentHttpStatusError(response.status);
         }

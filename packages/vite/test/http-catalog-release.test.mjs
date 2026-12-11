@@ -1474,6 +1474,52 @@ test('deployment audit holds shared request slots through body reads and cancels
   assert.deepEqual(aborted.targets.map(target => target.pointer.code), ['ABORTED', 'ABORTED', 'ABORTED']);
 });
 
+test('deployment audit reports stalled headers without releasing an outstanding request slot', { timeout: 5_000 }, async t => {
+  const watchdog = setTimeout(() => {}, 6000);
+  t.after(() => clearTimeout(watchdog));
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath } = fixture.release();
+  const receipt = {
+    format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract: getCatalogRevisionContractId(fixture.contract), store: 'fixture',
+      expected: { manifest: null, revision: null }, manifest: manifestPath },
+    current: { manifest: manifestPath, revision: 'published' },
+  };
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: ['a', 'b'].map(id => ({
+    id, pointerUrl: new URL(id + '/pointer', origin).href,
+    routes: [{ url: new URL(id + '/boot', origin).href, locale: 'fr', namespaces: ['section-0'] }],
+  })) };
+
+  for (const code of ['TIMEOUT', 'ABORTED']) {
+    const late = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const discarded = Promise.withResolvers();
+    const controller = new AbortController();
+    const arrivals = [];
+    // A second target is admitted after the first report, with its own deadline.
+    const report = verifyCatalogDeployment(receipt, endpoints, {
+      concurrency: 1, requestConcurrency: 1, timeoutMs: 100, signal: controller.signal,
+      fetch: async input => {
+        const { pathname } = new URL(input);
+        arrivals.push(pathname);
+        if (pathname !== '/a/pointer') return new Response(null, { status: 503 });
+        started.resolve();
+        return late.promise;
+      },
+    });
+    await started.promise;
+    if (code === 'ABORTED') controller.abort();
+    const result = await report;
+    assert.equal(result.outcome, 'rejected');
+    assert.deepEqual(arrivals, ['/a/pointer']);
+    assert.deepEqual(result.targets.map(target => target.requests), [1, 0]);
+    assert.deepEqual(result.targets.map(target => target.pointer.code), [code, code]);
+    assert.deepEqual(result.targets.map(target => target.routes[0].code), [code, code]);
+    late.resolve(new Response(new ReadableStream({ cancel: () => discarded.resolve() })));
+    await discarded.promise;
+  }
+});
+
 test('deployment audit verifies overlapping v3 route scopes over HTTP', async t => {
   const fixture = createActivationFixture('v3', { namespaces: 9, messagesPerCatalog: 4 });
   const { manifestPath, blobs, sharedBlobs } = fixture.release();
