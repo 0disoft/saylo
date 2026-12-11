@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter, on } from 'node:events';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -759,4 +760,54 @@ test('reviewed scope files resolve against the Vite root and use the inline norm
     await save({ ...document, routes: { '/details': ['missing'] } });
     await assert.rejects(filePlugin.configResolved(resolved), /namespaces absent.*"missing"/);
   } finally { await Promise.all([filePlugin.closeBundle(), inline.closeBundle()]); }
+});
+
+test('production watch rebuilds the route scope module when only the approved document changes', { timeout: 20000 }, async t => {
+  const root = await completeFixture(t);
+  const main = path.join(root, 'main.js');
+  const scopeFile = path.join(root, 'approved.json');
+  const saveRoutes = routes => writeFile(scopeFile, JSON.stringify({
+    format: 'saylo-route-catalog-scopes/v1', baseLocale: 'ko', shared: ['demo'], routes,
+  }));
+  await writeFile(main, "export { catalogNamespacesForRoute } from 'virtual:saylo/route-catalog-scopes';");
+  await saveRoutes({ '/before': ['help'] });
+
+  const watcher = await build({
+    configFile: false, root, logLevel: 'silent',
+    plugins: [saylo({ localesDir: 'locales', baseLocale: 'ko', routeCatalogScopesFile: 'approved.json' })],
+    build: { outDir: 'out', watch: {}, rolldownOptions: {
+      input: main, preserveEntrySignatures: 'strict', output: { entryFileNames: 'scope.mjs' },
+    } },
+  });
+  const builds = new EventEmitter();
+  const events = on(builds, 'event', { signal: t.signal });
+  watcher.on('event', event => { builds.emit('event', event); });
+  async function readNextScope() {
+    while (true) {
+      const { value, done } = await events.next();
+      assert.equal(done, false, 'The watcher closed before emitting the route scope bundle');
+      const [event] = value;
+      if (event.code === 'ERROR') throw event.error;
+      if (event.code === 'BUNDLE_END') {
+        await event.result.close();
+        const code = await readFile(path.join(root, 'out', 'scope.mjs'), 'utf8');
+        const module = await import('data:text/javascript,' + encodeURIComponent(code));
+        return module.catalogNamespacesForRoute;
+      }
+    }
+  }
+  try {
+    const before = await readNextScope();
+    assert.deepEqual(before('/before'), ['demo', 'help']);
+    assert.deepEqual(before('/after'), ['demo']);
+
+    await saveRoutes({ '/after': ['help'] });
+
+    const after = await readNextScope();
+    assert.deepEqual(after('/before'), ['demo']);
+    assert.deepEqual(after('/after'), ['demo', 'help']);
+  } finally {
+    await events.return();
+    await watcher.close();
+  }
 });
