@@ -103,11 +103,11 @@ export function parseCatalogArguments(args: readonly string[]) {
       !/^[a-f0-9]{64}$/.test(values['expect-plan'])))
     throw new CatalogUsageError('--expect-plan requires import --apply and a SHA-256 plan ID.');
   if (values['with-context'] && !['export', 'refresh'].includes(command) && !handoff)
-    throw new CatalogUsageError('--with-context is only supported with export, refresh or review-report --handoff.');
+    throw new CatalogUsageError('--with-context is only supported with export or refresh.');
   if (values['workfile-only'] && command !== 'refresh')
     throw new CatalogUsageError('--workfile-only is only supported with refresh.');
   if (values.format !== undefined && ((command !== 'export' && !handoff) || !['json', 'po', 'xliff'].includes(values.format)))
-    throw new CatalogUsageError('--format json|po|xliff is only supported with export or review-report --handoff.');
+    throw new CatalogUsageError(handoff ? 'Handoff format must be json, po or xliff.' : '--format json|po|xliff is only supported with export.');
   if (command === 'export' && values.format === 'po' && values.json && values['out-file'] === undefined)
     throw new CatalogUsageError('PO stdout cannot also be JSON. Use --out-file for a JSON write report.');
   if (command === 'export' && values.format === 'xliff' && (!values.locales?.trim() || values.locales.includes(',')))
@@ -132,7 +132,7 @@ export function parseCatalogArguments(args: readonly string[]) {
   if (values.selection !== undefined && !['export', 'refresh', 'import'].includes(command) && !values['require-approved'])
     throw new CatalogUsageError('--selection is only supported with export, refresh, import or review-report --require-approved.');
   if (values.metadata !== undefined && !['export', 'refresh'].includes(command) && !handoff)
-    throw new CatalogUsageError('--metadata is only supported with export, refresh or review-report --handoff.');
+    throw new CatalogUsageError('--metadata is only supported with export or refresh.');
   if ((values.reviewer !== undefined || values['reviewed-at'] !== undefined) && command !== 'approve')
     throw new CatalogUsageError('Review attribution is only supported with approve.');
   if (values['reviewed-at'] !== undefined && values.reviewer === undefined) throw new CatalogUsageError('--reviewed-at requires --reviewer.');
