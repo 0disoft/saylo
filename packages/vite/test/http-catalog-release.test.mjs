@@ -1522,7 +1522,7 @@ test('deployment audit reports stalled headers without releasing an outstanding 
   const watchdog = setTimeout(() => {}, 6000);
   t.after(() => clearTimeout(watchdog));
   const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
-  const { manifestPath } = fixture.release();
+  const { manifestPath, blobs, sharedBlobs } = fixture.release();
   const receipt = {
     format: 'saylo-catalog-promotion-receipt/v1',
     plan: { format: 'saylo-catalog-promotion/v1', contract: getCatalogRevisionContractId(fixture.contract), store: 'fixture',
@@ -1562,6 +1562,71 @@ test('deployment audit reports stalled headers without releasing an outstanding 
     late.resolve(new Response(new ReadableStream({ cancel: () => discarded.resolve() })));
     await discarded.promise;
   }
+
+  await t.test('a completed late cancellation returns the slot to a healthy target', async t => {
+    const manifestUrl = new URL(manifestPath, origin);
+    const readArtifact = async url => new Response(url.href === manifestUrl.href
+      ? blobs.get('manifest.json') : sharedBlobs.get(url.pathname.slice(1)));
+    const revision = await openHttpCatalogRevision(manifestUrl, { contract: fixture.contract, fetch: readArtifact });
+    const namespaces = ['section-0'];
+    const catalogSource = await revision.openScope(namespaces);
+    const { boot } = await prepareRequestBoot({ revision, catalogSource, locale: 'fr',
+      catalogNamespacesForRoute: () => namespaces });
+
+    const firstDeadline = new AbortController();
+    const timeoutMs = 12_345;
+    const timeout = AbortSignal.timeout;
+    let firstTargetStarted = false;
+    t.mock.method(AbortSignal, 'timeout', milliseconds => {
+      if (milliseconds !== timeoutMs || firstTargetStarted) return timeout(milliseconds);
+      firstTargetStarted = true;
+      return firstDeadline.signal;
+    });
+
+    const late = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const cancelling = Promise.withResolvers();
+    const cancellation = Promise.withResolvers();
+    const shutdown = new AbortController();
+    t.after(() => { cancellation.resolve(); shutdown.abort(); });
+    const arrivals = [];
+    const report = verifyCatalogDeployment(receipt, endpoints, {
+      concurrency: 2, requestConcurrency: 1, timeoutMs, signal: shutdown.signal,
+      fetch: async input => {
+        const url = new URL(input);
+        arrivals.push(url.pathname);
+        if (url.pathname === '/a/pointer') {
+          started.resolve();
+          return late.promise;
+        }
+        if (url.pathname === '/b/pointer') return Response.json({ manifest: manifestUrl.href });
+        if (url.pathname === '/b/boot') return Response.json({ manifestUrl: manifestUrl.href, boot });
+        return readArtifact(url);
+      },
+    });
+    await started.promise;
+    firstDeadline.abort(new DOMException('Target deadline expired', 'TimeoutError'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(arrivals, ['/a/pointer']);
+
+    late.resolve(new Response(new ReadableStream({ cancel() {
+      cancelling.resolve();
+      return cancellation.promise;
+    } })));
+    await cancelling.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(arrivals, ['/a/pointer'], 'The queued target must wait for the response cleanup to finish.');
+
+    cancellation.resolve();
+    const [expired, healthy] = (await report).targets;
+    assert.equal(expired.pointer.code, 'TIMEOUT');
+    assert.equal(expired.routes[0].code, 'TIMEOUT');
+    assert.equal(expired.requests, 1);
+    assert.equal(healthy.outcome, 'verified');
+    assert.equal(healthy.pointer.outcome, 'verified');
+    assert.equal(healthy.routes[0].outcome, 'verified');
+    assert.equal(arrivals[1], '/b/pointer');
+  });
 });
 
 test('deployment audit verifies overlapping v3 route scopes over HTTP', async t => {
