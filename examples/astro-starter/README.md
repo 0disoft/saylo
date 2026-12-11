@@ -181,6 +181,8 @@ npm run --silent deployment:verify -- \
 
 The step exits successfully only when both audits pass. The site check compares the full live sitemap and each expected page with the build evidence. Disable any CDN feature that rewrites the HTML body if you want this exact byte comparison to pass. The catalog check compares the live pointers and route boot data with the receipt. The report includes both results and SHA-256 digests of the input artifacts. Add `--ads` to include the existing ads.txt checks.
 
+For a CI job that receives only the evidence files, use the packaged `saylo-catalog-release verify-site-deployment` command with an explicit `--site` origin. [Verify from a separate CI job](../../docs/http-catalog-releases.md#verify-a-static-site-and-its-ssr-catalog-from-a-separate-ci-job)
+
 To reproduce the site check by itself, run `npm run --silent site:audit -- --live --build-evidence .saylo/deployment-build.json --strict`. To reproduce the SSR check, run `npx --no-install saylo-catalog-release verify-deployment --receipt applied.json --endpoints deployment-targets.json`. Save the combined report on failure as well as success. Each audit observes its configured endpoints during the run. Your deployment system still controls cutover and rollback. [Catalog receipt and endpoint format](../../docs/http-catalog-releases.md#verify-deployed-pointers-and-route-boot-after-applying-a-receipt)
 
 ### Verify against a reviewed deployment plan

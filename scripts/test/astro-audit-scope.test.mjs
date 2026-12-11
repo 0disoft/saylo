@@ -116,6 +116,8 @@ test('offline deployment plans bind the fully verified baseline and reviewed red
   const bothIndexes = canonical.mock.callCount();
   canonical.mock.resetCalls();
   const { plan, siteAudit } = await prepare();
+  // This scoped plan was generated from the same evidence by the 1.36.0 starter.
+  assert.equal(plan.planId, 'd3089d4a3986f263e85c28b6ed5e968f2d22fc37dce5f7bae9e84e2622aa8012');
   assert.equal(canonical.mock.callCount(), bothIndexes + 1, 'the plan must only validate each build index and the target locale once');
   canonical.mock.restore();
   assert.deepEqual((await prepare()).plan, plan);

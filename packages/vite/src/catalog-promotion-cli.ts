@@ -18,6 +18,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
+       saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]
        saylo-catalog-release storage-list --store <directory>
@@ -45,6 +46,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
   --transition <file.json>                          Transition intent or fresh traffic confirmations.
   verify-deployment --receipt <file.json> --endpoints <file.json>
                                                     Compare an applied receipt with live pointers and route boot data.
+  verify-site-deployment --help                     Plan or verify a live site and its SSR catalog from build evidence.
   --verification-concurrency <1-32>                Concurrent catalog reads (default 8) or deployment targets (default 4).
   --verification-max-requests <count>              Cap GETs per deployment target (default 128).
   --verification-max-artifact-bytes <bytes>        Cap an individual artifact read.
@@ -126,6 +128,11 @@ async function readProfiles(file: string, minimum = 2): Promise<CatalogPromotion
 }
 
 async function main(args: readonly string[]) {
+  if (args[0] === 'verify-site-deployment') {
+    const { runSiteDeploymentCli } = await import('./site-deployment/deployment-cli.mjs');
+    process.exitCode = await runSiteDeploymentCli(args.slice(1));
+    return;
+  }
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
     store: { type: 'string' }, contract: { type: 'string' }, profiles: { type: 'string' }, reviews: { type: 'string' },
     'message-registry': { type: 'string' }, manifest: { type: 'string' },

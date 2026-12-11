@@ -303,6 +303,24 @@ For v3 targets with a `contractId`, overlapping route scopes share verified name
 
 Node applications can use the same check with `verifyCatalogDeployment(receipt, targets, options)` from `@0disoft/saylo-vite/catalog-promotion`.
 
+### Verify a static site and its SSR catalog from a separate CI job
+
+Install `@0disoft/saylo-vite` in the verification job and bring the trusted build evidence, applied catalog receipt, and SSR target list. The site URL must be an HTTP(S) origin and match the origin in the build evidence. SSR targets can run on other origins. [Generate build evidence with the Astro starter](../examples/astro-starter/README.md#verify-the-site-and-ssr-catalog-together)
+
+```sh
+npx --no-install saylo-catalog-release verify-site-deployment \
+  --site https://www.example.com --build deployment-build.json \
+  --receipt applied.json --endpoints deployment-targets.json --create-plan > deployment-plan.json
+
+npx --no-install saylo-catalog-release verify-site-deployment \
+  --site https://www.example.com --build deployment-build.json \
+  --receipt applied.json --endpoints deployment-targets.json --plan deployment-plan.json > deployment-verification.json
+```
+
+`--create-plan` reads the local files and emits a `saylo-deployment-plan/v1` without contacting the deployments. Supply the approved plan with `--plan` and the same inputs to verify it. A mismatched plan is rejected before either audit starts. Omit both options for a full audit without plan approval. Verification emits `saylo-deployment-verification/v1` with the static HTML and sitemap audit and the SSR catalog audit. Exit status 0 means both passed. Exit status 1 indicates a failed audit or rejected input.
+
+For changed-page verification, pass `--previous-build` and `--previous-verification` to both commands. If routes moved, include the approved `--redirects` file. Add `--ads` to both commands to check live ads.txt syntax and seller entries. The Astro starter's `deployment:verify -- --ads` also checks the configured AdSense publisher.
+
 ### Set promotion read limits and inspect verification
 
 Coordinated promotion reads and verifies the v3 root once per attempt. Shared indexes and catalog payloads reuse SHA-256-verified data in a cache capped at 128 entries and 8 MiB of encoded content. A cache miss reads the object from the destination again. Each app still validates its namespace and locale pairs, schema, completeness, reviews, and message registry under its own contract. Plan, apply, and rollback use separate caches, so a saved plan provides no proof of a later destination read.

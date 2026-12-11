@@ -1,9 +1,41 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { withAstroOutput } from '../astro-browser.mjs';
+
+async function withPackedSiteCli(starter, verify) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'saylo-site-cli-'));
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(npm_config_allow_scripts|node_path|saylo_)/i.test(name)));
+  const exec = promisify(execFile);
+  const npm = (args) => exec(process.execPath, [process.env.npm_execpath, ...args],
+    { cwd, env, timeout: 240000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+  try {
+    const { packages } = JSON.parse(await readFile(path.join(starter, 'vendor/manifest.json'), 'utf8'));
+    const tarballs = packages.map(pack => path.join(starter, pack.file));
+    await writeFile(path.join(cwd, 'package.json'), JSON.stringify({ private: true }));
+    await npm(['install', '--workspaces=false', '--ignore-scripts', '--no-audit', '--no-fund', ...tarballs]);
+    const lock = JSON.parse(await readFile(path.join(cwd, 'package-lock.json'), 'utf8'));
+    for (const pack of packages) assert.equal(lock.packages['node_modules/' + pack.name].integrity, pack.integrity);
+    await assert.rejects(lstat(path.join(cwd, 'node_modules/astro')), { code: 'ENOENT' });
+    await verify(args => npm(['exec', '--offline', '--', 'saylo-catalog-release', 'verify-site-deployment', ...args]));
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+function stableVerification(report) {
+  for (const target of report.catalog.report.targets) {
+    assert.equal(typeof target.durationMs, 'number');
+    delete target.durationMs;
+  }
+  return report;
+}
 
 export async function verifyAstroDeployment({ directory, build, run }) {
   const load = file => import(pathToFileURL(path.join(directory, 'node_modules/@0disoft', file)));
@@ -107,6 +139,29 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     assert.equal(plannedReport.plan.planId, plan.planId);
     assert.equal(plannedReport.passed, true);
 
+    await withPackedSiteCli(directory, async cli => {
+      const file = relative => path.join(directory, relative);
+      const input = ['--site', site, '--build', file(buildEvidence),
+        '--receipt', file(receiptFile), '--endpoints', file(endpointsFile)];
+      const requestsBeforePlanning = [siteRequests.length, ssrRequests.length];
+      assert.deepEqual(JSON.parse((await cli([...input, '--create-plan'])).stdout), plan);
+      assert.deepEqual([siteRequests.length, ssrRequests.length], requestsBeforePlanning);
+      const report = JSON.parse((await cli([...input, '--plan', file(planFile)])).stdout);
+      assert.deepEqual(stableVerification(report), stableVerification(plannedReport));
+
+      const requestsBeforeRejection = [siteRequests.length, ssrRequests.length];
+      await assert.rejects(cli([...input, '--ads', '--plan', file(planFile)]), error => {
+        assert.equal(error.code, 1);
+        assert.deepEqual(JSON.parse(error.stdout), {
+          format: 'saylo-deployment-verification/v1', passed: false,
+          site: { passed: false, skipped: true }, catalog: { passed: false, skipped: true },
+          error: { code: 'DEPLOYMENT_PLAN_REJECTED', message: 'Deployment inputs differ from the approved plan.' },
+        });
+        return true;
+      });
+      assert.deepEqual([siteRequests.length, ssrRequests.length], requestsBeforeRejection);
+    });
+
     const anotherProfile = structuredClone(endpoints);
     anotherProfile.targets[0].contractId = 'b'.repeat(64);
     await write(endpointsFile, anotherProfile);
@@ -162,5 +217,5 @@ export async function verifyAstroDeployment({ directory, build, run }) {
     await applyCatalogPromotion(promotion, await planCatalogRollback(promotion, changed));
     assert.equal(JSON.parse((await run(args, site)).stdout).passed, true);
   }));
-  console.log('[astro-starter] Planned full and scoped audits verified separate static and SSR origins, rejected mixed evidence and wrong SSR profiles, and preserved the legacy gate and rollback.');
+  console.log('[astro-starter] Standalone packed CLI matched the starter plan and report. Full and scoped audits rejected mixed evidence and wrong SSR profiles and preserved rollback.');
 }

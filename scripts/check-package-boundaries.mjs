@@ -11,7 +11,7 @@ const directions = {
 const builtins = new Set(builtinModules.map(name => name.replace(/^node:/, '')));
 const packageName = specifier => specifier.startsWith('@')
   ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
-const sourceTarget = target => target?.replace(/^\.\/dist\//, 'src/').replace(/\.(?:d\.)?js$/, '.ts');
+const sourceTarget = target => target?.replace(/^\.\/dist\//, 'src/').replace(/\.(?:d\.)?js$/, '.ts').replace(/\.d\.mts$/, '.mjs');
 
 // Parse syntax rather than text: comments and virtual-module source strings are not imports.
 export function moduleReferences(text, file) {
@@ -99,7 +99,8 @@ export function checkBoundaries(manifests, sources) {
           const subpath = specifier === name ? '.' : '.' + specifier.slice(name.length);
           const entry = manifests[targetId].exports?.[subpath];
           if (!entry) { report(file, 'PRIVATE_EXPORT', `${specifier} is not an exported package entry`, ref); continue; }
-          const output = typeof entry === 'string' ? entry : ref.typeOnly ? entry.types ?? entry.import : entry.import;
+          const output = typeof entry === 'string' ? entry
+            : ref.typeOnly ? entry.types ?? entry.import ?? entry.node : entry.import ?? entry.node;
           if (!output) { report(file, 'NO_RUNTIME_EXPORT', `${specifier} has no runtime export`, ref); continue; }
           target = resolveSource(`packages/${targetId}/${sourceTarget(output)}`);
           if (!target) { report(file, 'MISSING_SOURCE', `Source for ${specifier} does not exist`, ref); continue; }
@@ -138,7 +139,7 @@ export async function checkRepository(root = repository) {
       const file = `${relative}/${entry.name}`;
       if (entry.isSymbolicLink()) throw new Error(`Source symlink needs an explicit boundary: ${file}`);
       if (entry.isDirectory()) await collect(path.join(directory, entry.name), file);
-      else if (/\.tsx?$/.test(entry.name)) sources.set(file, await readFile(path.join(directory, entry.name), 'utf8'));
+      else if (/\.(?:tsx?|mjs)$/.test(entry.name)) sources.set(file, await readFile(path.join(directory, entry.name), 'utf8'));
     }
   }
   for (const id of Object.keys(directions)) {

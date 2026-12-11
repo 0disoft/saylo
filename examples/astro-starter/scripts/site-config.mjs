@@ -1,10 +1,7 @@
+import { siteOrigin as readSiteOrigin } from '@0disoft/saylo-vite/site-deployment';
+
 export function siteOrigin(value) {
-  const site = URL.parse(value ?? '');
-  if (!site || !['https:', 'http:'].includes(site.protocol) ||
-      site.pathname !== '/' || site.search || site.hash || site.username || site.password) {
-    throw new Error('Set SAYLO_SITE_URL to the public HTTP(S) origin, such as https://example.com.');
-  }
-  return site.origin;
+  return readSiteOrigin(value, 'Set SAYLO_SITE_URL to the public HTTP(S) origin, such as https://example.com.');
 }
 
 export function publicationRoutes(config, { articleSegment = 'articles', localePrefixes = {} } = {}) {

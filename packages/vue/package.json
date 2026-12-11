@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-vue",
-  "version": "1.36.0",
+  "version": "1.37.0",
   "type": "module",
   "description": "Vue 3 bindings for Saylo with typed context and snapshot-bound reactive translation state.",
   "repository": {
@@ -45,7 +45,7 @@
     "typecheck:consumers": "tsc -p test/tsconfig.json"
   },
   "dependencies": {
-    "@0disoft/saylo-core": "1.36.0"
+    "@0disoft/saylo-core": "1.37.0"
   },
   "peerDependencies": {
     "vue": "3"
