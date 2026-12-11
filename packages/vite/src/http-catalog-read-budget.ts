@@ -31,13 +31,18 @@ export function createActivationReadBudget(limits: ResolvedLimits,
   let total = 0;
   let exceeded: CatalogLoadError | undefined;
   return {
-    async read(response: Response, signal?: AbortSignal): Promise<ArrayBuffer> {
+    async read(response: Response, signal?: AbortSignal, onCancel?: (task: Promise<void>) => void): Promise<ArrayBuffer> {
       if (!response.body) {
         signal?.throwIfAborted();
         return new ArrayBuffer(0);
       }
       const reader = response.body.getReader();
-      const cancel = (reason: unknown) => { void reader.cancel(reason).catch(() => {}); };
+      let cancellation: Promise<void> | undefined;
+      const cancel = (reason: unknown) => {
+        if (cancellation) return;
+        cancellation = reader.cancel(reason).catch(() => {});
+        onCancel?.(cancellation);
+      };
       const abort = () => cancel(signal?.reason);
       signal?.addEventListener('abort', abort, { once: true });
       const chunks: Uint8Array[] = [];

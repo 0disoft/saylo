@@ -10,7 +10,8 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 import { resolveHttpCatalogPointerManifest } from './http-catalog-pointer-document.js';
 import { cancelHttpResponse, createActivationReadBudget, readActivationLimits } from './http-catalog-read-budget.js';
 import { openHttpCatalogAuditRelease } from './http-catalog-runtime.js';
-import { mapConcurrently, timeoutDuration, untilAborted } from './scheduling.js';
+import { createRequestLimit, mapConcurrently, timeoutDuration, untilAborted } from './scheduling.js';
+import type { AcquireRequestSlot } from './scheduling.js';
 
 export interface CatalogDeploymentVerificationOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -91,41 +92,7 @@ export function readDeploymentRequestConcurrency(value: number, name: string) {
   return value;
 }
 
-function createRequestLimit(capacity: number) {
-  let active = 0;
-  const queued = new Set<() => void>();
-  const release = () => {
-    const next = queued.values().next().value;
-    if (next) next();
-    else active--;
-  };
-
-  return async (signal: AbortSignal): Promise<() => void> => {
-    signal.throwIfAborted();
-    if (active < capacity) {
-      active++;
-      return release;
-    }
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        queued.delete(resume);
-        signal.removeEventListener('abort', abort);
-      };
-      const resume = () => {
-        cleanup();
-        resolve(release);
-      };
-      const abort = () => {
-        cleanup();
-        reject(signal.reason);
-      };
-      queued.add(resume);
-      signal.addEventListener('abort', abort, { once: true });
-    });
-  };
-}
-
-function networkFor(options: CatalogDeploymentVerificationOptions) {
+function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared?: AcquireRequestSlot) {
   const maxRequests = options.maxRequests ?? 128;
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1) throw new RangeError('maxRequests must be a positive safe integer.');
   const limits = readActivationLimits({ maxArtifactBytes: options.maxArtifactBytes ?? 4 * 1024 * 1024,
@@ -151,27 +118,33 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
       const lifetime = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
       assertCanRequest(lifetime);
       let release = acquire ? await acquire(lifetime) : undefined;
+      let cleanup: Promise<void> | undefined;
       try {
+        if (acquireShared) {
+          const releaseShared = await acquireShared(lifetime);
+          const releaseLocal = release;
+          release = releaseLocal ? () => { releaseShared(); releaseLocal(); } : releaseShared;
+        }
         if (release) assertCanRequest(lifetime);
         stats.requests++;
         const pending = request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
           referrerPolicy: 'no-referrer', signal: lifetime });
         const response = await untilAborted(pending, lifetime, release ? undefined : cancelHttpResponse).catch(cause => {
-          if (release && lifetime.aborted) {
-            // End the audit wait, but keep the network slot until the outstanding GET is cleaned up.
-            const finish = release;
-            release = undefined;
-            void pending.then(cancelHttpResponse, () => {}).then(finish, finish);
-          }
+          if (release && lifetime.aborted) cleanup = pending.then(cancelHttpResponse, () => {});
           throw cause;
         });
         if (!response.ok) {
           const cancellation = cancelHttpResponse(response);
-          if (release && cancellation) await untilAborted(cancellation, lifetime);
+          if (release && cancellation) {
+            if (acquireShared) cleanup = cancellation;
+            await untilAborted(cancellation, lifetime);
+          }
           throw new DeploymentHttpStatusError(response.status);
         }
         try {
-          const body = response.body ? await budget.read(response, lifetime) : null;
+          const body = response.body
+            ? await budget.read(response, lifetime, acquireShared ? cancellation => { cleanup = cancellation; } : undefined)
+            : null;
           lifetime.throwIfAborted();
           return new Response(body, { status: response.status });
         } catch (cause) {
@@ -179,7 +152,9 @@ function networkFor(options: CatalogDeploymentVerificationOptions) {
           throw cause;
         }
       } finally {
-        release?.();
+        // A timed-out audit can finish while its network request is still being cleaned up.
+        if (cleanup && release) void cleanup.then(release, release);
+        else release?.();
       }
     };
     const json = async (url: URL) => {
@@ -301,8 +276,13 @@ async function auditTarget(target: ReturnType<typeof readCatalogDeploymentEviden
 /** Compare applied receipt evidence with live, read-only deployment observations. */
 export async function verifyCatalogDeployment(receipt: CatalogDeploymentReceipt, input: CatalogDeploymentTargets,
   options: CatalogDeploymentVerificationOptions = {}): Promise<CatalogDeploymentVerificationReport> {
+  return verifyCatalogDeploymentWithLimit(receipt, input, options);
+}
+
+export async function verifyCatalogDeploymentWithLimit(receipt: CatalogDeploymentReceipt, input: CatalogDeploymentTargets,
+  options: CatalogDeploymentVerificationOptions, acquireRequest?: AcquireRequestSlot): Promise<CatalogDeploymentVerificationReport> {
   const { expected, targets } = readCatalogDeploymentEvidence(receipt, input);
-  const openProbe = networkFor(options);
+  const openProbe = networkFor(options, acquireRequest);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
   const routeConcurrency = readCatalogVerificationConcurrency(options.routeConcurrency ?? defaultRouteConcurrency, 'routeConcurrency');
   const results = await mapConcurrently(targets, concurrency, target => auditTarget(target, expected, openProbe(), routeConcurrency));

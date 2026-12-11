@@ -431,6 +431,8 @@ npx --no-install saylo-catalog-release verify-site-deployments \
 
 For a scoped plan, supply `previousBuild`, `previousVerification` and any approved `redirects` for that site. Set `ads` or `carryHtmlEvidence` to match the site's approved plan. Optional numeric `routeConcurrency` and `requestConcurrency` set that site's SSR limits. The matrix's `--concurrency` controls how many sites can run at once and defaults to 1.
 
+Set `--request-concurrency <count>` to limit simultaneous HTTP requests across every static and SSR audit in the matrix. The positive integer limit includes HTML, sitemap, ads.txt, redirect hops, and catalog requests. Each request holds its slot through body consumption or cancellation. Waiting counts toward the existing audit deadlines, and an expired queued request sends no GET. Site-level limits continue to apply. Omit the option to use the existing site and SSR scheduling.
+
 All plans and evidence are checked before any live requests. If a plan is rejected, its row reports `plan-rejected`, and the other approved rows report `skipped`. When preflight passes, all sites run independently, even if one audit fails. The `saylo-deployment-verification-matrix/v1` report preserves input order and includes the exact matrix SHA-256, an overall `passed` flag and each site's report under `verification`. Exit status 0 requires every site to pass. For the next scoped run, save each passing site's nested `verification` object as its own previous verification file.
 
 ### Carry HTML observations across consecutive deployments

@@ -1518,6 +1518,59 @@ test('deployment audit holds shared request slots through body reads and cancels
   assert.deepEqual(aborted.targets.map(target => target.pointer.code), ['ABORTED', 'ABORTED', 'ABORTED']);
 });
 
+test('the shared audit slot survives cancelled catalog bodies and queued HTML deadlines', { timeout: 5_000 }, async t => {
+  const [{ verifyCatalogDeploymentWithLimit }, { createRequestLimit }, { createAuditReaderWithLimit }] = await Promise.all([
+    import('../dist/catalog-deployment-audit.js'), import('../dist/scheduling.js'), import('../dist/site-deployment/audit-http.mjs'),
+  ]);
+  const watchdog = setTimeout(() => {}, 6000);
+  const cancelBody = Promise.withResolvers();
+  const bodyStarted = Promise.withResolvers();
+  const cancelling = Promise.withResolvers();
+  const controller = new AbortController();
+  t.after(() => { clearTimeout(watchdog); controller.abort(); cancelBody.resolve(); });
+  const fixture = createActivationFixture('v3', { namespaces: 1, messagesPerCatalog: 1 });
+  const { manifestPath } = fixture.release();
+  const contract = getCatalogRevisionContractId(fixture.contract);
+  const receipt = { format: 'saylo-catalog-promotion-receipt/v1',
+    plan: { format: 'saylo-catalog-promotion/v1', contract, store: 'fixture', manifest: manifestPath,
+      expected: { manifest: null, revision: null } },
+    current: { manifest: manifestPath, revision: 'published' } };
+  const endpoints = { format: 'saylo-catalog-deployment-targets/v1', targets: [{
+    id: 'catalog', contractId: contract, pointerUrl: new URL('pointer', origin).href,
+    routes: [{ url: new URL('boot', origin).href, locale: 'fr', namespaces: ['section-0'] }],
+  }] };
+  const acquire = createRequestLimit(1);
+  const catalog = verifyCatalogDeploymentWithLimit(receipt, endpoints, {
+    requestConcurrency: 1, signal: controller.signal,
+    fetch: async () => new Response(new ReadableStream({
+      pull() { bodyStarted.resolve(); },
+      cancel() { cancelling.resolve(); return cancelBody.promise; },
+    }, { highWaterMark: 0 })),
+  }, acquire);
+  await bodyStarted.promise;
+
+  const requests = [];
+  const request = async url => { requests.push(url); return new Response('HTML'); };
+  const limits = { maxRequests: 1, maxDurationMs: 2000, maxResponseBytes: 128, maxTotalBytes: 128 };
+  const expired = createAuditReaderWithLimit({ ...limits, maxDurationMs: 30 }, request, acquire);
+  const healthy = createAuditReaderWithLimit(limits, request, acquire);
+  const expiredAudit = assert.rejects(expired.read(origin + 'expired', () => true), { code: 'audit-time-limit' });
+  const liveAudit = healthy.read(origin + 'healthy', () => true);
+  controller.abort();
+  await cancelling.promise;
+  const { targets: [target] } = await catalog;
+  assert.equal(target.pointer.code, 'ABORTED');
+  assert.equal(target.requests, 1);
+  await expiredAudit;
+  assert.equal(expired.requests, 0);
+  assert.deepEqual(requests, [], 'A cancelled body holds the shared slot until its cleanup finishes.');
+  cancelBody.resolve();
+
+  assert.equal((await liveAudit).body, 'HTML');
+  assert.deepEqual(requests, [origin + 'healthy']);
+  assert.equal(healthy.requests, 1);
+});
+
 test('deployment audit reports stalled headers without releasing an outstanding request slot', { timeout: 5_000 }, async t => {
   const watchdog = setTimeout(() => {}, 6000);
   t.after(() => clearTimeout(watchdog));

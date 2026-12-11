@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { verifyCatalogDeployment } from '../catalog-deployment-audit.js';
+import { verifyCatalogDeploymentWithLimit } from '../catalog-deployment-audit.js';
 import { auditSite } from './audit-site.mjs';
 import { readEvidence } from './deployment-evidence.mjs';
 import { prepareDeploymentPlan } from './deployment-plan.mjs';
@@ -25,19 +25,19 @@ function result(settled, passed) {
     : { passed: false, error: errorMessage(settled.reason) };
 }
 
-export async function verifySiteDeployment(values, { readOrigin, adsConfig, routeConcurrency, requestConcurrency }, prepared) {
+export async function verifySiteDeployment(values, { readOrigin, adsConfig, routeConcurrency, requestConcurrency, acquireRequest }, prepared) {
   async function auditCatalog() {
     const [receipt, endpoints] = prepared ? [prepared.receipt, prepared.endpoints]
       : await Promise.all([readEvidence(values.receipt), readEvidence(values.endpoints)]);
-    const report = await verifyCatalogDeployment(receipt.data, endpoints.data, {
+    const report = await verifyCatalogDeploymentWithLimit(receipt.data, endpoints.data, {
       routeConcurrency, ...(requestConcurrency === undefined ? {} : { requestConcurrency }),
-    });
+    }, acquireRequest);
     return { receiptSha256: receipt.sha256, endpointsSha256: endpoints.sha256, report };
   }
 
   const [siteCheck, catalogCheck] = await Promise.allSettled([
     auditSite({ live: true, 'build-evidence': values.build, ads: values.ads },
-      { readOrigin, adsConfig }, prepared?.siteAudit).then(({ htmlEvidence, ...report }) => ({ report, htmlEvidence })),
+      { readOrigin, adsConfig, acquireRequest }, prepared?.siteAudit).then(({ htmlEvidence, ...report }) => ({ report, htmlEvidence })),
     auditCatalog(),
   ]);
   const { htmlEvidence, ...site } = result(siteCheck, ({ report }) => report.passed);

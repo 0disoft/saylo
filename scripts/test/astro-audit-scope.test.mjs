@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
 import { getCatalogRevisionContractId } from '@0disoft/saylo-vite/catalog-promotion';
 import { openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
@@ -249,7 +250,7 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     current: { manifest: manifestPath, revision: 'applied' } };
   const publication = { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] };
   const trace = [];
-  let overlap;
+  let overlap, network;
   const matrixFile = path.join(directory, 'sites.json');
   const cli = fileURLToPath(new URL('../../packages/vite/dist/catalog-promotion-cli.js', import.meta.url));
   const run = (...args) => exec(process.execPath, [cli, ...args],
@@ -272,27 +273,41 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     let origin, current, boots;
     const server = createServer(async (request, response) => {
       trace.push({ id, url: request.url });
+      const sample = network;
+      if (sample) {
+        sample.active++;
+        sample.peak = Math.max(sample.peak, sample.active);
+        response.once('finish', () => { sample.active--; });
+      }
+      const end = async body => {
+        if (sample) {
+          response.flushHeaders();
+          await delay(30);
+        }
+        response.end(body);
+      };
       const pathname = request.url.slice(1);
-      if (pathname === 'pointer.json') return response.end(JSON.stringify({ manifest: manifestPath }));
-      if (pathname === 'boot.json') return response.end(JSON.stringify(boots[site.bootLocale]));
+      if (pathname === 'pointer.json') return end(JSON.stringify({ manifest: manifestPath }));
+      if (pathname === 'boot.json') return end(JSON.stringify(boots[site.bootLocale]));
       const asset = pathname === manifestPath ? blobs.get('manifest.json') : sharedBlobs.get(pathname);
-      if (asset) return response.end(asset);
+      if (asset) return end(asset);
       if (pathname === 'sitemap.xml') {
         if (overlap) {
           overlap.entered.add(id);
           if (overlap.entered.size === 2) overlap.gate.resolve();
           await overlap.gate.promise;
         }
-        if (site.failSitemap) return response.writeHead(503).end();
+        if (site.failSitemap) { response.writeHead(503); return end(); }
         const rows = current.pages.map(page => `<url><loc>${page.url}</loc>${page.alternates.map(link =>
           `<xhtml:link rel="alternate" hreflang="${link.locale}" href="${link.url}"/>`).join('')}</url>`);
-        return response.writeHead(200, { 'content-type': 'application/xml' }).end(
-          `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${rows.join('')}</urlset>`);
+        response.writeHead(200, { 'content-type': 'application/xml' });
+        return end(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${rows.join('')}</urlset>`);
       }
-      if (site.moved && request.url === oldPath) return response.writeHead(308, { location: newPath }).end();
+      if (site.moved && request.url === oldPath) { response.writeHead(308, { location: newPath }); return end(); }
       const page = current.pages.find(row => row.url === origin + request.url);
-      if (!page) return response.writeHead(404).end();
-      response.writeHead(200, { 'content-type': 'text/html' }).end(html(page));
+      if (!page) { response.writeHead(404); return end(); }
+      response.writeHead(200, { 'content-type': 'text/html' });
+      return end(html(page));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise(resolve => server.close(resolve)));
@@ -357,7 +372,7 @@ test('deployment matrix preflights every plan and isolates live results and HTML
 
   const betaReceipt = path.join(directory, beta.entry.receipt);
   await writeFile(betaReceipt, JSON.stringify(receipt) + '\n');
-  await assert.rejects(runMatrix('--concurrency', '2'), error => {
+  await assert.rejects(runMatrix('--concurrency', '2', '--request-concurrency', '1'), error => {
     const report = JSON.parse(error.stdout);
     assert.equal(report.format, 'saylo-deployment-verification-matrix/v1');
     assert.equal(report.matrixSha256, createHash('sha256').update(JSON.stringify(matrix)).digest('hex'));
@@ -369,6 +384,7 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   assert.deepEqual(trace, []);
   await write(beta.entry.receipt, receipt);
   await assert.rejects(runMatrix('--concurrency', '33'), /--concurrency.*1 and 32/);
+  await assert.rejects(runMatrix('--request-concurrency', '0'), /--request-concurrency.*positive safe integer/);
   await write('sites.json', { ...matrix, sites: [alpha.entry, { ...beta.entry, id: 'alpha' }] });
   await assert.rejects(runMatrix(), /unique id/);
   await write('sites.json', { ...matrix, sites: [alpha.entry, { ...beta.entry, requestConcurrency: '2' }] });
@@ -388,6 +404,24 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   assert.equal(baseline.passed, true);
   assert.deepEqual(siteKeys(baseline), [['alpha', 'passed'], ['beta', 'passed']]);
   assert.deepEqual(baseline.sites.map(row => row.verification.htmlEvidence.origin), [alpha.entry.origin, beta.entry.origin]);
+
+  trace.length = 0;
+  network = { active: 0, peak: 0 };
+  try {
+    const limited = JSON.parse((await runMatrix('--concurrency', '2', '--request-concurrency', '1')).stdout);
+    assert.equal(limited.passed, true);
+    assert.equal(limited.format, baseline.format);
+    assert.equal(limited.matrixSha256, baseline.matrixSha256);
+    assert.deepEqual(siteKeys(limited), siteKeys(baseline));
+    assert.equal(network.peak, 1, 'Response headers must not free the shared slot.');
+    assert.equal(network.active, 0);
+    for (const { id } of matrix.sites) {
+      for (const url of ['/sitemap.xml', '/', '/pointer.json', '/boot.json'])
+        assert.ok(trace.some(row => row.id === id && row.url === url), `${id} received ${url}`);
+    }
+    assert.deepEqual(limited.sites.map(row => row.verification.catalog.report.targets[0].requests),
+      baseline.sites.map(row => row.verification.catalog.report.targets[0].requests));
+  } finally { network = undefined; }
 
   const approvedIds = [];
   for (const [index, { entry, routeIndexes }] of [alpha, beta].entries()) {

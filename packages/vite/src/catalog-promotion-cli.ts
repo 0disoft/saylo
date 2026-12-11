@@ -25,7 +25,7 @@ const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <direct
        saylo-catalog-release create-deployment-build --site <origin> --publication <file.json> --route-index <file.json> --output-dir <directory>
        saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release plan-site-deployments --matrix <file.json> [--concurrency <1-32>]
-       saylo-catalog-release verify-site-deployments --matrix <file.json> [--concurrency <1-32>]
+       saylo-catalog-release verify-site-deployments --matrix <file.json> [--concurrency <1-32>] [--request-concurrency <count>]
        saylo-catalog-release check-build --contract <file.json> [--locales-dir <directory>] [--config <file.json>] [options]
        saylo-catalog-release check-build --profiles <build-profiles.json>
        saylo-catalog-release inventory --store <directory> --manifest <path> [--against <path>]

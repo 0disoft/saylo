@@ -2,7 +2,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { readDeploymentRequestConcurrency } from '../catalog-deployment-audit.js';
 import { readCatalogVerificationConcurrency } from '../catalog-release-preflight.js';
-import { mapConcurrently } from '../scheduling.js';
+import { createRequestLimit, mapConcurrently } from '../scheduling.js';
 import { readEvidence } from './deployment-evidence.mjs';
 import { prepareDeploymentPlan } from './deployment-plan.mjs';
 import { readApprovedDeployment, rejectedDeploymentPlan, verifySiteDeployment } from './deployment-verification.mjs';
@@ -68,7 +68,7 @@ async function planMatrix(sites, concurrency) {
   return { passed: plans.every(site => site.status === 'planned'), sites: plans };
 }
 
-async function verifyMatrix(sites, concurrency) {
+async function verifyMatrix(sites, concurrency, requestConcurrency) {
   const approvals = await mapConcurrently(sites, concurrency, async site => {
     try { return { ...site, prepared: await readApprovedDeployment(site.values, site.origin) }; }
     catch (error) { return { ...site, rejection: rejectedDeploymentPlan(error) }; }
@@ -79,8 +79,9 @@ async function verifyMatrix(sites, concurrency) {
       : { id, origin, status: 'plan-rejected', verification: rejection });
     return { passed: false, sites: skipped };
   }
+  const acquireRequest = requestConcurrency === undefined ? undefined : createRequestLimit(requestConcurrency);
   const reports = await mapConcurrently(approvals, concurrency, async ({ id, origin, values, options, prepared }) => {
-    const verification = await verifySiteDeployment(values, options, prepared);
+    const verification = await verifySiteDeployment(values, { ...options, acquireRequest }, prepared);
     return { id, origin, status: verification.passed ? 'passed' : 'failed', verification };
   });
   return { passed: reports.every(row => row.verification.passed), sites: reports };
@@ -94,18 +95,22 @@ export async function runSiteDeploymentMatrixCli(args, command = 'verify-site-de
   const planning = command === 'plan-site-deployments';
   const { values } = parseArgs({ args: [...args], options: {
     matrix: { type: 'string' }, concurrency: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    ...(planning ? {} : { 'request-concurrency': { type: 'string' } }),
   } });
   if (values.help) {
-    console.log(`Usage: saylo-catalog-release ${command} --matrix <file.json> [--concurrency <1-32>]`);
+    console.log(`Usage: saylo-catalog-release ${command} --matrix <file.json> [--concurrency <1-32>]${planning ? '' : ' [--request-concurrency <count>]'}`);
     return 0;
   }
   if (!text(values.matrix)) throw new TypeError('Supply --matrix <file.json>.');
   const concurrency = values.concurrency === undefined ? 1
     : readCatalogVerificationConcurrency(/^\d+$/.test(values.concurrency) ? Number(values.concurrency) : NaN, '--concurrency');
+  const requests = values['request-concurrency'];
+  const requestConcurrency = requests === undefined ? undefined
+    : readDeploymentRequestConcurrency(/^\d+$/.test(requests) ? Number(requests) : NaN, '--request-concurrency');
   const filename = path.resolve(values.matrix);
   const { data, sha256: matrixSha256 } = await readEvidence(filename);
   const sites = readMatrix(data, path.dirname(filename), planning);
-  const report = planning ? await planMatrix(sites, concurrency) : await verifyMatrix(sites, concurrency);
+  const report = planning ? await planMatrix(sites, concurrency) : await verifyMatrix(sites, concurrency, requestConcurrency);
   console.log(JSON.stringify({ format: planning ? planningFormat : verificationFormat, matrixSha256, ...report }, null, 2));
   return report.passed ? 0 : 1;
 }

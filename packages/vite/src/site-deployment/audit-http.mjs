@@ -10,6 +10,15 @@ export class AuditLimitError extends Error {
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
 export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, request = fetch) {
+  return createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, request);
+}
+
+/**
+ * @param {{ maxRequests: number, maxDurationMs: number, maxResponseBytes: number, maxTotalBytes: number }} limits
+ * @param {typeof fetch} [request]
+ * @param {import('../scheduling.js').AcquireRequestSlot} [acquireRequest]
+ */
+export function createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, request = fetch, acquireRequest) {
   const deadline = AbortSignal.timeout(maxDurationMs);
   const byteLimit = new AbortController();
   let requests = 0;
@@ -51,24 +60,37 @@ export function createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes
     }
   }
 
+  function assertCanRequest(signal) {
+    signal.throwIfAborted();
+    if (requests >= maxRequests) throw globalLimit('audit-request-limit');
+  }
+
+  async function readResponse(url, accepts, fingerprint, signal) {
+    assertCanRequest(signal);
+    const release = acquireRequest ? await acquireRequest(signal) : undefined;
+    try {
+      if (release) assertCanRequest(signal);
+      requests++;
+      const response = await request(url, { redirect: 'manual', signal });
+      const contentType = response.headers.get('content-type');
+      const location = response.headers.get('location');
+      const payload = response.status === 200 && accepts(contentType)
+        ? await readBody(response.body, fingerprint) : undefined;
+      if (payload === undefined) await response.body?.cancel();
+      return { url: response.url || url, status: response.status, contentType, body: undefined, ...payload, ...(location ? { location } : {}) };
+    } finally {
+      release?.();
+    }
+  }
+
   async function read(url, accepts, { followRedirects = false, fingerprint = false } = {}) {
     const signal = AbortSignal.any([deadline, byteLimit.signal, AbortSignal.timeout(10000)]);
     try {
       for (let hop = 0; ; hop++) {
-        signal.throwIfAborted();
-        if (requests >= maxRequests) throw globalLimit('audit-request-limit');
-        requests++;
-        const response = await request(url, { redirect: 'manual', signal });
-        const contentType = response.headers.get('content-type');
-        const location = response.headers.get('location');
-        const payload = response.status === 200 && accepts(contentType)
-          ? await readBody(response.body, fingerprint) : undefined;
-        if (payload === undefined) await response.body?.cancel();
-        if (!followRedirects || !redirectStatuses.has(response.status) || !location) {
-          return { url: response.url || url, status: response.status, contentType, body: undefined, ...payload, ...(location ? { location } : {}) };
-        }
+        const observation = await readResponse(url, accepts, fingerprint, signal);
+        if (!followRedirects || !redirectStatuses.has(observation.status) || !observation.location) return observation;
         if (hop >= 20) throw new Error('Too many ads.txt redirects.');
-        const next = new URL(location, url);
+        const next = new URL(observation.location, url);
         if (next.protocol !== 'http:' && next.protocol !== 'https:') {
           throw new Error('ads.txt redirect must use HTTP or HTTPS.');
         }

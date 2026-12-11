@@ -31,6 +31,42 @@ export async function mapConcurrently<Input, Result>(items: readonly Input[], co
   return results;
 }
 
+export type AcquireRequestSlot = (signal: AbortSignal) => Promise<() => void>;
+
+export function createRequestLimit(capacity: number): AcquireRequestSlot {
+  let active = 0;
+  const queued = new Set<() => void>();
+  const release = () => {
+    const next = queued.values().next().value;
+    if (next) next();
+    else active--;
+  };
+
+  return async (signal: AbortSignal): Promise<() => void> => {
+    signal.throwIfAborted();
+    if (active < capacity) {
+      active++;
+      return release;
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        queued.delete(resume);
+        signal.removeEventListener('abort', abort);
+      };
+      const resume = () => {
+        cleanup();
+        resolve(release);
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      queued.add(resume);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  };
+}
+
 export function untilAborted<T>(task: Promise<T>, signal: AbortSignal, discard?: (value: T) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);

@@ -2,7 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { parse } from 'parse5';
-import { AuditLimitError, createAuditReader } from './audit-http.mjs';
+import { AuditLimitError, createAuditReaderWithLimit } from './audit-http.mjs';
 import { languageTag, linksMatch, readSiteIndex } from './audit-index.mjs';
 import { changedAuditScope } from './audit-scope.mjs';
 import { inspectAdsTxt } from './check-ads.mjs';
@@ -74,10 +74,10 @@ export const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolea
 
 /**
  * @param {Record<string, string | boolean | undefined>} values
- * @param {{ readOrigin: () => string, outDir?: string, adsConfig?: () => object | undefined }} options
+ * @param {{ readOrigin: () => string, outDir?: string, adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
  * @param {ReturnType<typeof scopeDeploymentBuild> & { previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
  */
-export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepared) {
+export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest }, prepared) {
   function budgetOption(name) {
     const [fallback, maximum] = numericOptions[name];
     if (values[name] === undefined) return fallback;
@@ -154,7 +154,8 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig }, prepa
     catch (error) { issue('invalid-site-index', { message: error.message }); }
   }
   const inputValid = changed ? scope !== undefined : (!exactBuild && values['site-index'] === undefined) || expected !== undefined;
-  const http = values.live && inputValid ? createAuditReader({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }) : undefined;
+  const http = values.live && inputValid
+    ? createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, undefined, acquireRequest) : undefined;
   const indexReport = (changed && !exactBuild) || values['site-index'] !== undefined ? { expectedPages: expected?.size ?? 0 } : {};
 
   async function readOutput(url, file, type, reportIssue, fingerprint = false) {
