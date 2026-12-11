@@ -210,6 +210,55 @@ test('crowdin-check works outside a project, hashes the original bytes and only 
   assert.equal(JSON.parse(blocked.stdout).diagnostics[0].code, 'SOURCE_CHANGED');
 });
 
+test('Crowdin batch uses manifest-relative files, reports all results in order and never writes inputs', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-crowdin-batch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const batch = path.join(root, 'batch');
+  await mkdir(batch);
+  const cli = fileURLToPath(new URL('../dist/catalog-cli.js', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, 'crowdin-check', ...args],
+    { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+  const { xml, checkpoint } = crowdinReturnFixture();
+  const blocked = xml.replace('Source copied</source>', 'Different</source>');
+  const inputs = { 'original.json': checkpoint, 'valid.xlf': xml, 'blocked.xlf': blocked };
+  for (const [file, bytes] of Object.entries(inputs)) await writeFile(path.join(batch, file), bytes);
+  const entry = file => ({ file, xliffCheckpoint: 'original.json', xliffProfile: 'crowdin' });
+  const files = [entry('blocked.xlf'), { file: 'other.po' }, entry('valid.xlf'), entry('missing.xlf')];
+  const manifestPath = path.join(batch, 'manifest.json');
+  const writeManifest = async entries => {
+    const bytes = JSON.stringify({ format: 'saylo-translation-batch/v1', files: entries });
+    await writeFile(manifestPath, bytes);
+    return bytes;
+  };
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const args = ['--batch-manifest', 'batch/manifest.json'];
+  const manifest = await writeManifest(files);
+  const failed = run(...args, '--json');
+  assert.equal(failed.status, 2, failed.stdout + failed.stderr);
+  const report = JSON.parse(failed.stdout);
+  assert.equal(report.format, 'saylo-crowdin-return-batch/v1');
+  assert.equal(report.outcome, 'error');
+  assert.equal(report.manifestSha256, digest(manifest));
+  assert.deepEqual(report.files.map(({ file, status }) => [file, status]),
+    [['blocked.xlf', 'blocked'], ['other.po', 'skipped'], ['valid.xlf', 'compatible'], ['missing.xlf', 'error']]);
+  assert.equal(report.files[0].report.diagnostics[0].code, 'SOURCE_CHANGED');
+  assert.equal(report.files[2].report.locale, 'fr');
+  assert.deepEqual(report.files[2].report.inputSha256, { file: digest(xml), checkpoint: digest(checkpoint) });
+  assert.match(report.files[3].error, /missing\.xlf/);
+  assert.equal(await readFile(manifestPath, 'utf8'), manifest);
+  for (const [file, bytes] of Object.entries(inputs)) assert.equal(await readFile(path.join(batch, file), 'utf8'), bytes);
+
+  await writeManifest(files.slice(0, 3));
+  const diagnostics = run(...args);
+  assert.equal(diagnostics.status, 1, diagnostics.stdout + diagnostics.stderr);
+  assert.match(diagnostics.stdout, /blocked\.xlf \(fr\)[\s\S]+other\.po: skipped[\s\S]+valid\.xlf \(fr\)/);
+  await writeManifest(files.slice(1, 3));
+  assert.equal(run(...args, '--json').status, 0);
+  assert.equal(run(...args, '--file', 'batch/valid.xlf').status, 2);
+  await writeManifest([{ file: 'other.po' }]);
+  assert.equal(run(...args, '--json').status, 2);
+});
+
 test('XLIFF CLI checks both checkpoints, previews ICU changes and keeps approval explicit', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-xliff-'));
   t.after(() => rm(root, { recursive: true, force: true }));

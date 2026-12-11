@@ -76,6 +76,16 @@ Use the corresponding checkpoint from a single-file export or a [translation han
 
 Exit 0 means the pair passes the Crowdin exchange checks, including when some units are pending or skipped. Exit 1 indicates blocking diagnostics, including a checkpoint mismatch or a changed source in the return. Exit 2 indicates invalid options, unreadable files or invalid UTF-8. Use the existing import dry run to check completed targets against live catalog text, ICU contracts and saved translations. Approval remains a separate step.
 
+#### Check a batch of Crowdin returns
+
+```sh
+saylo crowdin-check --batch-manifest handoff/batch.json --json
+```
+
+Use the same `saylo-translation-batch/v1` manifest as the import dry run. Paths are relative to the manifest. Set `"xliffProfile": "crowdin"` and `"xliffCheckpoint"` for each Crowdin return. Entries for other formats or profiles are listed as skipped. The manifest must contain at least one Crowdin entry.
+
+The `saylo-crowdin-return-batch/v1` report records the manifest SHA-256 and lists the files in manifest order. Each readable pair includes the single-file report with both input hashes. An unreadable or invalid UTF-8 pair is reported alongside the remaining files. Exit 2 takes precedence for input errors, exit 1 means at least one checked pair is blocked, and exit 0 means all checked pairs are compatible. Use the import dry run and explicit approval when applying translations.
+
 #### Reproduce the Crowdin exchange
 
 From a Saylo source checkout, build the CLI and create a synthetic English-to-French probe.
