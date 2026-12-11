@@ -3,7 +3,7 @@ import { link, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writ
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { encodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core';
-import type { CatalogManifest, ParsedCatalog } from '@0disoft/saylo-core';
+import type { CatalogManifest, CompactCatalog, ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, readMessageRegistry } from '@0disoft/saylo-typegen/review-check';
 import { assertRichTextKeys } from '@0disoft/saylo-typegen/config';
 import { assertReleaseCompatibility, CONTRACT_FORMAT, readCatalogReleaseFormat, RELEASE_FORMAT, releaseSchemas,
@@ -21,6 +21,16 @@ import type { SayloViteOptions } from './types.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const encode = (value: unknown) => JSON.stringify(value);
+type PackedAssets = WeakMap<CompactCatalog, { body: string; sha256: string }>;
+
+function packedAsset(catalog: CompactCatalog, assets: PackedAssets) {
+  const cached = assets.get(catalog);
+  if (cached) return cached;
+  const body = encode(catalog);
+  const asset = { body, sha256: digest(body) };
+  assets.set(catalog, asset);
+  return asset;
+}
 
 export function createReleaseContract(manifest: CatalogManifest, initialLocale: string, selectedKeys: readonly string[] | undefined,
   requireCompleteTranslations: boolean, requireReviewedTranslations: boolean, checkLocales?: readonly string[],
@@ -30,11 +40,11 @@ export function createReleaseContract(manifest: CatalogManifest, initialLocale: 
     requireCompleteTranslations, requireReviewedTranslations, ...(checkLocales ? { checkLocales } : {}), ...(messageProject ? { messageProject } : {}) };
 }
 
-function prepareRelease(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract) {
+function prepareRelease(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract, assets?: PackedAssets) {
   const packed = [...catalogs].sort((a, b) => a.locale.localeCompare(b.locale) || a.namespace.localeCompare(b.namespace))
     .map(catalog => encodeCatalog(catalog));
   const session = createHash('sha256');
-  for (const catalog of packed) session.update(digest(encode(catalog)));
+  for (const catalog of packed) session.update(assets ? packedAsset(catalog, assets).sha256 : digest(encode(catalog)));
   const sessionId = `saylo-http:${session.digest('hex')}`;
   const registry = new CatalogRegistry(sessionId, contract.baseLocale, catalogs);
   const manifest = validateCatalogManifest(registry.manifest());
@@ -44,18 +54,23 @@ function prepareRelease(catalogs: readonly ParsedCatalog[], contract: CatalogRel
 
 /** Content-addressed output. The manifest pins pair bytes as well as Saylo's pair stamps. */
 export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract: CatalogReleaseContract, format: CatalogReleaseFormat = 'v1') {
-  const { packed, registry, manifest } = prepareRelease(catalogs, contract);
+  const packedAssets: PackedAssets = new WeakMap();
+  const { packed, registry, manifest } = prepareRelease(catalogs, contract, format === 'v1' ? undefined : packedAssets);
   if (contract.messageProject && format !== 'v3') throw new TypeError('A managed catalog contract requires v3 releases.');
-  if (format === 'v3') return buildRevisionAssets(packed, manifest, contract);
+  if (format === 'v3') return buildRevisionAssets(packed, manifest, contract, packedAssets);
   const blobs = new Map<string, string>();
   const sharedBlobs = new Map<string, string>();
   const assets = packed.map(catalog => {
     const outcome = registry.load(catalog.locale, catalog.namespace);
     if (outcome.status !== 'present') throw new Error('Release asset has no present catalog.');
-    const body = format === 'v2' ? encode(catalog) : encode({ ...outcome, catalog });
+    if (format === 'v2') {
+      const { body, sha256 } = packedAsset(catalog, packedAssets);
+      sharedBlobs.set(catalogArtifactPath(format, sha256), body);
+      return { key: outcome.key, sha256 };
+    }
+    const body = encode({ ...outcome, catalog });
     const sha256 = digest(body);
-    const files = format === 'v2' ? sharedBlobs : blobs;
-    files.set(catalogArtifactPath(format, sha256), body);
+    blobs.set(catalogArtifactPath(format, sha256), body);
     return { key: outcome.key, sha256 };
   });
   const descriptor = encode({ format: format === 'v2' ? SHARED_RELEASE_FORMAT : RELEASE_FORMAT, manifest, assets });
@@ -64,15 +79,15 @@ export function buildReleaseAssets(catalogs: readonly ParsedCatalog[], contract:
   return { releaseId, blobs, sharedBlobs, manifestPath: releaseManifestPath(releaseId) };
 }
 
-function buildRevisionAssets(catalogs: readonly ReturnType<typeof encodeCatalog>[], manifest: CatalogManifest,
-  contract: CatalogReleaseContract) {
+function buildRevisionAssets(catalogs: readonly CompactCatalog[], manifest: CatalogManifest,
+  contract: CatalogReleaseContract, packedAssets: PackedAssets) {
   const sharedBlobs = new Map<string, string>();
-  const profile = buildRevisionProfile(catalogs, manifest, contract, sharedBlobs);
+  const profile = buildRevisionProfile(catalogs, manifest, contract, sharedBlobs, packedAssets);
   return { ...buildRevisionRoot([profile], sharedBlobs), contractId: profile.contractId };
 }
 
-function buildRevisionProfile(catalogs: readonly ReturnType<typeof encodeCatalog>[], manifest: CatalogManifest,
-  contract: CatalogReleaseContract, sharedBlobs: Map<string, string>): RevisionProfile {
+function buildRevisionProfile(catalogs: readonly CompactCatalog[], manifest: CatalogManifest,
+  contract: CatalogReleaseContract, sharedBlobs: Map<string, string>, packedAssets: PackedAssets): RevisionProfile {
   const contractId = digest(catalogContractIdentity(contract));
   const byNamespace = new Map<string, { locale: string; sha256: string }[]>();
   const store = (value: unknown) => {
@@ -82,8 +97,10 @@ function buildRevisionProfile(catalogs: readonly ReturnType<typeof encodeCatalog
     return sha256;
   };
   for (const catalog of catalogs) {
+    const { body, sha256 } = packedAsset(catalog, packedAssets);
+    sharedBlobs.set(catalogArtifactPath('v3', sha256), body);
     const assets = byNamespace.get(catalog.namespace) ?? [];
-    assets.push({ locale: catalog.locale, sha256: store(catalog) });
+    assets.push({ locale: catalog.locale, sha256 });
     byNamespace.set(catalog.namespace, assets);
   }
   const namespaces = releaseSchemas(manifest).map(({ namespace, fingerprint }) => ({ namespace, fingerprint,
@@ -223,12 +240,13 @@ async function prepareRevisionAssets(root: string, inputs: readonly CatalogRevis
   };
 
   const sharedBlobs = new Map<string, string>();
+  const packedAssets: PackedAssets = new WeakMap();
   const revisions: RevisionProfile[] = [];
   for (const [index, profile] of profiles.entries()) {
     try {
       const catalogs = await prepareProfile(root, profile, scan);
-      const { packed, manifest } = prepareRelease(catalogs, profile.contract);
-      revisions.push(buildRevisionProfile(packed, manifest, profile.contract, sharedBlobs));
+      const { packed, manifest } = prepareRelease(catalogs, profile.contract, packedAssets);
+      revisions.push(buildRevisionProfile(packed, manifest, profile.contract, sharedBlobs, packedAssets));
     } catch (error) { throw new CatalogRevisionProfileError(index, error); }
   }
   revisions.sort((a, b) => a.contractId.localeCompare(b.contractId));
