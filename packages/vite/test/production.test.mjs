@@ -719,6 +719,29 @@ test('route scopes are shared by browser and server and reject missing base name
     assert.deepEqual(scope('/constructor'), ['shared']);
     assert.deepEqual(scope(null, []), []);
     assert.equal(Object.isFrozen(scope('/details')), true);
+    const mutable = ['shared'];
+    assert.deepEqual(scope('/details', mutable), ['shared']);
+    mutable[0] = 'details,extra';
+    assert.deepEqual(scope('/details', mutable), ['details,extra']);
+    let reads = 0;
+    const names = Array.from({ length: 1024 }, (_, i) => 'section-' + i);
+    const directory = new Proxy(Object.freeze([...names, 'shared', 'details,extra']), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    assert.equal(scope('/details', directory), scope('/details'));
+    const coldReads = reads;
+    assert.ok(coldReads > 0);
+    for (let i = 0; i < 32; i++) {
+      assert.deepEqual(scope('/details', directory), ['details,extra', 'shared']);
+      assert.deepEqual(scope(null, directory), ['shared']);
+    }
+    assert.equal(reads, coldReads, 'repeated SSR and fallback scopes must not rescan a frozen directory');
+    const next = scope('/details', Object.freeze([...names, 'shared']));
+    assert.deepEqual(next, ['shared']);
+    assert.ok(Object.isFrozen(next));
   } finally { await plugin.closeBundle(); }
 
   const invalid = saylo({ ...options, routeCatalogScopes: { routes: { '/missing': ['absent'] } } });

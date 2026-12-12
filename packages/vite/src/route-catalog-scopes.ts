@@ -60,10 +60,16 @@ export function renderRouteCatalogScopes(scopes: RouteCatalogScopes | undefined)
   const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   return `const shared = Object.freeze(${encode(scopes.shared)});
 const routes = new Map(${encode([...scopes.routes])}.map(([id, scope]) => [id, Object.freeze(scope)]));
+const directories = new WeakMap();
 export function catalogNamespacesForRoute(routeId, availableNamespaces) {
   const declared = routes.get(routeId) ?? shared;
-  if (availableNamespaces === undefined) return declared;
-  const available = declared.filter(namespace => availableNamespaces.includes(namespace));
+  if (availableNamespaces === undefined || !declared.length) return declared;
+  let index = directories.get(availableNamespaces);
+  if (!index && Object.isFrozen(availableNamespaces)) {
+    index = new Set(availableNamespaces);
+    directories.set(availableNamespaces, index);
+  }
+  const available = declared.filter(namespace => index ? index.has(namespace) : availableNamespaces.includes(namespace));
   return available.length === declared.length ? declared : Object.freeze(available);
 }`;
 }
