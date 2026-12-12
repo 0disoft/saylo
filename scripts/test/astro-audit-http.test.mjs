@@ -185,6 +185,51 @@ test('audit aggregates streamed bytes across responses and stops subsequent requ
   assert.equal(requests, 2);
 });
 
+test('audit deadlines reject late headers, stalled bodies and pending cancellation without freeing the slot early', async t => {
+  const { createAuditReaderWithLimit } = await import('../../packages/vite/dist/site-deployment/audit-http.mjs');
+  for (const phase of ['headers', 'body', 'cleanup']) {
+    const deadline = new AbortController();
+    const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    const headers = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    const cleanup = Promise.withResolvers();
+    const released = Promise.withResolvers();
+    let slots = 0;
+    const response = new Response(new ReadableStream({
+      pull() { if (phase === 'body') started.resolve(); },
+      cancel() { cancelled.resolve(); return cleanup.promise; },
+    }, { highWaterMark: 0 }), { status: phase === 'cleanup' ? 404 : 200 });
+    const reader = createAuditReaderWithLimit(budgets, async () => {
+      if (phase === 'headers') { started.resolve(); await headers.promise; }
+      return response;
+    }, async () => {
+      slots++;
+      return () => { slots--; released.resolve(); };
+    });
+    try {
+      const result = reader.read(origin, () => true);
+      await (phase === 'cleanup' ? cancelled.promise : started.promise);
+      deadline.abort();
+      await assert.rejects(result, { code: 'audit-time-limit' });
+      assert.equal(reader.stopped, true);
+      assert.equal(slots, 1);
+      headers.resolve();
+      await cancelled.promise;
+      assert.equal(slots, 1);
+      cleanup.resolve();
+      await released.promise;
+      assert.equal(slots, 0);
+      assert.equal(reader.bytes, 0);
+      assert.equal(response.body.locked, false);
+    } finally {
+      headers.resolve();
+      cleanup.resolve();
+      timeout.mock.restore();
+    }
+  }
+});
+
 test('one audit deadline cancels a pending request and stops subsequent requests', async () => {
   let requests = 0;
   const reader = createAuditReader({ ...budgets, maxDurationMs: 30 }, async (url, { signal }) => {
