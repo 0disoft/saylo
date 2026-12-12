@@ -55,7 +55,12 @@ export function createTextFormatter(timeZone: string) {
     return hint.key;
   };
   const formatters: Formatters = {
-    getNumberFormat: (locale, options) => numbers.get(intlKey(locale, options), () => new Intl.NumberFormat(locale, options)),
+    getNumberFormat: (locale, options) => numbers.get(intlKey(locale, options), () => {
+      const { trailingZeroDisplay, ...rest } = options ?? {};
+      if (trailingZeroDisplay === 'stripToMinimum')
+        throw new RangeError('Intl.NumberFormat does not support trailingZeroDisplay "stripToMinimum" on Node 24.');
+      return new Intl.NumberFormat(locale, trailingZeroDisplay === undefined ? rest : { ...rest, trailingZeroDisplay });
+    }),
     getDateTimeFormat: (locale, options) => {
       // Apply to default styles and skeletons, overriding host timezone in both paths.
       const resolved = { ...options, timeZone };
