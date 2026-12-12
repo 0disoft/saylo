@@ -30,7 +30,22 @@ export function createActivationReadBudget(limits: ResolvedLimits,
   metrics?: Pick<ActivationMeasurement, 'receivedBytes' | 'readLimitExceeded'>) {
   let total = 0;
   let exceeded: CatalogLoadError | undefined;
+  function charge(bytes: number, length = bytes) {
+    if (exceeded) throw exceeded;
+    total += bytes;
+    if (limits.maxArtifactBytes !== undefined && length > limits.maxArtifactBytes) {
+      if (metrics) metrics.readLimitExceeded = 'artifact';
+      exceeded = new CatalogLoadError('CATALOG_ARTIFACT_LIMIT', 'Catalog release artifact exceeded activationReadLimits.maxArtifactBytes.');
+      throw exceeded;
+    }
+    if (limits.maxTotalBytes !== undefined && total > limits.maxTotalBytes) {
+      if (metrics) metrics.readLimitExceeded = 'activation';
+      exceeded = new CatalogLoadError('CATALOG_ACTIVATION_LIMIT', 'Catalog release activation exceeded activationReadLimits.maxTotalBytes.');
+      throw exceeded;
+    }
+  }
   return {
+    charge,
     async read(response: Response, signal?: AbortSignal, onCancel?: (task: Promise<void>) => void): Promise<ArrayBuffer> {
       if (!response.body) {
         signal?.throwIfAborted();
@@ -57,17 +72,7 @@ export function createActivationReadBudget(limits: ResolvedLimits,
           if (metrics) metrics.receivedBytes += value.byteLength;
           if (exceeded) throw exceeded;
           length += value.byteLength;
-          total += value.byteLength;
-          if (limits.maxArtifactBytes !== undefined && length > limits.maxArtifactBytes) {
-            if (metrics) metrics.readLimitExceeded = 'artifact';
-            exceeded = new CatalogLoadError('CATALOG_ARTIFACT_LIMIT', 'Catalog release artifact exceeded activationReadLimits.maxArtifactBytes.');
-            throw exceeded;
-          }
-          if (limits.maxTotalBytes !== undefined && total > limits.maxTotalBytes) {
-            if (metrics) metrics.readLimitExceeded = 'activation';
-            exceeded = new CatalogLoadError('CATALOG_ACTIVATION_LIMIT', 'Catalog release activation exceeded activationReadLimits.maxTotalBytes.');
-            throw exceeded;
-          }
+          charge(value.byteLength, length);
           if (value.byteLength) chunks.push(value);
         }
       } catch (error) {

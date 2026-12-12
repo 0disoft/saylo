@@ -1,3 +1,4 @@
+import type { AuditArtifactReader } from './catalog-audit-cache.js';
 import { CatalogLoadError, createBaseSchema, decodeCatalog, validateCatalogManifest } from '@0disoft/saylo-core/runtime';
 import type { BootSnapshot, RevisionBootSnapshot, CatalogRevision, CatalogOutcome, CatalogSource, CompactCatalog, ParsedCatalog } from '@0disoft/saylo-core/runtime';
 import { catalogId, matches } from './catalog-outcome.js';
@@ -36,7 +37,12 @@ export interface HttpCatalogRelease {
 }
 
 type RevisionReleaseOptions = Omit<HttpCatalogReleaseOptions, 'initialSnapshot'> & { readonly contractId?: string };
-type AuditCacheOptions = { readonly cacheAuditArtifacts?: boolean; readonly auditReadSignal?: AbortSignal };
+const auditReader = Symbol('auditReader');
+type AuditCacheOptions = {
+  readonly [auditReader]?: AuditArtifactReader;
+  readonly cacheAuditArtifacts?: boolean;
+  readonly auditReadSignal?: AbortSignal;
+};
 
 export type DecodedCatalogs = ReadonlyMap<string, WeakRef<ParsedCatalog>>;
 export interface CachedBlob {
@@ -198,9 +204,11 @@ async function openPinnedRevision(manifestUrl: string | URL, options: RevisionRe
   return openRevision(options.contractId);
 }
 
-/** Keep the verified v3 artifacts for one audit target, with no cache shared across targets. */
-export async function openHttpCatalogAuditRelease(manifestUrl: string | URL, options: RevisionReleaseOptions & AuditCacheOptions):
+/** Decoded v3 artifacts remain local to one audit target. */
+export async function openHttpCatalogAuditRelease(manifestUrl: string | URL, input: RevisionReleaseOptions & AuditCacheOptions &
+  { readonly readAuditArtifact?: AuditArtifactReader }):
   Promise<{ readonly catalogSource?: CatalogSource; readonly catalogRevision?: CatalogRevision }> {
+  const options = input.readAuditArtifact ? { ...input, [auditReader]: input.readAuditArtifact } : input;
   if (options.contractId === undefined) return openRelease(manifestUrl, options);
   return { catalogRevision: await openPinnedRevision(manifestUrl, { ...options, cacheAuditArtifacts: true }) };
 }
@@ -234,7 +242,12 @@ async function readRelease(manifestUrl: string | URL, options: HttpCatalogReleas
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const metrics = activation?.metrics;
-  const payload = parseArtifact(await readArtifact(url, digest, request, signal, metrics, undefined, activation?.budget), metrics);
+  const reader = options[auditReader];
+  const read = (address: URL, hash: string, lifetime?: AbortSignal, blobs?: BlobRevalidation) => {
+    const download = () => readArtifact(address, hash, request, lifetime, metrics, blobs, activation?.budget);
+    return reader ? reader(address.href, hash, lifetime, download) : download();
+  };
+  const payload = parseArtifact(await read(url, digest, signal), metrics);
   // Each released source can still supply the artifacts it relied on during
   // preflight, including after the decoded catalog LRU evicts them.
   const retained = activation?.revision?.artifacts;
@@ -245,21 +258,19 @@ async function readRelease(manifestUrl: string | URL, options: HttpCatalogReleas
     if (cached) return { payload: cached.payload, byteLength: cached.bytes.byteLength };
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = abort ? AbortSignal.any([abort, deadline]) : deadline;
-    const metrics = activation?.metrics;
-    const bytes = await readArtifact(asset, hash, request, signal, metrics, blob ? activation?.blobs : undefined,
-      activation?.budget);
+    const bytes = await read(asset, hash, signal, blob ? activation?.blobs : undefined);
     const parsed = parseArtifact(bytes, metrics);
     signal.throwIfAborted();
     staging?.keep(asset.href, { bytes, payload: parsed });
     return { payload: parsed, byteLength: bytes.byteLength };
   }, { ...options, timeoutMs, ...(contractId === undefined ? {} : { contractId }),
     ...(activation?.revision ? { recordPair: (key, file, base) => activation.revision?.record(key, file, base) } : {}) });
-  return { url, digest, request, timeoutMs, metrics, payload, openRevision };
+  return { url, digest, read, timeoutMs, metrics, payload, openRevision };
 }
 
 export async function openRelease(manifestUrl: string | URL, options: HttpCatalogReleaseOptions,
   activation?: Activation): Promise<HttpCatalogRelease> {
-  const { url, digest, request, timeoutMs, metrics, payload, openRevision } = await readRelease(manifestUrl, options, activation);
+  const { url, digest, read, timeoutMs, metrics, payload, openRevision } = await readRelease(manifestUrl, options, activation);
   if (isRevisionDocument(payload)) {
     if (options.initialSnapshot)
       throw new CatalogLoadError('CATALOG_BOOT_RELEASE', 'A v3 release requires a revision boot snapshot.');
@@ -290,8 +301,7 @@ export async function openRelease(manifestUrl: string | URL, options: HttpCatalo
     const key = meta.key;
     return { key, async load(loadSignal?: AbortSignal): Promise<CatalogOutcome> {
       const metrics = activation?.metrics;
-      const bytes = await readArtifact(assetUrl, sha256, request, loadSignal, metrics, shared ? activation?.blobs : undefined,
-        activation?.budget);
+      const bytes = await read(assetUrl, sha256, loadSignal, shared ? activation?.blobs : undefined);
       let catalog: ParsedCatalog;
       if (shared) {
         catalog = activation?.read?.(assetUrl.href, bytes) ?? decodeArtifact(parseArtifact(bytes, metrics) as CompactCatalog, metrics);

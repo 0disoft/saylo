@@ -25,13 +25,13 @@ function result(settled, passed) {
     : { passed: false, error: errorMessage(settled.reason) };
 }
 
-export async function verifySiteDeployment(values, { readOrigin, adsConfig, routeConcurrency, requestConcurrency, acquireRequest }, prepared) {
+export async function verifySiteDeployment(values, { readOrigin, adsConfig, routeConcurrency, requestConcurrency, acquireRequest, catalogCache }, prepared) {
   async function auditCatalog() {
     const [receipt, endpoints] = prepared ? [prepared.receipt, prepared.endpoints]
       : await Promise.all([readEvidence(values.receipt), readEvidence(values.endpoints)]);
     const report = await verifyCatalogDeploymentWithLimit(receipt.data, endpoints.data, {
       routeConcurrency, ...(requestConcurrency === undefined ? {} : { requestConcurrency }),
-    }, acquireRequest);
+    }, acquireRequest, catalogCache);
     return { receiptSha256: receipt.sha256, endpointsSha256: endpoints.sha256, report };
   }
 

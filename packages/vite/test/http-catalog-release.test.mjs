@@ -1253,6 +1253,39 @@ async function listenOnLoopback(t, handle) {
   return 'http://127.0.0.1:' + server.address().port + '/';
 }
 
+test('matrix artifact cache isolates digests, bounds retention and retries after an owner fails', async () => {
+  const { createCatalogAuditCache } = await import('../dist/catalog-audit-cache.js');
+  const cache = createCatalogAuditCache(2, 5);
+  let charged = 0;
+  const read = cache.reader(size => { charged += size; });
+  const load = (key, size) => read(origin, key, undefined, async () => new ArrayBuffer(size));
+  await load('a', 2);
+  await load('b', 2);
+  await load('a', 2);
+  await load('c', 1);
+  await load('b', 2);
+  assert.equal(charged, 2);
+  await load('d', 5);
+  await load('e', 6);
+  await load('e', 6);
+  await load('d', 5);
+  assert.equal(cache.stats.peakCacheBytes, 5);
+  assert.equal(cache.stats.reusedBytes, 7);
+  const pending = Promise.withResolvers();
+  const owner = read(origin, 'f', undefined, () => pending.promise);
+  const controller = new AbortController();
+  const waiter = read(origin, 'f', controller.signal, () => assert.fail('cancelled waiter started a request'));
+  controller.abort();
+  await assert.rejects(waiter, { name: 'AbortError' });
+  const retry = load('f', 3);
+  pending.reject(new Error('owner failed'));
+  await assert.rejects(owner, /owner failed/);
+  assert.equal((await retry).byteLength, 3);
+  assert.equal(charged, 7);
+  await load('f', 3);
+  assert.equal(charged, 10);
+});
+
 test('route scope evidence binds real client and SSR builds to targets and offline approval', async t => {
   const { prepareDeploymentPlan } = await import('../dist/site-deployment/deployment-plan.mjs');
   const { readApprovedDeployment } = await import('../dist/site-deployment/deployment-verification.mjs');
@@ -1917,6 +1950,21 @@ test('deployment audit verifies overlapping v3 route scopes over HTTP', async t 
   const next = await verifyCatalogDeployment(receipt, endpoints);
   assert.equal(next.outcome, 'rejected', 'A second audit must fetch its own artifacts.');
   assert.equal(next.targets[0].routes[0].code, 'CATALOG_INTEGRITY');
+
+  const { createCatalogAuditCache } = await import('../dist/catalog-audit-cache.js');
+  const { verifyCatalogDeploymentWithLimit } = await import('../dist/catalog-deployment-audit.js');
+  const cache = createCatalogAuditCache();
+  const audit = options => verifyCatalogDeploymentWithLimit(receipt, endpoints, options, undefined, cache);
+  assert.equal((await audit({})).outcome, 'rejected');
+  corrupt = undefined;
+  trace.length = 0;
+  assert.equal((await audit({})).outcome, 'verified');
+  assert.ok(trace.includes(artifacts.find(file => file.startsWith('blobs/'))), 'failed integrity must not populate the cache');
+  assert.ok(cache.stats.cacheHits > 0);
+  const short = await audit({ maxRequests: target.requests - 1 });
+  assert.ok(short.targets[0].routes.some(route => route.code === 'CATALOG_REQUEST_LIMIT'));
+  const small = await audit({ maxTotalBytes: target.receivedBytes - 1 });
+  assert.ok(small.targets[0].routes.some(route => route.code === 'CATALOG_ACTIVATION_LIMIT'));
 });
 
 test('parallel revision audit readers share current artifacts, isolate a caller abort and retry failed work', async () => {

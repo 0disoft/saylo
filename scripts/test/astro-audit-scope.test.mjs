@@ -423,6 +423,31 @@ test('deployment matrix preflights every plan and isolates live results and HTML
       baseline.sites.map(row => row.verification.catalog.report.targets[0].requests));
   } finally { network = undefined; }
 
+  assert.equal(baseline.catalogMetrics, undefined);
+  const shared = { ...beta.entry, endpoints: alpha.entry.endpoints, plan: 'shared-plan.json' };
+  await createPlan(shared);
+  await write('sites.json', { ...matrix, sites: [alpha.entry, shared] });
+  const first = baseline.sites[0].verification.catalog.report.targets[0];
+  for (const concurrency of ['1', '2']) {
+    trace.length = 0;
+    const cached = JSON.parse((await runMatrix('--share-catalog-artifacts', '--concurrency', concurrency)).stdout);
+    assert.equal(cached.passed, true);
+    assert.deepEqual(siteKeys(cached), siteKeys(baseline));
+    const { networkRequests, receivedBytes, cacheHits, reusedBytes, peakCacheBytes, durationMs } = cached.catalogMetrics;
+    for (const url of ['/pointer.json', '/boot.json']) assert.equal(trace.filter(row => row.url === url).length, 2);
+    assert.equal(trace.filter(row => row.url === '/' + manifestPath).length, 1);
+    assert.ok(cacheHits > 0);
+    assert.equal(cacheHits, first.requests - 2);
+    assert.equal(networkRequests, first.requests + 2);
+    assert.equal(receivedBytes + reusedBytes, first.receivedBytes * 2);
+    assert.ok(reusedBytes > 0 && reusedBytes === peakCacheBytes);
+    assert.ok(durationMs > 0);
+  }
+  await write('sites.json', matrix);
+  const separate = JSON.parse((await runMatrix('--share-catalog-artifacts')).stdout);
+  assert.equal(separate.passed, true);
+  assert.equal(separate.catalogMetrics.cacheHits, 0, 'different origins never share identical bytes');
+
   const approvedIds = [];
   for (const [index, { entry, routeIndexes }] of [alpha, beta].entries()) {
     entry.previousBuild = entry.id + '/prior-build.json';

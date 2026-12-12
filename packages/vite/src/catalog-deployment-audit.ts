@@ -1,3 +1,4 @@
+import type { CatalogAuditCache } from './catalog-audit-cache.js';
 import { isDeepStrictEqual } from 'node:util';
 import { CatalogLoadError, decodeBootSnapshot, decodeRevisionBootSnapshot, encodeCatalog } from '@0disoft/saylo-core/runtime';
 import type { CatalogRevision, CatalogSource } from '@0disoft/saylo-core/runtime';
@@ -92,7 +93,7 @@ export function readDeploymentRequestConcurrency(value: number, name: string) {
   return value;
 }
 
-function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared?: AcquireRequestSlot) {
+function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared?: AcquireRequestSlot, cache?: CatalogAuditCache) {
   const maxRequests = options.maxRequests ?? 128;
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1) throw new RangeError('maxRequests must be a positive safe integer.');
   const limits = readActivationLimits({ maxArtifactBytes: options.maxArtifactBytes ?? 4 * 1024 * 1024,
@@ -107,9 +108,10 @@ function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared
     const signal = AbortSignal.any([deadline, stop.signal, ...(options.signal ? [options.signal] : [])]);
     const stats = { requests: 0, receivedBytes: 0 };
     const budget = createActivationReadBudget(limits, stats);
+    let hits = 0;
     const assertCanRequest = (lifetime: AbortSignal) => {
       lifetime.throwIfAborted();
-      if (stats.requests >= maxRequests) {
+      if (stats.requests + hits >= maxRequests) {
         stop.abort(error('CATALOG_REQUEST_LIMIT', 'Deployment verification exceeded its request budget.'));
         throw stop.signal.reason;
       }
@@ -127,6 +129,7 @@ function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared
         }
         if (release) assertCanRequest(lifetime);
         stats.requests++;
+        if (cache) cache.stats.networkRequests++;
         const pending = request(input, { method: 'GET', credentials: 'omit', redirect: 'error',
           referrerPolicy: 'no-referrer', signal: lifetime });
         const response = await untilAborted(pending, lifetime, release ? undefined : cancelHttpResponse).catch(cause => {
@@ -169,7 +172,13 @@ function networkFor(options: CatalogDeploymentVerificationOptions, acquireShared
       return { outcome: 'unavailable' as const, code,
         ...(code === 'CATALOG_HTTP_STATUS' && cause instanceof DeploymentHttpStatusError ? { httpStatus: cause.httpStatus } : {}) };
     };
-    return { fetch, signal, timeoutMs, json, stats, failure };
+    const readAuditArtifact = cache?.reader(length => {
+      assertCanRequest(signal);
+      try { budget.charge(length); }
+      catch (cause) { stop.abort(cause); throw cause; }
+      hits++;
+    }, signal);
+    return { fetch, signal, timeoutMs, json, stats, failure, ...(readAuditArtifact && { readAuditArtifact }) };
   };
 }
 
@@ -280,12 +289,13 @@ export async function verifyCatalogDeployment(receipt: CatalogDeploymentReceipt,
 }
 
 export async function verifyCatalogDeploymentWithLimit(receipt: CatalogDeploymentReceipt, input: CatalogDeploymentTargets,
-  options: CatalogDeploymentVerificationOptions, acquireRequest?: AcquireRequestSlot): Promise<CatalogDeploymentVerificationReport> {
+  options: CatalogDeploymentVerificationOptions, acquireRequest?: AcquireRequestSlot, cache?: CatalogAuditCache): Promise<CatalogDeploymentVerificationReport> {
   const { expected, targets } = readCatalogDeploymentEvidence(receipt, input);
-  const openProbe = networkFor(options, acquireRequest);
+  const openProbe = networkFor(options, acquireRequest, cache);
   const concurrency = readCatalogVerificationConcurrency(options.concurrency ?? 4);
   const routeConcurrency = readCatalogVerificationConcurrency(options.routeConcurrency ?? defaultRouteConcurrency, 'routeConcurrency');
   const results = await mapConcurrently(targets, concurrency, target => auditTarget(target, expected, openProbe(), routeConcurrency));
+  if (cache) for (const target of results) cache.stats.receivedBytes += target.receivedBytes;
   return { format: 'saylo-catalog-deployment-verification/v1',
     outcome: results.every(target => target.outcome === 'verified') ? 'verified' : 'rejected',
     expected, targets: results };
