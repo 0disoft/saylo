@@ -92,6 +92,16 @@ test('more-specific positive ranges override broad exclusions, but equal q=0 win
   assert.equal(resolveAcceptLanguage('iw;q=0,he;q=1,*;q=0.5', ['ko', 'he'], 'ko'), 'ko');
 });
 
+test('a duplicate q=0 range cannot promote a lower-priority parent in request negotiation', () => {
+  const manifest = { baseLocale: 'en', availableLocales: ['en', 'en-US', 'ko'] };
+  for (const duplicate of ['en-US,EN-us;q=0', 'en-US;q=0,en-US']) {
+    const acceptLanguage = duplicate + ',ko;q=0.8,en;q=0.1';
+    assert.equal(runtime.resolveRequestLocale(manifest, { acceptLanguage }), 'ko');
+    assert.equal(resolveAcceptLanguage(acceptLanguage, ['ko', 'en'], 'en'), 'ko');
+  }
+  assert.equal(resolveAcceptLanguage('en-US;q=0,en;q=1,ko;q=0.8', manifest.availableLocales, 'ko'), 'en');
+});
+
 test('HTTP exclusion checks probe locale ancestors instead of scanning every range', t => {
   const supported = ['ko', ...Array.from({ length: 100 }, (_, i) => `en-x-app-${i}`)];
   const ranges = ['en;q=0', ...Array.from({ length: 100 }, (_, i) => `fr-x-scan-${i};q=0.5`), '*;q=0.1'];

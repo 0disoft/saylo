@@ -97,7 +97,7 @@ export function resolveAcceptLanguage(
   header: string | null | undefined, supportedLocales: readonly string[], fallbackLocale: string,
 ): string {
   const { supported, fallback } = localePolicy(supportedLocales, fallbackLocale);
-  const preferences = parseAcceptLanguage(header);
+  let preferences = parseAcceptLanguage(header);
   let acceptable = supported;
   if (preferences.some(({ quality }) => quality === 0)) {
     const exclusions = new Map<string, boolean>();
@@ -106,14 +106,17 @@ export function resolveAcceptLanguage(
       if (quality === 0 || !exclusions.has(range)) exclusions.set(range, quality === 0);
     }
     const wildcardExcluded = exclusions.get('*') ?? false;
+    // A rejected duplicate must not supply its positive weight to a parent lookup.
+    preferences = preferences.filter(({ range, quality }) =>
+      quality > 0 && !(range === '*' ? wildcardExcluded : exclusions.get(range)));
     acceptable = new Set([...supported].filter(locale => !isExcluded(locale, exclusions, wildcardExcluded)));
   }
-  for (const { range, quality } of preferences) {
-    if (quality === 0 || range === '*') continue;
+  for (const { range } of preferences) {
+    if (range === '*') continue;
     const locale = lookup(range, acceptable);
     if (locale) return locale;
   }
-  if (preferences.some(({ range, quality }) => range === '*' && quality > 0)) {
+  if (preferences.some(({ range }) => range === '*')) {
     if (acceptable.has(fallback)) return fallback;
     return acceptable.values().next().value ?? fallback;
   }
