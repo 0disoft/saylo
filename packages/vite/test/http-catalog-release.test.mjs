@@ -1374,8 +1374,27 @@ test('route scope evidence binds real client and SSR builds to targets and offli
   const verify = () => readApprovedDeployment(values, site);
   await assert.rejects(readApprovedDeployment({ ...values, 'deployment-map': undefined }, site), /differ from the approved plan/);
   assert.deepEqual((await verify()).plan, plan);
-  await fs.appendFile(file('server'), ' ');
-  await assert.rejects(verify(), /differ from the approved plan/);
+  for (const name of ['deployment-map', 'contract', 'scopes', 'client', 'server']) {
+    await t.test(`approval binds exact ${name} bytes, even when parsed JSON is unchanged`, async () => {
+      const original = await readFile(file(name));
+      await fs.appendFile(file(name), ' ');
+      const changed = await prepareDeploymentPlan(values, site);
+      assert.deepEqual(changed.plan.catalog, plan.catalog);
+      assert.notEqual(changed.plan.planId, plan.planId);
+      await assert.rejects(verify(), /differ from the approved plan/);
+      await writeFile(file(name), original);
+      assert.deepEqual((await verify()).plan, plan);
+    });
+  }
+  await t.test('a valid receipt for a different contract cannot authorize a new plan', async () => {
+    const receipt = JSON.parse(await readFile(values.receipt, 'utf8'));
+    const otherId = getPromotionContractId({ ...f.contract, initialLocale: f.contract.baseLocale });
+    assert.notEqual(otherId, receipt.plan.contract);
+    await save('receipt', { ...receipt, plan: { ...receipt.plan, contract: otherId } });
+    await assert.rejects(prepareDeploymentPlan(values, site), /map contract differs from the promotion receipt/);
+    await save('receipt', receipt);
+    assert.deepEqual((await verify()).plan, plan);
+  });
   await save('server', evidence);
   await assert.rejects(verify(), /consumer/);
   await save('server', { ...ssr, routes: { '/about': ['other'] } });
