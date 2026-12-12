@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getPromotionContractId } from './catalog-contract-id.js';
-import { createCatalogDeploymentTargets, type CatalogDeploymentApp } from './catalog-deployment-targets.js';
-import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument } from './route-catalog-scopes.js';
+import { createCatalogDeploymentTargets, readReviewedDeploymentScopes, type CatalogDeploymentApp } from './catalog-deployment-targets.js';
 import { verifyRouteScopeEvidence } from './route-scope-evidence.js';
 
 async function readArtifact(file: string) {
@@ -43,10 +42,8 @@ export async function readDeploymentMap(filename: string, requireEvidence = fals
   const apps = entries.map(({ mapping, contract, document, client, server }) => {
     if (!client) return;
     const { id, contract: build } = mapping;
-    const scopes = document ? readRouteCatalogScopesDocument(document.data, build.baseLocale)
-      : readRouteCatalogScopes(mapping.routeCatalogScopes);
+    const scopes = readReviewedDeploymentScopes(mapping, 'evidence');
     if (!scopes) throw new TypeError('Build evidence requires reviewed route scopes instead of recommendations.');
-    assertRouteCatalogScopes(scopes, new Map(build.schemas.map(schema => [schema.namespace, schema])));
     verifyRouteScopeEvidence(client.data, build, scopes, 'client', id);
     if (server) verifyRouteScopeEvidence(server.data, build, scopes, 'server', id);
     return { id, contractSha256: contract.sha256, clientSha256: client.sha256,

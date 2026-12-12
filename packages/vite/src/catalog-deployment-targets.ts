@@ -122,16 +122,21 @@ function validateContract(contract: CatalogReleaseContract) {
     throw new TypeError('Invalid persistent message IDs in the app catalog contract.');
 }
 
-function collectScopes(app: CatalogDeploymentApp) {
+export function readReviewedDeploymentScopes(app: CatalogDeploymentApp, purpose: 'targets' | 'evidence') {
   const sources = [app.routeCatalogScopes, app.routeRecommendations, app.routeCatalogScopesDocument];
   if (sources.filter(source => source !== undefined).length !== 1)
     throw new TypeError('Supply exactly one of routeCatalogScopes, routeRecommendations and routeCatalogScopesDocument.');
-  if (app.routeCatalogScopesDocument !== undefined) {
-    const scopes = readRouteCatalogScopesDocument(app.routeCatalogScopesDocument, app.contract.baseLocale);
-    assertRouteCatalogScopes(scopes, new Map(app.contract.schemas.map(schema => [schema.namespace, schema])));
-    return scopes;
-  }
-  if (app.routeCatalogScopes !== undefined) return readRouteCatalogScopes(app.routeCatalogScopes)!;
+  const { contract, routeCatalogScopesDocument: document } = app;
+  const scopes = document === undefined
+    ? readRouteCatalogScopes(app.routeCatalogScopes)
+    : readRouteCatalogScopesDocument(document, contract.baseLocale);
+  // Inline targets historically check only mapped routes. Documents and evidence cover the entire app.
+  if (scopes && (document !== undefined || purpose === 'evidence'))
+    assertRouteCatalogScopes(scopes, new Map(contract.schemas.map(schema => [schema.namespace, schema])));
+  return scopes;
+}
+
+function readRecommendedScopes(app: CatalogDeploymentApp) {
   const report = app.routeRecommendations;
   if (!isRecord(report) || report.format !== 'saylo-route-catalog-recommendations/v1' ||
       report.baseLocale !== app.contract.baseLocale || !Array.isArray(report.routes))
@@ -164,7 +169,7 @@ export function createCatalogDeploymentTargets(apps: readonly CatalogDeploymentA
     if (contract.messageProject && releaseFormat !== 'v3') throw new TypeError('A managed catalog contract requires v3 releases.');
     const origin = readDeploymentHttpUrl(app.origin);
     if (origin.pathname !== '/' || origin.search) throw new TypeError('App origin must contain only scheme, host and optional port.');
-    const scopes = collectScopes(app);
+    const scopes = readReviewedDeploymentScopes(app, 'targets') ?? readRecommendedScopes(app);
     const available = new Set(contract.schemas.map(schema => schema.namespace));
     const routes = Array.from(app.routes, (route: CatalogDeploymentRouteMapping) => {
       if (!isRecord(route) || !hasOnly(route, ['routeId', 'path', 'locale']) || !text(route.routeId) || !text(route.path) ||
