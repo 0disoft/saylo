@@ -1,11 +1,12 @@
 import { parseArgs } from 'node:util';
 import { CatalogUsageError } from './catalog-cli-options.js';
 import { createCliCancellation } from './cli-cancellation.js';
+import { initFrameworks } from './init-presets.js';
 import { initFrameworkError, isInitFramework, planInit } from './init.js';
 import { applyInit } from './init-write.js';
 import { InitApplyError } from './init-error.js';
 
-const help = `Usage: saylo init [--framework vite|react|vue|sveltekit|astro] [--base-locale en] [--dry-run | --apply] [--json]
+const help = `Usage: saylo init [--framework ${initFrameworks.join('|')}] [--base-locale en] [--dry-run | --apply] [--json]
 
 Preview by default. --apply creates catalogs, types, a per-owner store factory,
 and connects a static ESM Vite config. Existing integration files are never replaced.
