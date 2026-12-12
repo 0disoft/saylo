@@ -4,10 +4,11 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildCheckFlags, checkCatalogBuild } from './catalog-build-check.js';
 import { parseDeploymentRequestConcurrency, parseDeploymentRouteConcurrency } from './catalog-deployment-audit.js';
-import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createCatalogDeploymentTargets, createFileCatalogPromotionStore,
+import { applyCatalogPromotion, applyCatalogRollout, applyCatalogTransition, collectFileCatalogStorageListing, createFileCatalogPromotionStore,
   planCatalogPromotion, planCatalogRetention, planCatalogRollback, planCatalogRollout, planCatalogRolloutRollback,
   planCatalogTransition, planCatalogTransitionRollback, readCatalogReleaseInventory, verifyCatalogDeployment } from './catalog-promotion.js';
-import type { CatalogDeploymentApp, CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
+import { readDeploymentMap } from './catalog-deployment-map.js';
+import type { CatalogPromotionProfile, CatalogPromotionVerificationOptions, CatalogTransitionIntent,
   CatalogTransitionOptions } from './catalog-promotion.js';
 import { readCatalogVerificationConcurrency } from './catalog-release-preflight.js';
 
@@ -123,29 +124,7 @@ async function createDeploymentTargets(args: readonly string[]) {
   }
   const filename = values['deployment-map'];
   if (!filename?.trim()) throw new TypeError('create-deployment-targets requires --deployment-map.');
-  const data = await readJson(filename) as { format?: unknown; apps?: unknown } | null;
-  if (data?.format !== 'saylo-catalog-deployment-map/v1' || Object.keys(data).length !== 2 || !Array.isArray(data.apps) || !data.apps.length)
-    throw new TypeError('Expected saylo-catalog-deployment-map/v1 with at least one app.');
-  const root = path.dirname(path.resolve(filename));
-  const apps = await Promise.all(data.apps.map(async (item: unknown) => {
-    const entry = item as Record<string, unknown> | null;
-    if (!entry || typeof entry.contract !== 'string' || !entry.contract.trim())
-      throw new TypeError('Each deployment app needs a contract file.');
-    const { routeCatalogScopesFile, routeRecommendations: recommendationsFile, ...app } = entry;
-    for (const file of [routeCatalogScopesFile, recommendationsFile]) {
-      if (file !== undefined && (typeof file !== 'string' || !file.trim()))
-        throw new TypeError('Scope and recommendation file references must be nonempty paths.');
-    }
-    if ('routeCatalogScopesDocument' in app) throw new TypeError('Use routeCatalogScopesFile to reference a scopes document.');
-    const [contract, routeRecommendations, routeCatalogScopesDocument] = await Promise.all([
-      readJson(path.resolve(root, entry.contract)),
-      typeof recommendationsFile === 'string' ? readJson(path.resolve(root, recommendationsFile)) : undefined,
-      typeof routeCatalogScopesFile === 'string' ? readJson(path.resolve(root, routeCatalogScopesFile)) : undefined,
-    ]);
-    return { ...app, contract, ...(recommendationsFile === undefined ? {} : { routeRecommendations }),
-      ...(routeCatalogScopesFile === undefined ? {} : { routeCatalogScopesDocument }) } as CatalogDeploymentApp;
-  }));
-  console.log(JSON.stringify(createCatalogDeploymentTargets(apps)));
+  console.log(JSON.stringify((await readDeploymentMap(filename)).targets));
 }
 
 async function createDeploymentBuild(args: readonly string[]) {

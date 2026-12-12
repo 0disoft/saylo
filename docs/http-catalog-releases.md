@@ -365,6 +365,27 @@ Keep the approved `saylo-route-catalog-scopes/v1` document with the build. Point
 
 Existing maps can supply inline `routeCatalogScopes` or use `"routeRecommendations": "route-recommendations.json"` to use the suggested scopes from [route analysis](../packages/vite/README.md#route-catalog-scopes--prefetch). Use this when the deployed build uses those scopes. Only mapped routes must be ready in the report. Generation rejects unknown route IDs, locales or namespaces and does not contact either origin. Run the verifier after deployment to check the actual response.
 
+### Bind route scopes to deployment approval
+
+Enable `emitRouteScopeEvidence: true` together with `emitCatalogRelease: true` and reviewed route scopes in Vite. For a separate SSR build, enable `build.emitAssets: true` so Vite retains the server asset. Keep each build's output in its own directory. Add these fields to each app in the map above, adjusting paths relative to the map.
+
+```json
+{
+  "routeScopeEvidenceFile": "client/saylo-catalogs/route-scope-evidence.json",
+  "ssrRouteScopeEvidenceFile": "server/saylo-catalogs/route-scope-evidence.ssr.json"
+}
+```
+
+Omit the server file for client-only checks. Use the emitted client contract and either reviewed inline scopes or a scopes file. Recommendations must first be reviewed and converted to explicit scopes. The generator compares each supplied `saylo-route-scope-evidence/v1` artifact with the contract, shared fallback and all effective routes, including routes without probes. Errors identify missing and added namespaces relative to the map. The contract digest covers compact JSON in emitted field order. The scope digest covers the base locale, normalized shared list and effective route lists. The v3 revision ID and generated target format stay unchanged.
+
+```sh
+npx --no-install saylo-catalog-release create-deployment-targets --deployment-map deployment-map.json > deployment-targets.json
+npx --no-install saylo-catalog-release verify-site-deployment --site https://example.org --build build.json --receipt applied.json --endpoints deployment-targets.json --deployment-map deployment-map.json --create-plan > plan.json
+npx --no-install saylo-catalog-release verify-site-deployment --site https://example.org --build build.json --receipt applied.json --endpoints deployment-targets.json --deployment-map deployment-map.json --plan plan.json
+```
+
+Review the plan between the last two commands. Supplying the map requires client evidence for every app and produces a `saylo-deployment-plan/v2` with SHA-256 hashes of the exact map, contracts, scope files and supplied evidence. Verification rebuilds the targets, checks the receipt and compares the plan before HTTP requests. Even whitespace edits require fresh approval. Matrix entries accept `deploymentMap` relative to the matrix. Without a map the site planner continues to produce v1 plans. Evidence records build configuration. Live probes still cover only the mapped requests.
+
 Node callers can pass the parsed JSON as `routeCatalogScopesDocument` alongside the contract to `createCatalogDeploymentTargets(apps)` from `@0disoft/saylo-vite/catalog-promotion`. The result uses the same `saylo-catalog-deployment-targets/v1` format as a manually written file.
 
 ### Generate evidence for a static build

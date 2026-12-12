@@ -12,7 +12,7 @@ const inputFormat = 'saylo-deployment-matrix/v1';
 const verificationFormat = 'saylo-deployment-verification-matrix/v1';
 const planningFormat = 'saylo-deployment-plan-matrix/v1';
 const requiredFiles = ['build', 'receipt', 'endpoints'];
-const optionalFiles = { previousBuild: 'previous-build', previousVerification: 'previous-verification', redirects: 'redirects' };
+const optionalFiles = { deploymentMap: 'deployment-map', previousBuild: 'previous-build', previousVerification: 'previous-verification', redirects: 'redirects' };
 const fields = new Set(['id', 'origin', 'plan', ...requiredFiles, ...Object.keys(optionalFiles),
   'ads', 'carryHtmlEvidence', 'routeConcurrency', 'requestConcurrency']);
 

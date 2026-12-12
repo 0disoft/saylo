@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readDeploymentMap } from '../catalog-deployment-map.js';
 import { describeCatalogDeployment } from '../catalog-deployment-evidence.js';
 import { readDeploymentBuild, readEvidence, scopeDeploymentBuild, sha256 } from './deployment-evidence.mjs';
 import { htmlEvidencePolicy, previousHtmlObservations } from './html-evidence.mjs';
@@ -48,11 +50,18 @@ export async function prepareDeploymentPlan(values, origin) {
     throw new Error('Moved or aliased URLs require --redirects with the approved route plan.');
 
   const catalog = describeCatalogDeployment(receipt.data, endpoints.data);
-  const evidence = { format: 'saylo-deployment-plan/v1',
+  const mapped = values['deployment-map'] === undefined ? undefined : await readDeploymentMap(values['deployment-map'], true);
+  if (mapped && !isDeepStrictEqual(mapped.targets, endpoints.data))
+    throw new Error('Deployment targets differ from the verified deployment map.');
+  if (mapped && receipt.data.format === 'saylo-catalog-promotion-receipt/v1' &&
+      mapped.promotionIds.some(id => id !== receipt.data.plan.contract))
+    throw new Error('Deployment map contract differs from the promotion receipt.');
+  const evidence = { format: mapped ? 'saylo-deployment-plan/v2' : 'saylo-deployment-plan/v1',
     site: { origin, ads: values.ads === true, mode: previous ? 'changed' : 'full',
       ...(carryHtmlEvidence ? { htmlEvidence: htmlEvidencePolicy } : {}) },
     catalog,
     artifacts: { buildSha256: build.sha256, receiptSha256: receipt.sha256, endpointsSha256: endpoints.sha256,
+      ...(mapped ? { routeScopeEvidence: mapped.artifacts } : {}),
       ...(previous ? { previousBuildSha256: previous.sha256, previousVerificationSha256: verification.sha256 } : {}),
       ...(redirects ? { redirectsSha256: redirects.sha256 } : {}),
     },

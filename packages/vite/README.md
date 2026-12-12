@@ -201,6 +201,8 @@ Stdout contains a `saylo-route-catalog-scopes/v1` document. The draft adds sugge
 
 Review the draft, resolve outstanding routes manually as needed, and save the approved file. In the Vite plugin options, set `routeCatalogScopesFile: 'route-scopes.json'` relative to the Vite root. The file's canonical `baseLocale` must match the project. Production builds validate its namespaces against the base catalogs. Choose one of the file or inline options. Both use the same virtual module and unmapped routes still use the shared list. Restart the dev server after editing the file. For [deployment verification](../../docs/http-catalog-releases.md#generate-ssr-verification-targets-from-build-contracts), keep the approved bytes with the build and reference that same file.
 
+To compare what was built with the reviewed scopes, enable `emitCatalogRelease: true` and `emitRouteScopeEvidence: true`. The client emits `saylo-catalogs/route-scope-evidence.json`. For SSR enable Vite's `build.emitAssets: true` and keep `saylo-catalogs/route-scope-evidence.ssr.json`. See [bind route scopes to deployment approval](../../docs/http-catalog-releases.md#bind-route-scopes-to-deployment-approval).
+
 ## HTTP catalog releases
 
 Set `emitCatalogRelease: true` to emit an app schema contract and seed HTTP release during production builds, then publish translation-only updates via `writeCatalogRelease()` and load pinned releases from `@0disoft/saylo-vite/http`. See [HTTP catalog releases](../../docs/http-catalog-releases.md).

@@ -5,7 +5,7 @@ import { readApprovedDeployment, rejectedDeploymentPlan, verifySiteDeployment } 
 import { siteOrigin } from './site-origin.mjs';
 
 const help = 'Usage: saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> ' +
-  '--receipt <file.json> --endpoints <file.json> [--ads] [--create-plan | --plan <file.json>] ' +
+  '--receipt <file.json> --endpoints <file.json> [--ads] [--deployment-map <file.json>] [--create-plan | --plan <file.json>] ' +
   '[--previous-build <file.json> --previous-verification <file.json> [--redirects <file.json>]] [--carry-html-evidence] ' +
   '[--verification-route-concurrency <1-32>] [--verification-request-concurrency <count>]';
 
@@ -20,7 +20,7 @@ export async function runSiteDeploymentCli(args, legacy) {
     ...(legacy ? {} : { site: { type: 'string' }, help: { type: 'boolean', short: 'h' } }),
     build: { type: 'string' }, receipt: { type: 'string' },
     endpoints: { type: 'string' }, ads: { type: 'boolean' }, 'create-plan': { type: 'boolean' }, plan: { type: 'string' },
-    'previous-build': { type: 'string' }, 'previous-verification': { type: 'string' }, redirects: { type: 'string' },
+    'deployment-map': { type: 'string' }, 'previous-build': { type: 'string' }, 'previous-verification': { type: 'string' }, redirects: { type: 'string' },
     'carry-html-evidence': { type: 'boolean' }, 'verification-route-concurrency': { type: 'string' },
     'verification-request-concurrency': { type: 'string' } } });
   if (values.help) {
@@ -34,7 +34,7 @@ export async function runSiteDeploymentCli(args, legacy) {
   if (values['carry-html-evidence'] && !values['create-plan'] && values.plan === undefined)
     throw new Error('--carry-html-evidence requires --create-plan or --plan.');
   if (!values['create-plan'] && values.plan === undefined &&
-      ['previous-build', 'previous-verification', 'redirects'].some(name => values[name] !== undefined))
+      ['deployment-map', 'previous-build', 'previous-verification', 'redirects'].some(name => values[name] !== undefined))
     throw new Error('Scoped deployment verification requires --create-plan or --plan.');
 
   const routeConcurrency = parseDeploymentRouteConcurrency(values['verification-route-concurrency']);

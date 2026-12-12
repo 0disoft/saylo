@@ -21,6 +21,7 @@ import { createAstFormatter } from './ast-formatter.js';
 import { readCheckLocales } from './complete-translations.js';
 import { validateBuildCatalogs } from './build-validation.js';
 import { writeViteConfigReport } from './config-report.js';
+import { createRouteScopeEvidence } from './route-scope-evidence.js';
 import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument, renderRouteCatalogScopes } from './route-catalog-scopes.js';
 import { buildReleaseAssets, createReleaseContract } from './catalog-release-build.js';
 import { selectMessageProject } from './catalog-contract-policy.js';
@@ -57,6 +58,10 @@ export default function saylo(options: SayloViteOptions): Plugin {
     throw new TypeError('Use either routeCatalogScopes or routeCatalogScopesFile.');
   const inlineScopes = readRouteCatalogScopes(options.routeCatalogScopes);
   let routeCatalogScopes = inlineScopes;
+  if (options.emitRouteScopeEvidence !== undefined && typeof options.emitRouteScopeEvidence !== 'boolean')
+    throw new TypeError('emitRouteScopeEvidence must be a boolean.');
+  if (options.emitRouteScopeEvidence && (!options.emitCatalogRelease || (!inlineScopes && !routeCatalogScopesFile)))
+    throw new TypeError('emitRouteScopeEvidence requires emitCatalogRelease and configured route catalog scopes.');
   let scopeFile: string | undefined;
   const maxCachedCatalogs = catalogCacheLimit(options.maxCachedCatalogs);
   if (options.compactCatalogs !== undefined && typeof options.compactCatalogs !== 'boolean') throw new TypeError('compactCatalogs must be a boolean.');
@@ -175,6 +180,8 @@ export default function saylo(options: SayloViteOptions): Plugin {
     releaseContract = production && options.emitCatalogRelease ? createReleaseContract(registry.manifest(), initialLocale,
       selectedKeys, options.requireCompleteTranslations === true, reviewedBuild, checkLocales,
       selectMessageProject(buildCatalogs!, baseLocale, projectRegistry)) : undefined;
+    if (releaseContract && options.emitRouteScopeEvidence && routeCatalogScopes)
+      assertRouteCatalogScopes(routeCatalogScopes, new Map(releaseContract.schemas.map(schema => [schema.namespace, schema])));
     chunks.clear();
     if (production) for (const meta of registry.manifest().catalogs) {
       if (meta.status === 'present') chunks.set(`${CHUNK}${encodeURIComponent(meta.key.locale)}/${encodeURIComponent(meta.key.namespace)}`,
@@ -324,7 +331,14 @@ export default function saylo(options: SayloViteOptions): Plugin {
         initialNamespaces: options.initialNamespaces, registry, chunks, catalogs: snapshot().catalogs, buildCatalogs });
     },
     generateBundle() {
-      if (!releaseContract || this.environment?.config.consumer === 'server') return;
+      if (!releaseContract) return;
+      const server = this.environment?.config.consumer === 'server';
+      if (options.emitRouteScopeEvidence && routeCatalogScopes) {
+        const evidence = createRouteScopeEvidence(releaseContract, routeCatalogScopes, server ? 'server' : 'client');
+        this.emitFile({ type: 'asset', fileName: server ? 'saylo-catalogs/route-scope-evidence.ssr.json'
+          : 'saylo-catalogs/route-scope-evidence.json', source: JSON.stringify(evidence) });
+      }
+      if (server) return;
       const release = buildReleaseAssets(buildCatalogs!, releaseContract, catalogReleaseFormat);
       this.emitFile({ type: 'asset', fileName: 'saylo-catalogs/contract.json', source: JSON.stringify(releaseContract) });
       for (const [file, source] of release.blobs) this.emitFile({ type: 'asset',

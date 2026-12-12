@@ -1,6 +1,6 @@
 export const ROUTE_CATALOG_SCOPES_FORMAT = 'saylo-route-catalog-scopes/v1';
 
-interface RouteCatalogScopes<T = readonly string[]> {
+export interface RouteCatalogScopes<T = readonly string[]> {
   readonly shared: readonly string[];
   readonly routes: ReadonlyMap<string, T>;
 }

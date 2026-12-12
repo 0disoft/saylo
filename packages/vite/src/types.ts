@@ -41,6 +41,8 @@ export interface SayloViteOptions {
   readonly maxCachedCatalogs?: number;
   /** Emit an app contract and a seed HTTP release in production client output. Defaults to false. */
   readonly emitCatalogRelease?: boolean;
+  /** Emit normalized route scopes bound to this build's catalog contract. */
+  readonly emitRouteScopeEvidence?: boolean;
   /** Format for emitted HTTP releases. Defaults to v1. */
   readonly catalogReleaseFormat?: CatalogReleaseFormat;
   /** Build-only exact namespace:messageId list. Undefined keeps all messages; [] keeps none. */

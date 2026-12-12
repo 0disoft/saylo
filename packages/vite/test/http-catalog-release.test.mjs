@@ -41,9 +41,9 @@ async function fixture(t, extra = {}) {
   await save('ko', 'help', { label: 'A fallback' });
   const entry = path.join(root, 'entry.mjs');
   await writeFile(entry, "export const keys = ['demo:headline', 'help:label'];");
-  const config = (emitCatalogRelease, catalogReleaseFormat) => build({ root, configFile: false, logLevel: 'silent',
+  const config = (emitCatalogRelease, catalogReleaseFormat, server = false) => build({ root, configFile: false, logLevel: 'silent',
     plugins: [saylo({ localesDir: 'locales', baseLocale: 'ko', initialLocale: 'en', emitCatalogRelease,
-      catalogReleaseFormat, includeKeys: { from: ['entry.mjs'] }, ...extra })], build: { write: false, lib: { entry, formats: ['es'] } } });
+      catalogReleaseFormat, includeKeys: { from: ['entry.mjs'] }, ...extra })], build: { write: false, ...(server && { ssr: entry, emitAssets: true }), lib: { entry, formats: ['es'] } } });
   const assets = output => [output].flat().flatMap(result => result.output.filter(asset => asset.type === 'asset'));
   const emitted = assets(await config(true));
   const contract = JSON.parse(emitted.find(asset => asset.fileName === 'saylo-catalogs/contract.json').source);
@@ -1252,6 +1252,82 @@ async function listenOnLoopback(t, handle) {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return 'http://127.0.0.1:' + server.address().port + '/';
 }
+
+test('route scope evidence binds real client and SSR builds to targets and offline approval', async t => {
+  const { prepareDeploymentPlan } = await import('../dist/site-deployment/deployment-plan.mjs');
+  const { readApprovedDeployment } = await import('../dist/site-deployment/deployment-verification.mjs');
+  const { getPromotionContractId } = await import('../dist/catalog-contract-id.js');
+  const scopes = { shared: ['demo'], routes: { '/about': ['help', 'demo'] } };
+  assert.throws(() => saylo({ baseLocale: 'ko', localesDir: 'locales', emitRouteScopeEvidence: true }), /requires emitCatalogRelease/);
+  const f = await fixture(t, { routeCatalogScopes: scopes, emitRouteScopeEvidence: true });
+  const client = f.assets(await f.config(true, 'v3'));
+  const server = f.assets(await f.config(true, 'v3', true));
+  const asset = (assets, name) => JSON.parse(assets.find(item => item.fileName === 'saylo-catalogs/' + name).source);
+  const evidence = asset(client, 'route-scope-evidence.json');
+  const ssr = asset(server, 'route-scope-evidence.ssr.json');
+  assert.equal(evidence.consumer, 'client');
+  assert.equal(evidence.contractSha256, hash(JSON.stringify(f.contract)));
+  assert.deepEqual(evidence.routes, { '/about': ['demo', 'help'] });
+  assert.deepEqual(ssr, { ...evidence, consumer: 'server' });
+  assert.ok(!server.some(item => item.fileName === 'saylo-catalogs/contract.json'));
+
+  const site = 'https://shop.example.test';
+  const file = name => path.join(f.root, name + '.json');
+  const save = (name, data) => writeFile(file(name), JSON.stringify(data));
+  const app = { id: 'shop', origin: site, pointerUrl: origin + 'current.json', releaseFormat: 'v3',
+    contract: 'contract.json', routeScopeEvidenceFile: 'client.json', ssrRouteScopeEvidenceFile: 'server.json',
+    routeCatalogScopesFile: 'scopes.json', routes: [{ routeId: '/about', path: '/boot' }] };
+  const manifest = 'releases/' + 'c'.repeat(64) + '/manifest.json';
+  await Promise.all([
+    save('contract', f.contract), save('client', evidence), save('server', ssr),
+    save('scopes', { format: 'saylo-route-catalog-scopes/v1', baseLocale: 'ko', ...scopes }),
+    save('deployment-map', { format: 'saylo-catalog-deployment-map/v1', apps: [app] }),
+    save('build', { format: 'saylo-deployment-build/v1', routeIndex: { format: 'saylo-route-index/v1', origin: site,
+      pages: [{ kind: 'home', locale: 'en', url: site + '/', alternates: [], htmlSha256: 'a'.repeat(64) }] },
+      publication: { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] } }),
+    save('receipt', { format: 'saylo-catalog-promotion-receipt/v1',
+      plan: { format: 'saylo-catalog-promotion/v1', store: 'fixture', expected: { manifest: null, revision: null },
+        manifest, contract: getPromotionContractId(f.contract) }, current: { manifest, revision: 'applied' } }),
+  ]);
+  const cli = fileURLToPath(new URL('../dist/catalog-promotion-cli.js', import.meta.url));
+  const result = await promisify(execFile)(process.execPath, [cli, 'create-deployment-targets', '--deployment-map', file('deployment-map')]);
+  const targets = JSON.parse(result.stdout);
+  assert.equal(targets.targets[0].contractId, getCatalogRevisionContractId(f.contract));
+  assert.deepEqual(targets.targets[0].routes[0].namespaces, ['demo', 'help']);
+  await save('endpoints', targets);
+  const values = Object.fromEntries(['build', 'receipt', 'endpoints', 'deployment-map', 'plan'].map(name => [name, file(name)]));
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected request'); });
+  const { plan } = await prepareDeploymentPlan(values, site);
+  assert.equal(plan.format, 'saylo-deployment-plan/v2');
+  assert.equal(plan.artifacts.routeScopeEvidence.apps[0].serverSha256, hash(JSON.stringify(ssr)));
+  const run = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, [cli, ...args])).stdout);
+  const flags = ['--site', site, '--build', values.build, '--receipt', values.receipt,
+    '--endpoints', values.endpoints, '--deployment-map', values['deployment-map']];
+  assert.deepEqual(await run('verify-site-deployment', ...flags, '--create-plan'), plan);
+  await save('matrix', { format: 'saylo-deployment-matrix/v1', sites: [{ id: 'shop', origin: site,
+    build: 'build.json', receipt: 'receipt.json', endpoints: 'endpoints.json', deploymentMap: 'deployment-map.json' }] });
+  const matrix = await run('plan-site-deployments', '--matrix', file('matrix'));
+  assert.deepEqual(matrix.sites[0].plan, plan);
+  await save('plan', plan);
+  const verify = () => readApprovedDeployment(values, site);
+  await assert.rejects(readApprovedDeployment({ ...values, 'deployment-map': undefined }, site), /differ from the approved plan/);
+  assert.deepEqual((await verify()).plan, plan);
+  await fs.appendFile(file('server'), ' ');
+  await assert.rejects(verify(), /differ from the approved plan/);
+  await save('server', evidence);
+  await assert.rejects(verify(), /consumer/);
+  await save('server', { ...ssr, routes: { '/about': ['other'] } });
+  await assert.rejects(verify(), /server.*about missing \["help"\], added \["other"\]/);
+  await save('server', { ...ssr, scopeSha256: '0'.repeat(64) });
+  await assert.rejects(verify(), /invalid digest/);
+  await save('server', { ...ssr, contractSha256: '0'.repeat(64) });
+  await assert.rejects(verify(), /build contract/);
+  await save('server', ssr);
+  targets.targets[0].routes[0].namespaces = ['demo'];
+  await save('endpoints', targets);
+  await assert.rejects(verify(), /targets differ/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 test('deployment target generation maps configured scopes and ready source recommendations into the existing format', async t => {
   const f = await fixture(t);
