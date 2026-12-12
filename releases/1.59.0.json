@@ -1,0 +1,38 @@
+[
+  {
+    "name": "@0disoft/saylo-core",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-core-1.59.0.tgz",
+    "integrity": "sha512-5Ywqnjji2HEMpkF/SlhTki67IfAqi6zCojesoFiRS4+//cAnUyNYfpHN06hbAo5X9T3wShQafkY0IwALYNY/sg=="
+  },
+  {
+    "name": "@0disoft/saylo-react",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-react-1.59.0.tgz",
+    "integrity": "sha512-XsEBKauASAi0fUO7hXS2Plfz82qtsZ30Fp3YYfPM+yzm8+iyTjZvVnBEOKLZ0pV5OCF9iDskp0Ytwli2y3x8tg=="
+  },
+  {
+    "name": "@0disoft/saylo-svelte",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-svelte-1.59.0.tgz",
+    "integrity": "sha512-ws+7nCAbBvHJWtBcuWWvE0PdU5B+HaBxVR/hCJ+20NMHKYnVf3bo6Xy7g5gkHH/OLkAm1fWpFEbgdHcGxzHT0A=="
+  },
+  {
+    "name": "@0disoft/saylo-vue",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-vue-1.59.0.tgz",
+    "integrity": "sha512-EfT+1fHpKYFczNANPm+vCN9DvzPG8QU0GOofKMjC+iu8EChR8GrmkvuLSYTZ35XJcHl2iZEk/29Y4/EvUxRd/w=="
+  },
+  {
+    "name": "@0disoft/saylo-typegen",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-typegen-1.59.0.tgz",
+    "integrity": "sha512-AL3Sw4Vrjd1nFMihfgpyEMFkKG9H4AaRG/3dxT55cycEBALxZ+LD5rzre/nyBVqnyxoExbDwy4huuz6HFyelsw=="
+  },
+  {
+    "name": "@0disoft/saylo-vite",
+    "version": "1.59.0",
+    "filename": "0disoft-saylo-vite-1.59.0.tgz",
+    "integrity": "sha512-Rd8blbMkcoxkoGzGuY+kQPEAT5x83Xj57okD80Q21YZcPdZpcUkuopE4tzBCy8MDCrF6girUg1s58FcgR/FjWA=="
+  }
+]
