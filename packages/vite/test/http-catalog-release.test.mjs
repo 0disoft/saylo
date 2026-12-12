@@ -81,6 +81,35 @@ test('opt-in Vite assets and standalone releases enforce the resolved app key an
   await assert.rejects(f.publish(), { code: 'CATALOG_CONTRACT' });
 });
 
+test('republication retains the rename and verification errors and permits a clean retry', async t => {
+  const f = await fixture(t);
+  const release = await f.publish();
+  const directory = path.join(f.root, 'publish', 'releases');
+  const manifest = path.join(f.root, 'publish', release.manifestPath);
+  const original = fs.readFile;
+  const failure = Object.assign(new Error('fixture read failed'), { code: 'EIO' });
+  const mock = t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (file === manifest) throw failure;
+    return original(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.publish(), error => {
+      assert.ok(error instanceof AggregateError);
+      assert.match(error.message, /manifest\.json.*fixture read failed/);
+      assert.equal(error.cause.syscall, 'rename');
+      assert.deepEqual(error.errors, [error.cause, failure]);
+      return true;
+    });
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(directory), [release.releaseId]);
+  assert.equal(hash(await readFile(manifest)), release.releaseId);
+  assert.deepEqual(await f.publish(), release);
+});
+
 test('release inventory lists the upload set and compares immutable paths without reading pair bodies or the pointer', async t => {
   const f = await fixture(t);
   const output = path.join(f.root, 'publish');

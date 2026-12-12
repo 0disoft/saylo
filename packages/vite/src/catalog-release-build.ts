@@ -281,7 +281,11 @@ async function publishRelease(output: string, release: ReturnType<typeof buildRe
     catch (cause) {
       // Publishing the same immutable release is idempotent, including concurrent writers.
       for (const [file, contents] of release.blobs) {
-        const saved = await readFile(path.join(destination, file), 'utf8').catch(() => undefined);
+        const saved = await readFile(path.join(destination, file), 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined;
+          throw new AggregateError([cause, error],
+            `Unable to publish immutable catalog release ${release.releaseId}. Failed to verify ${file}: ${error.message}`, { cause });
+        });
         if (saved !== contents) throw new Error(`Unable to publish immutable catalog release ${release.releaseId}.`, { cause });
       }
     }
