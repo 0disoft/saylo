@@ -21,11 +21,16 @@ export function verifyRouteScopeEvidence(value: unknown, contract: CatalogReleas
     throw new TypeError(`${label} requires ${expected.format} for that consumer.`);
   if (input.contractSha256 !== expected.contractSha256 || input.baseLocale !== expected.baseLocale)
     throw new Error(`${label} differs from the build contract.`);
+  // The expected document already contains normalized scopes and both recomputed digests.
+  if (isDeepStrictEqual(input, expected)) return;
   const built = readRouteCatalogScopes({ shared: input.shared, routes: input.routes })!;
   const changes: string[] = [];
   function compare(id: string, wanted: readonly string[] = [], actual: readonly string[] = []) {
-    const missing = wanted.filter(name => !actual.includes(name));
-    const added = actual.filter(name => !wanted.includes(name));
+    if (wanted.length === actual.length && wanted.every((name, index) => name === actual[index])) return;
+    const actualNames = new Set(actual);
+    const wantedNames = new Set(wanted);
+    const missing = wanted.filter(name => !actualNames.has(name));
+    const added = actual.filter(name => !wantedNames.has(name));
     if (missing.length || added.length)
       changes.push(`${id} missing ${JSON.stringify(missing)}, added ${JSON.stringify(added)}`);
   }
@@ -36,5 +41,5 @@ export function verifyRouteScopeEvidence(value: unknown, contract: CatalogReleas
     compare(id, scopes.routes.get(id), built.routes.get(id));
   }
   if (changes.length) throw new Error(`${label} differs from the map: ${changes.join('; ')}.`);
-  if (!isDeepStrictEqual(input, expected)) throw new Error(`${label} has an invalid digest or noncanonical fields.`);
+  throw new Error(`${label} has an invalid digest or noncanonical fields.`);
 }
