@@ -4,7 +4,7 @@ import { SHA256 } from './catalog-release-layout.js';
 import { CONTRACT_FORMAT, readCatalogReleaseFormat } from './catalog-release.js';
 import type { CatalogReleaseContract, CatalogReleaseFormat } from './catalog-release.js';
 import type { RouteCatalogAnalysisReport } from './route-catalog-analysis.js';
-import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument } from './route-catalog-scopes.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, readRouteCatalogScopesDocument, resolveRouteScope } from './route-catalog-scopes.js';
 import type { RouteCatalogScopesDocument, RouteCatalogScopesOptions } from './types.js';
 
 const format = 'saylo-catalog-deployment-targets/v1';
@@ -129,9 +129,9 @@ function collectScopes(app: CatalogDeploymentApp) {
   if (app.routeCatalogScopesDocument !== undefined) {
     const scopes = readRouteCatalogScopesDocument(app.routeCatalogScopesDocument, app.contract.baseLocale);
     assertRouteCatalogScopes(scopes, new Map(app.contract.schemas.map(schema => [schema.namespace, schema])));
-    return new Map(scopes.routes);
+    return scopes;
   }
-  if (app.routeCatalogScopes !== undefined) return new Map(readRouteCatalogScopes(app.routeCatalogScopes)!.routes);
+  if (app.routeCatalogScopes !== undefined) return readRouteCatalogScopes(app.routeCatalogScopes)!;
   const report = app.routeRecommendations;
   if (!isRecord(report) || report.format !== 'saylo-route-catalog-recommendations/v1' ||
       report.baseLocale !== app.contract.baseLocale || !Array.isArray(report.routes))
@@ -147,7 +147,7 @@ function collectScopes(app: CatalogDeploymentApp) {
       throw new TypeError('Invalid ready route recommendation.');
     scopes.set(route.routeId, suggestedNamespaces);
   }
-  return scopes;
+  return { shared: [], routes: scopes };
 }
 
 /** Compose the existing verifier's input without contacting either origin. */
@@ -175,8 +175,8 @@ export function createCatalogDeploymentTargets(apps: readonly CatalogDeploymentA
       if (url.origin !== origin.origin) throw new TypeError('Route URL must stay on the app origin.');
       const locale = route.locale === undefined ? contract.initialLocale : route.locale;
       if (!contract.locales.includes(locale)) throw new RangeError(`Route ${routeId} has a locale absent from the app contract.`);
-      if (!scopes.has(routeId)) throw new RangeError(`Route ${routeId} has no explicit catalog scope.`);
-      const namespaces = scopes.get(routeId);
+      const { source, namespaces } = resolveRouteScope(scopes, routeId);
+      if (source === 'shared' || source === 'unconfigured') throw new RangeError(`Route ${routeId} has no explicit catalog scope.`);
       if (!namespaces) throw new RangeError(`Route ${routeId} needs review before it can be used as a deployment target.`);
       if (!Array.from(namespaces).every(name => available.has(name)))
         throw new RangeError(`Route ${routeId} references namespaces absent from the app contract.`);

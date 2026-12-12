@@ -167,6 +167,14 @@ Resolve entry paths against the project root and include them in the `--from` sc
 
 The JSON report groups evidence by namespace with source locations. A `ready` route suggests observed namespaces plus any supplied `configuredScopes` for that route. A route with unresolved imports, an opaque source or uncertain keys reports `needs-review` and omits `suggestedNamespaces`, even when global `--dynamic-key` declarations are present. Shared entries can affect every route. Exit code 1 indicates that at least one route needs review. Exit code 2 indicates a command or input error.
 
+To investigate one exact runtime route ID, run:
+
+```sh
+npx --no-install saylo-key-usage --from src --route-entries route-entries.json --explain-route /checkout
+```
+
+The `saylo-route-catalog-explanation/v1` JSON shows the configured scope source (`explicit`, `shared` fallback or `unconfigured`), shared and directly declared namespaces, and observed namespaces with file and line evidence. A namespace can appear in more than one list. The effective `configuredNamespaces` includes shared names when configured. Only a ready route includes `suggestedNamespaces`. Exit code 1 means the selected route needs review. An unknown ID or combining this option with `--emit-route-scopes` exits with code 2. Use the full report to check all routes.
+
 The CLI and its Node API, `inspectRouteCatalogScopes`, only read inputs. To draft a reusable scope file, run:
 
 ```sh

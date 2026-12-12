@@ -132,6 +132,59 @@ test('route analysis follows explicit entries, aliases, side effects, reexports 
   assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'routes.json'), 'utf8')), routeEntries);
 });
 
+test('explanations distinguish configured, shared and observed names and isolate route diagnostics', async t => {
+  const f = await fixture(t);
+  await f.write('locales/en/manual.json', '{"title":"Manual"}');
+  await f.write('src/ready.ts', "store.t('common:title');");
+  const entries = { format: 'saylo-route-catalog-entries/v1',
+    routes: { '/ready': ['src/ready.ts'], '/dynamic': ['src/view.ts'], '/empty': ['src/ready.ts'] },
+    configuredScopes: { shared: ['manual'], routes: { '/ready': ['manual', 'common'], '/empty': [] } } };
+  await f.write('routes.json', JSON.stringify(entries));
+  const args = ['--from', 'src', '--alias', '@app=src', '--route-entries', 'routes.json'];
+  const explain = (id, status) => {
+    const result = f.run([...args, '--explain-route', id]);
+    assert.equal(result.status, status, result.stderr || result.stdout);
+    assert.equal(result.stderr, '');
+    return JSON.parse(result.stdout);
+  };
+  const ready = explain('/ready', 0);
+  assert.equal(ready.format, 'saylo-route-catalog-explanation/v1');
+  assert.equal(ready.baseLocale, 'en');
+  assert.equal(ready.routeId, '/ready');
+  assert.equal(ready.scopeSource, 'explicit');
+  assert.deepEqual(ready.sharedNamespaces, ['manual']);
+  assert.deepEqual(ready.declaredNamespaces, ['common', 'manual']);
+  assert.deepEqual(ready.observedNamespaces, ['common']);
+  assert.deepEqual(ready.suggestedNamespaces, ['common', 'manual']);
+  assert.equal(ready.evidence[0].usages[0].file, 'src/ready.ts');
+  assert.equal(ready.evidence[0].usages[0].line, 1);
+  assert.equal(explain('/empty', 0).scopeSource, 'explicit');
+  const dynamic = explain('/dynamic', 1);
+  assert.equal(dynamic.scopeSource, 'shared');
+  assert.deepEqual(dynamic.configuredNamespaces, ['manual']);
+  assert.deepEqual(dynamic.declaredNamespaces, []);
+  assert.equal(dynamic.status, 'needs-review');
+  assert.ok(dynamic.diagnostics.some(issue => issue.location?.file === 'src/view.ts' && issue.location.line === 3));
+  assert.ok(!Object.hasOwn(dynamic, 'suggestedNamespaces'));
+  assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'routes.json'), 'utf8')), entries);
+  await f.write('routes.json', JSON.stringify({ format: entries.format, routes: entries.routes }));
+  const unconfigured = explain('/ready', 0);
+  assert.equal(unconfigured.scopeSource, 'unconfigured');
+  assert.ok(!Object.hasOwn(unconfigured, 'configuredNamespaces'));
+  assert.deepEqual(unconfigured.suggestedNamespaces, ['common']);
+  for (const flags of [
+    ['--from', 'src', '--explain-route', '/ready'],
+    [...args, '--explain-route', 'constructor'],
+    [...args, '--explain-route', ' '],
+    [...args, '--explain-route', '/ready', '--emit-route-scopes'],
+  ]) {
+    const result = f.run(flags);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /--explain-route|Unknown route ID/);
+  }
+});
+
 test('route analysis withholds only scopes affected by unresolved modules, dynamic loaders or uncertain keys', async t => {
   const f = await fixture(t);
   await f.write('src/ready.ts', "store.t('common:title');");

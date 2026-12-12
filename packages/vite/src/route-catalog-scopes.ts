@@ -1,8 +1,8 @@
 export const ROUTE_CATALOG_SCOPES_FORMAT = 'saylo-route-catalog-scopes/v1';
 
-interface RouteCatalogScopes {
+interface RouteCatalogScopes<T = readonly string[]> {
   readonly shared: readonly string[];
-  readonly routes: readonly (readonly [string, readonly string[]])[];
+  readonly routes: ReadonlyMap<string, T>;
 }
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -27,7 +27,16 @@ export function readRouteCatalogScopes(value: unknown): RouteCatalogScopes | und
     const local = namespaces(declared, `routeCatalogScopes.routes[${JSON.stringify(id)}]`);
     return [id, [...new Set([...shared, ...local])].sort(ordered)] as const;
   });
-  return { shared, routes };
+  return { shared, routes: new Map(routes) };
+}
+
+// A recommendation awaiting review has a map entry but no usable namespace list.
+export function resolveRouteScope(scopes: RouteCatalogScopes<readonly string[] | undefined> | undefined, routeId: string) {
+  if (!scopes) return { source: 'unconfigured', namespaces: undefined } as const;
+  if (!scopes.routes.has(routeId)) return { source: 'shared', namespaces: scopes.shared } as const;
+  const names = scopes.routes.get(routeId);
+  if (names === undefined) return { source: 'needs-review', namespaces: undefined } as const;
+  return { source: 'explicit', namespaces: names } as const;
 }
 
 export function readRouteCatalogScopesDocument(value: unknown, baseLocale: string): RouteCatalogScopes {
@@ -40,7 +49,8 @@ export function readRouteCatalogScopesDocument(value: unknown, baseLocale: strin
 }
 
 export function assertRouteCatalogScopes(scopes: RouteCatalogScopes, available: ReadonlyMap<string, unknown>) {
-  const names = new Set([...scopes.shared, ...scopes.routes.flatMap(([, namespaces]) => namespaces)]);
+  const names = new Set(scopes.shared);
+  for (const route of scopes.routes.values()) for (const name of route) names.add(name);
   const missing = [...names].filter(name => !available.has(name)).sort(ordered);
   if (missing.length) throw new RangeError(`routeCatalogScopes references namespaces absent from the base catalogs: ${missing.map(name => JSON.stringify(name)).join(', ')}.`);
 }
@@ -49,7 +59,7 @@ export function renderRouteCatalogScopes(scopes: RouteCatalogScopes | undefined)
   if (!scopes) throw new Error('virtual:saylo/route-catalog-scopes requires the routeCatalogScopes or routeCatalogScopesFile plugin option.');
   const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   return `const shared = Object.freeze(${encode(scopes.shared)});
-const routes = new Map(${encode(scopes.routes)}.map(([id, scope]) => [id, Object.freeze(scope)]));
+const routes = new Map(${encode([...scopes.routes])}.map(([id, scope]) => [id, Object.freeze(scope)]));
 export function catalogNamespacesForRoute(routeId, availableNamespaces) {
   const declared = routes.get(routeId) ?? shared;
   if (availableNamespaces === undefined) return declared;

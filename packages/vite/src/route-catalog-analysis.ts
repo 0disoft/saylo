@@ -3,7 +3,7 @@ import path from 'node:path';
 import { findRelativeModule, moduleId, namespaceId } from './auto-key-modules.js';
 import { scanKeyUsage } from './key-usage.js';
 import type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions } from './key-usage.js';
-import { assertRouteCatalogScopes, readRouteCatalogScopes, ROUTE_CATALOG_SCOPES_FORMAT } from './route-catalog-scopes.js';
+import { assertRouteCatalogScopes, readRouteCatalogScopes, resolveRouteScope, ROUTE_CATALOG_SCOPES_FORMAT } from './route-catalog-scopes.js';
 import type { RouteCatalogScopesDocument, RouteCatalogScopesOptions } from './types.js';
 
 export interface RouteCatalogEntries {
@@ -118,6 +118,27 @@ export function createRouteCatalogScopesDocument(report: RouteCatalogAnalysisRep
 /** Analyze route scopes without executing source or changing the runtime route configuration. */
 export async function inspectRouteCatalogScopes(options: RouteCatalogAnalysisOptions): Promise<RouteCatalogAnalysisReport> {
   const entries = readRouteCatalogEntries(options.routeEntries);
+  return analyzeEntries(options, entries, readRouteCatalogScopes(entries.configuredScopes));
+}
+
+export async function explainRouteCatalogScope(options: KeyUsageOptions, entries: RouteCatalogEntries, routeId: string) {
+  if (!Object.hasOwn(entries.routes, routeId))
+    throw new RangeError(`Unknown route ID ${JSON.stringify(routeId)} in --route-entries.`);
+  const configured = readRouteCatalogScopes(entries.configuredScopes);
+  const selected = { ...entries, routes: { [routeId]: entries.routes[routeId]! } };
+  const report = await analyzeEntries(options, selected, configured);
+  const route = report.routes[0]!;
+  const { source: scopeSource } = resolveRouteScope(configured, routeId);
+  const declared = scopeSource === 'explicit' ? entries.configuredScopes!.routes[routeId]! : [];
+  return {
+    format: 'saylo-route-catalog-explanation/v1', baseLocale: report.baseLocale, ...route,
+    scopeSource, sharedNamespaces: configured?.shared ?? [], declaredNamespaces: [...declared].sort(),
+    observedNamespaces: route.evidence.map(item => item.namespace),
+  };
+}
+
+async function analyzeEntries(options: KeyUsageOptions, entries: RouteCatalogEntries,
+  configured: ReturnType<typeof readRouteCatalogScopes>): Promise<RouteCatalogAnalysisReport> {
   const { root, report, input, dependencies } = await scanKeyUsage(options, { collectModules: true });
   if (!dependencies) throw new Error('Route module facts were not collected.');
   const files = new Map(report.files.map(file => [moduleId(path.resolve(root, file)), file]));
@@ -154,10 +175,8 @@ export async function inspectRouteCatalogScopes(options: RouteCatalogAnalysisOpt
     }
   }
 
-  const configured = readRouteCatalogScopes(entries.configuredScopes);
   if (configured) assertRouteCatalogScopes(configured, new Map(input.files.flatMap(({ catalog }) =>
     catalog.locale === report.baseLocale ? [[catalog.namespace, true] as const] : [])));
-  const configuredRoutes = new Map(configured?.routes);
   const shared = new Set<string>();
   const sharedIssues = [...global];
   visitEntries(root, entries.shared ?? [], files, edges, shared, sharedIssues);
@@ -185,7 +204,7 @@ export async function inspectRouteCatalogScopes(options: RouteCatalogAnalysisOpt
     const evidence = [...namespaces].sort(([a], [b]) => compare(a, b)).map(([namespace, uses]) => ({ namespace,
       usages: uses.sort((a, b) => compareLocation(a, b) || compare(a.key, b.key) || compare(a.kind, b.kind)) }));
     diagnostics.sort((a, b) => compareLocation(a.location, b.location) || compare(a.code, b.code) || compare(a.message, b.message));
-    const configuredNamespaces = configuredRoutes.get(routeId) ?? configured?.shared;
+    const configuredNamespaces = resolveRouteScope(configured, routeId).namespaces;
     return { routeId, status: diagnostics.length ? 'needs-review' : 'ready',
       files: [...seen].map(id => files.get(id)!).sort(), evidence, diagnostics,
       ...(configuredNamespaces === undefined ? {} : { configuredNamespaces }),

@@ -710,6 +710,10 @@ test('route scopes are shared by browser and server and reject missing base name
     const server = plugin.load.call({ environment: { name: 'ssr' } }, id);
     assert.equal(client, server);
     const { catalogNamespacesForRoute: scope } = await import('data:text/javascript,' + encodeURIComponent(client));
+    const { readRouteCatalogScopes, resolveRouteScope } = await import('../dist/route-catalog-scopes.js');
+    const normalized = readRouteCatalogScopes({ shared: ['shared'], routes: { '/details': ['details,extra', 'shared'] } });
+    for (const id of ['/details', 'constructor', '/unknown'])
+      assert.deepEqual(scope(id), resolveRouteScope(normalized, id).namespaces);
     assert.deepEqual(scope('/details'), ['details,extra', 'shared']);
     assert.deepEqual(scope('/details', ['shared']), ['shared']);
     assert.deepEqual(scope('/constructor'), ['shared']);

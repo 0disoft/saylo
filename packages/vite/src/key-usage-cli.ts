@@ -9,7 +9,7 @@ import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
 import type { KeyUsageOptions } from './key-usage.js';
 import { draftKeyRegistration, readRegistrationInput, registerKeys } from './key-registration.js';
-import { createRouteCatalogScopesDocument, inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
+import { createRouteCatalogScopesDocument, explainRouteCatalogScope, inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
 
 const help = `Usage: saylo-key-usage --from <path> [options]
 
@@ -22,6 +22,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
+  --explain-route <id>       Explain one exact route ID from --route-entries, including usage locations.
   --emit-route-scopes        Print a scope document for review. Requires --route-entries.
   --draft-registration      Generate a registration JSON array from JS/TS export const sayloMessages declarations.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
@@ -31,6 +32,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
 
 Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
 With --route-entries, stdout contains a saylo-route-catalog-recommendations/v1 report.
+With --explain-route, stdout contains saylo-route-catalog-explanation/v1. Only the selected route determines exit code 1.
 With --emit-route-scopes, stdout contains saylo-route-catalog-scopes/v1 and any blocking report goes to stderr.
 With --draft-registration, stdout contains the additions array and stderr contains any diagnostics.
 Exit codes: 0 complete report, 1 partial report with blocking diagnostics, 2 command or input error.`;
@@ -77,7 +79,7 @@ async function run() {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     astro: { type: 'boolean' },
-    'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' },
+    'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' }, 'explain-route': { type: 'string' },
     'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   } });
@@ -94,6 +96,12 @@ async function run() {
   if (values['expect-plan'] !== undefined && !values.apply) throw new TypeError('--expect-plan requires --apply.');
   const routeEntries = values['route-entries'];
   const emitRouteScopes = values['emit-route-scopes'];
+  const explainRoute = values['explain-route'];
+  if (explainRoute !== undefined) {
+    if (!explainRoute.trim()) throw new TypeError('--explain-route requires a nonempty route ID.');
+    if (routeEntries === undefined) throw new TypeError('--explain-route requires --route-entries.');
+    if (emitRouteScopes) throw new TypeError('Choose either --explain-route or --emit-route-scopes.');
+  }
   if (emitRouteScopes && routeEntries === undefined) throw new TypeError('--emit-route-scopes requires --route-entries.');
   if (routeEntries !== undefined && (!routeEntries.trim() || values['draft-registration'] || values.register !== undefined))
     throw new TypeError('--route-entries requires a JSON file and is separate from registration commands.');
@@ -124,6 +132,12 @@ async function run() {
   if (routeEntries !== undefined) {
     const source = await readFile(path.resolve(root, routeEntries), 'utf8');
     const entries = readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, '')));
+    if (explainRoute !== undefined) {
+      const explanation = await explainRouteCatalogScope(options, entries, explainRoute);
+      console.log(JSON.stringify(explanation, null, 2));
+      process.exitCode = explanation.status === 'needs-review' ? 1 : 0;
+      return;
+    }
     const report = await inspectRouteCatalogScopes({ ...options, routeEntries: entries });
     if (emitRouteScopes) {
       console.log(JSON.stringify(createRouteCatalogScopesDocument(report, entries.configuredScopes), null, 2));
