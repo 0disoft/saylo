@@ -234,6 +234,59 @@ test('request boot keeps revisions pinned and the opened namespace scope exact',
   assert.deepEqual(JSON.parse(changed).namespaces, ['<extension>', 'demo']);
 });
 
+test('warm SSR reuses the frozen directory index and still rejects invalid scopes and retired rows', async t => {
+  const { source } = fixture();
+  const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
+  let reads = 0;
+  const namespaces = new Proxy(Object.freeze(['help', 'demo']), {
+    get(target, key, receiver) {
+      if (key === '0' || key === '1') reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const manifest = source.readManifest();
+  const catalogs = manifest.catalogs.filter(row => row.key.namespace === 'demo');
+  const revision = { releaseId, contractId, namespaces, async openScope(names) {
+    return {
+      readManifest: () => ({ ...manifest, sessionId, availableNamespaces: names, catalogs }),
+      async loadCatalog(...args) { return { ...await source.loadCatalog(...args), sessionId }; },
+    };
+  } };
+  const create = (directory, initialNamespaces = ['demo']) =>
+    createRevisionI18n({ revision: { ...revision, namespaces: directory }, locale: 'en', initialNamespaces });
+  const warm = await create(namespaces);
+  t.after(() => warm.dispose());
+  reads = 0;
+  const next = await create(namespaces);
+  t.after(() => next.dispose());
+  assert.equal(reads, 0, 'A second request should not scan the frozen directory');
+  assert.equal(serializeRevisionBootSnapshot(next.getRevisionBootSnapshot()),
+    serializeRevisionBootSnapshot(warm.getRevisionBootSnapshot()));
+  for (const invalid of [['unknown'], ['demo', 'demo'], ['../demo']]) {
+    await assert.rejects(create(namespaces, invalid), RangeError);
+    await assert.rejects(next.setNamespaces(invalid), RangeError);
+    await assert.rejects(next.prefetchNamespaces(invalid), RangeError);
+  }
+  await assert.rejects(next.loadNamespace('unknown'), RangeError);
+
+  const mutable = ['demo', 'help'];
+  (await create(mutable)).dispose();
+  mutable[0] = 'other';
+  await assert.rejects(create(mutable), RangeError);
+  let last = 'help';
+  const custom = Object.freeze(Object.assign(['demo', 'help'], {
+    *[Symbol.iterator]() { yield 'demo'; yield last; },
+  }));
+  (await create(custom)).dispose();
+  last = 'other';
+  const changed = await create(custom);
+  t.after(() => changed.dispose());
+  assert.deepEqual(changed.getNamespaces(), ['demo', 'other']);
+
+  catalogs.push({ key: { locale: 'en', namespace: 'retired' }, status: 'missing', catalogVersion: 1 });
+  await assert.rejects(create(namespaces), { code: 'CATALOG_REVISION_SCOPE' });
+});
+
 test('a pre-aborted revision scope replacement leaves the pending selection intact', async t => {
   const { source } = fixture();
   const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;

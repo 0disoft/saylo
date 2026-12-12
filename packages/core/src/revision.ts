@@ -2,7 +2,7 @@ import { createBootSnapshot, decodeBootPayload, serializeBootSnapshot } from './
 import type { BootSnapshot } from './boot.js';
 import { createI18n } from './i18n.js';
 import { CatalogLoadError, I18nDisposedError } from './loading-errors.js';
-import { keyId, readManifest } from './loading-registry.js';
+import { keyId, manifestMembership, readManifest } from './loading-registry.js';
 import { createServerI18n } from './server.js';
 import type { ServerI18nOptions } from './server.js';
 import type { CatalogManifest, CatalogMetadata, CatalogSource, I18nRequestOptions, PrefetchingI18n } from './loading-types.js';
@@ -51,9 +51,14 @@ interface NamespaceDirectory {
 const directories = new WeakMap<readonly string[], NamespaceDirectory>();
 const arrayIterator = Array.prototype[Symbol.iterator];
 
-function namespaceDirectory(namespaces: readonly string[]): NamespaceDirectory {
+function cachedDirectory(namespaces: readonly string[]) {
   const cached = directories.get(namespaces);
-  if (cached && namespaces[Symbol.iterator] === arrayIterator) return cached;
+  return cached && namespaces[Symbol.iterator] === arrayIterator ? cached : undefined;
+}
+
+function namespaceDirectory(namespaces: readonly string[]): NamespaceDirectory {
+  const cached = cachedDirectory(namespaces);
+  if (cached) return cached;
   const names = Object.freeze(requestedScope(namespaces, namespaces));
   const directory = { names, members: new Set(names) };
   directories.set(names, directory);
@@ -92,12 +97,19 @@ export function decodeRevisionBootSnapshot(input: string): RevisionBootSnapshot 
   }
 }
 
+function withinDirectory(scope: readonly string[], available: readonly string[]) {
+  // Preserve live membership checks for mutable directories and custom implementations.
+  const cached = cachedDirectory(available);
+  if (cached && available.includes === Array.prototype.includes)
+    return scope.every(name => cached.members.has(name));
+  return scope.every(name => available.includes(name));
+}
+
 function requestedScope(namespaces: readonly string[], available: readonly string[]) {
   const scope = [...namespaces].sort();
   if (scope.some(name => typeof name !== 'string' || !name || name === '.' || name === '..' || /[:/\\\x00-\x1f]/.test(name)))
     throw new RangeError('Invalid revision namespace.');
-  // A directory used as its own scope still needs syntax and uniqueness checks.
-  if (new Set(scope).size !== scope.length || (namespaces !== available && scope.some(name => !available.includes(name))))
+  if (new Set(scope).size !== scope.length || (namespaces !== available && !withinDirectory(scope, available)))
     throw new RangeError('Revision scope must contain unique namespaces from the pinned app contract.');
   return scope;
 }
@@ -108,7 +120,8 @@ export function hydrateRevisionI18n<S extends Schema = Schema>(
 ): RevisionI18n<S> {
   if (boot.format !== bootFormat || boot.releaseId !== revision.releaseId || boot.contractId !== revision.contractId) throw badBoot();
   const { snapshot } = revisionBoot(boot.releaseId, boot.contractId, boot.snapshot, boot.namespaces);
-  if (!same([...revision.namespaces].sort(), boot.namespaces)) throw badBoot();
+  const available = revision.namespaces;
+  if (!same(cachedDirectory(available)?.names ?? [...available].sort(), boot.namespaces)) throw badBoot();
   const initial = requestedScope(snapshot.loadedNamespaces, revision.namespaces);
   if (!initial.length) throw badBoot();
   const scope = createScope(revision, snapshot.manifest, undefined, options.signal);
@@ -130,8 +143,10 @@ export async function createRevisionI18n<S extends Schema = Schema>(options: Opt
 
 function readScope(revision: CatalogRevision, source: CatalogSource, names: readonly string[]) {
   const manifest = readManifest(source.readManifest());
+  // readManifest validates present rows, but missing rows can refer to retired namespaces.
+  const members = manifestMembership(manifest).namespaces;
   if (manifest.sessionId !== revision.releaseId + ':' + revision.contractId || !same(manifest.availableNamespaces, names) ||
-      manifest.catalogs.some(row => !names.includes(row.key.namespace))) {
+      manifest.catalogs.some(row => row.status === 'missing' && !members.has(row.key.namespace))) {
     throw new CatalogLoadError('CATALOG_REVISION_SCOPE', 'Catalog source returned a different revision or namespace scope.');
   }
   return manifest;

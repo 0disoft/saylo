@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { Agent, createServer, get } from 'node:http';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -9,6 +10,7 @@ import { createActivationFixture } from './http-catalog-activation-fixture.mjs';
 
 assert.ok(global.gc, 'Run this benchmark with node --expose-gc.');
 const { values } = parseArgs({ options: {
+  'scope-size': { type: 'string' },
   namespaces: { type: 'string', default: '1024' }, samples: { type: 'string', default: '400' },
 } });
 function integer(value, min, max) {
@@ -19,8 +21,13 @@ function integer(value, min, max) {
 }
 const namespaces = integer(values.namespaces, 16, 4096);
 const samples = integer(values.samples, 100, 10000);
+const width = integer(values['scope-size'] ?? '2', 1, namespaces);
 const fixture = createActivationFixture('v3', { namespaces, messagesPerCatalog: 4 }).release();
-const scopes = Array.from({ length: 8 }, (_, index) => [`section-${index}`, `section-${index + 8}`].sort());
+// Keep the original two-name fixture by default. Explicit widths sample across the directory.
+const scopes = Array.from({ length: 8 }, (_, route) => Array.from({ length: width }, (_, i) => {
+  const offset = values['scope-size'] === undefined ? i * 8 : Math.floor(i * namespaces / width);
+  return 'section-' + ((route + offset) % namespaces);
+}).sort());
 const origin = 'https://catalog.test/';
 const manifestUrl = new URL(fixture.manifestPath, origin);
 let artifactReads = 0;
@@ -44,11 +51,21 @@ const { catalogSource, catalogRevision: revision } = await openHttpCatalogReleas
 const releaseOpenMs = performance.now() - start;
 const openedHeap = await retainedHeap();
 
+const validationTimes = [];
+const measuredRevision = { ...revision, openScope(names, signal) {
+  validationTimes.push(performance.now() - validationStart);
+  return revision.openScope(names, signal);
+} };
+let validationStart;
 const server = createServer(async (request, response) => {
   const route = Number(request.url.slice(1));
   const scope = scopes[route];
   try {
-    const prepared = await prepareRequestI18n({ catalogSource, revision, locale: 'fr', catalogNamespacesForRoute: () => scope });
+    const prepared = await prepareRequestI18n({ catalogSource, revision: measuredRevision, locale: 'fr',
+      catalogNamespacesForRoute() {
+        validationStart = performance.now();
+        return scope;
+      } });
     try {
       response.end(JSON.stringify({ text: prepared.instance.t(scope[0] + ':key0', { name: 'Benchmark' }), boot: prepared.boot }));
     } finally { prepared.dispose(); }
@@ -75,6 +92,7 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = new URL(`http://127.0.0.1:${server.address().port}/`);
+  const expected = new Map();
   for (let i = 0; i < 64; i++) {
     const route = i % scopes.length;
     await revision.openScope(scopes[route]);
@@ -83,7 +101,9 @@ try {
     const { text, boot } = JSON.parse(reply.body);
     assert.equal(text, `fr ${scopes[route][0]} 0 • Original for Benchmark`);
     assert.deepEqual(JSON.parse(boot).snapshot.manifest.availableNamespaces, scopes[route]);
+    expected.set(route, reply.body);
   }
+  validationTimes.length = 0;
   const warmHeap = await retainedHeap();
   const warmReads = artifactReads;
   const scopeTimes = [], responseTimes = [];
@@ -91,17 +111,21 @@ try {
     const route = i % scopes.length;
     const scopeStart = performance.now();
     const scope = await revision.openScope(scopes[route]);
-    assert.equal(scope.readManifest().catalogs.length, 8);
+    assert.equal(scope.readManifest().catalogs.length, width * 4);
     scopeTimes.push(performance.now() - scopeStart);
     const requestStart = performance.now();
     const reply = await request(base, route);
     responseTimes.push(performance.now() - requestStart);
     assert.equal(reply.status, 200, reply.body);
+    assert.equal(reply.body, expected.get(route));
   }
+  assert.equal(validationTimes.length, samples);
   assert.equal(artifactReads, warmReads, 'Warm requests must reuse the available artifacts.');
   const finalHeap = await retainedHeap();
   console.log(JSON.stringify({ node: process.version, platform: process.platform, namespaces, catalogs: namespaces * 4,
     routes: scopes.length, namespacesPerRoute: scopes[0].length, samples, releaseOpenMs, scope: summary(scopeTimes),
+    validation: summary(validationTimes),
+    responseSha256: createHash('sha256').update(JSON.stringify([...expected.values()])).digest('hex'),
     response: summary(responseTimes), heapKiB: { releaseOpen: (openedHeap - initialHeap) / 1024,
       warmBeforeSampling: (warmHeap - initialHeap) / 1024, retainedAfterSampling: (finalHeap - initialHeap) / 1024 },
     artifactReadsDuringSampling: artifactReads - warmReads,
