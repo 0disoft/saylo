@@ -147,6 +147,22 @@ saylo({
 
 Import `catalogNamespacesForRoute` from `virtual:saylo/route-catalog-scopes` to align SSR (`createRequestI18n`), client navigation (`setNamespaces`), and hover/focus prefetch (`prefetchNamespaces`).
 
+For standard SvelteKit projects, generate an entry draft from filenames before reviewing catalog usage:
+
+```sh
+npx --no-install saylo-key-usage --from src --discover-routes sveltekit --emit-route-entries > entries.draft.json
+```
+
+Review the draft and save your approved copy as `route-entries.json`. Compare it with the current tree in CI:
+
+```sh
+npx --no-install saylo-key-usage --from src --discover-routes sveltekit --route-entries route-entries.json
+```
+
+Discovery requires a single `--from src` and uses `src/routes` under the project root. It reads directory entries without executing project configuration. It keeps group and parameter names in route IDs, collects page components and JS/TS page modules, inherits layouts and shares root layouts and hooks. Endpoint-only directories are excluded. Use manual entries for custom extensions, custom route roots and additional sources such as error boundaries.
+
+The default `saylo-route-discovery/v1` report includes candidate entries and a `review` list for layout resets or duplicate roles. Comparison adds `changes.added`, `changes.removed` and `changes.changed` by route ID. Changed routes have a different set of effective source paths including shared files. Ordering, catalog settings, external imports and source contents are outside this comparison. Exit 1 indicates drift, review items or no pages. Exit 2 indicates invalid input. In draft mode a blocked discovery writes the report to stderr and leaves stdout empty. Keep the draft separate from your approved file.
+
 To review a scope before configuring it, list the source entry files for each runtime route ID. Include the page, any applicable layouts and hooks, and browser and server entry files when the framework wires them implicitly. Use `shared` for sources that run on every route.
 
 ```json

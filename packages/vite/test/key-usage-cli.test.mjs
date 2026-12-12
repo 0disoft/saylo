@@ -132,6 +132,79 @@ test('route analysis follows explicit entries, aliases, side effects, reexports 
   assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'routes.json'), 'utf8')), routeEntries);
 });
 
+test('SvelteKit discovery emits reusable entries and compares effective files by runtime ID', async t => {
+  const f = await fixture(t, fileURLToPath(new URL('../../../.release/', import.meta.url)));
+  for (const dir of ['hooks.client', 'routes/(shop)/[id]', 'routes/api', 'routes/[[lang]]/[...slug]'])
+    await mkdir(path.join(f.root, 'src', dir), { recursive: true });
+  await f.write('svelte.config.js', 'throw new Error("Discovery executed app config");');
+  await f.write('src/hooks.server.ts', 'export const handle = () => {};');
+  await f.write('src/hooks.client/index.js', 'export const handleError = () => {};');
+  await f.write('src/routes/+layout.ts', "store.t('common:title');");
+  await f.write('src/routes/+page.server.ts', 'export const load = () => ({});');
+  await f.write('src/routes/api/+server.ts', 'export const GET = () => {};');
+  await f.write('src/routes/api/+page.test.ts', '');
+  await f.write('src/routes/(shop)/+layout.server.js', '');
+  await f.write('src/routes/(shop)/[id]/+page.ts', '');
+  await f.write('src/routes/(shop)/[id]/+page.svelte', '<p>Item</p>');
+  await f.write('src/routes/[[lang]]/[...slug]/+page.svelte', '<p>Catch all</p>');
+  const args = ['--root', f.root, '--from', 'src', '--discover-routes', 'sveltekit'];
+  const draft = f.run([...args, '--emit-route-entries'], os.tmpdir());
+  assert.equal(draft.status, 0, draft.stderr);
+  const entries = JSON.parse(draft.stdout);
+  assert.deepEqual(entries, { format: 'saylo-route-catalog-entries/v1',
+    shared: ['src/hooks.client/index.js', 'src/hooks.server.ts', 'src/routes/+layout.ts'],
+    routes: {
+      '/': ['src/routes/+page.server.ts'],
+      '/(shop)/[id]': ['src/routes/(shop)/+layout.server.js', 'src/routes/(shop)/[id]/+page.svelte', 'src/routes/(shop)/[id]/+page.ts'],
+      '/[[lang]]/[...slug]': ['src/routes/[[lang]]/[...slug]/+page.svelte'],
+    } });
+  await f.write('entries.json', draft.stdout);
+  const analyze = f.run(['--from', 'src', '--route-entries', 'entries.json', '--explain-route', '/(shop)/[id]']);
+  assert.equal(analyze.status, 0, analyze.stderr + analyze.stdout);
+  assert.deepEqual(JSON.parse(analyze.stdout).observedNamespaces, ['common']);
+  const compare = [...args, '--route-entries', 'entries.json'];
+  entries.routes['/(shop)/[id]'].reverse();
+  await f.write('entries.json', JSON.stringify(entries));
+  assert.equal(f.run(compare).status, 0);
+  delete entries.routes['/'];
+  entries.routes['/old'] = ['src/routes/old/+page.ts'];
+  await f.write('entries.json', JSON.stringify(entries));
+  await f.write('src/routes/(shop)/+layout.svelte', '<slot/>');
+  const drift = f.run(compare);
+  assert.equal(drift.status, 1, drift.stderr);
+  assert.deepEqual(JSON.parse(drift.stdout).changes, { added: ['/'], removed: ['/old'], changed: ['/(shop)/[id]'] });
+  assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'entries.json'), 'utf8')), entries);
+});
+
+test('SvelteKit discovery blocks ambiguous inheritance and invalid output combinations', async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.root, 'src/routes/(app)/child'), { recursive: true });
+  const args = ['--from', 'src', '--discover-routes', 'sveltekit'];
+  const emit = [...args, '--emit-route-entries'];
+  const empty = f.run(emit);
+  assert.equal(empty.status, 1);
+  assert.equal(empty.stdout, '');
+  assert.deepEqual(JSON.parse(empty.stderr).entries.routes, {});
+  await f.write('src/routes/+page.svelte', '');
+  await f.write('src/routes/(app)/+layout@.svelte', '');
+  await f.write('src/routes/(app)/child/+page@(app).svelte', '');
+  const blocked = f.run(emit);
+  assert.equal(blocked.status, 1);
+  assert.equal(blocked.stdout, '');
+  const report = JSON.parse(blocked.stderr);
+  assert.equal(report.format, 'saylo-route-discovery/v1');
+  assert.equal(report.blocked, true);
+  assert.deepEqual(report.review, [{ routeId: '/(app)/child',
+    files: ['src/routes/(app)/+layout@.svelte', 'src/routes/(app)/child/+page@(app).svelte'] }]);
+  for (const flags of [['--from', 'src', '--emit-route-entries'], [...emit, '--route-entries', 'entries.json'],
+    [...args, '--register', 'keys.json'], [...args, '--astro'], ['--from', 'src', '--discover-routes', 'other']]) {
+    const invalid = f.run(flags);
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+    assert.match(invalid.stderr, /--discover-routes|--emit-route-entries/);
+  }
+});
+
 test('explanations distinguish configured, shared and observed names and isolate route diagnostics', async t => {
   const f = await fixture(t);
   await f.write('locales/en/manual.json', '{"title":"Manual"}');

@@ -4,6 +4,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadProjectConfig, resolveProjectConfig } from '@0disoft/saylo-typegen/config';
+import { discoverSvelteKitRoutes } from './sveltekit-route-entries.js';
 import { moduleCandidates } from './auto-key-modules.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
@@ -21,6 +22,8 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
+  --discover-routes sveltekit  Discover pages under src/routes with --from src. Compare with --route-entries.
+  --emit-route-entries      Print a clean discovery draft for review. Requires --discover-routes.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
   --explain-route <id>       Explain one exact route ID from --route-entries, including usage locations.
   --emit-route-scopes        Print a scope document for review. Requires --route-entries.
@@ -31,6 +34,8 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --help, -h                Show this help.
 
 Stdout contains a saylo-key-usage/v1 report by default or saylo-key-registration/v1 with --register.
+Discovery prints saylo-route-discovery/v1. Drift, no pages or review items exit 1.
+With --emit-route-entries, stdout contains saylo-route-catalog-entries/v1 or a blocked report goes to stderr.
 With --route-entries, stdout contains a saylo-route-catalog-recommendations/v1 report.
 With --explain-route, stdout contains saylo-route-catalog-explanation/v1. Only the selected route determines exit code 1.
 With --emit-route-scopes, stdout contains saylo-route-catalog-scopes/v1 and any blocking report goes to stderr.
@@ -73,12 +78,18 @@ function aliasResolver(root: string, aliases: readonly string[]): ImportResolver
   };
 }
 
+async function loadEntries(root: string, filename: string) {
+  const source = await readFile(path.resolve(root, filename), 'utf8');
+  return readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, '')));
+}
+
 async function run() {
   const { values } = parseArgs({ options: {
     from: { type: 'string', multiple: true }, root: { type: 'string' },
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     astro: { type: 'boolean' },
+    'discover-routes': { type: 'string' }, 'emit-route-entries': { type: 'boolean' },
     'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' }, 'explain-route': { type: 'string' },
     'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
@@ -109,6 +120,26 @@ async function run() {
     if (value !== undefined && !value.trim()) throw new TypeError('--root and --config must name a path.');
   }
   const root = await realpath(path.resolve(values.root ?? process.cwd()));
+  const discovery = values['discover-routes'];
+  const emitEntries = values['emit-route-entries'];
+  if (emitEntries && !discovery) throw new TypeError('--emit-route-entries requires --discover-routes.');
+  if (discovery !== undefined) {
+    if (discovery !== 'sveltekit') throw new TypeError('Use --discover-routes sveltekit.');
+    if (values.from.length !== 1 || path.resolve(root, values.from[0]!) !== path.join(root, 'src'))
+      throw new TypeError('SvelteKit discovery requires --from src.');
+    const supported = new Set(['discover-routes', 'emit-route-entries', 'route-entries', 'root', 'from']);
+    for (const option of Object.keys(values)) {
+      if (!supported.has(option)) throw new TypeError(`--discover-routes cannot be combined with --${option}.`);
+    }
+    if (emitEntries && routeEntries !== undefined)
+      throw new TypeError('Choose either --emit-route-entries or comparison with --route-entries.');
+    const baseline = routeEntries === undefined ? undefined : await loadEntries(root, routeEntries);
+    const report = await discoverSvelteKitRoutes(root, baseline);
+    if (emitEntries && report.blocked) console.error(JSON.stringify(report));
+    else console.log(JSON.stringify(emitEntries ? report.entries : report, null, 2));
+    process.exitCode = report.blocked ? 1 : 0;
+    return;
+  }
   const configPath = path.resolve(root, values.config ?? 'saylo.config.json');
   const configGuard = values.register ? readRegistrationInput(configPath) : null;
   const loaded = values.config !== undefined || existsSync(configPath) ? loadProjectConfig(configPath) : {};
@@ -130,8 +161,7 @@ async function run() {
     return;
   }
   if (routeEntries !== undefined) {
-    const source = await readFile(path.resolve(root, routeEntries), 'utf8');
-    const entries = readRouteCatalogEntries(JSON.parse(source.replace(/^\uFEFF/, '')));
+    const entries = await loadEntries(root, routeEntries);
     if (explainRoute !== undefined) {
       const explanation = await explainRouteCatalogScope(options, entries, explainRoute);
       console.log(JSON.stringify(explanation, null, 2));

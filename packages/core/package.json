@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-core",
-  "version": "1.53.0",
+  "version": "1.54.0",
   "type": "module",
   "description": "Core catalog parsing, schema validation, translation and i18n stores for Saylo.",
   "repository": {
