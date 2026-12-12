@@ -234,7 +234,7 @@ test('offline deployment plans bind the fully verified baseline and reviewed red
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test('deployment matrix preflights every plan and isolates live results and HTML evidence', { timeout: 30_000 }, async t => {
+async function matrixFixture(t, controls = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'saylo-deployment-matrix-'));
   t.after(async () => {
     assert.equal(path.dirname(directory), path.resolve(tmpdir()));
@@ -250,7 +250,6 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     current: { manifest: manifestPath, revision: 'applied' } };
   const publication = { format: 'saylo-publication-report/v1', blocked: false, uiApprovals: { passed: true }, articles: [] };
   const trace = [];
-  let overlap, network;
   const matrixFile = path.join(directory, 'sites.json');
   const cli = fileURLToPath(new URL('../../packages/vite/dist/catalog-promotion-cli.js', import.meta.url));
   const run = (...args) => exec(process.execPath, [cli, ...args],
@@ -273,7 +272,7 @@ test('deployment matrix preflights every plan and isolates live results and HTML
     let origin, current, boots;
     const server = createServer(async (request, response) => {
       trace.push({ id, url: request.url });
-      const sample = network;
+      const { overlap, network: sample } = controls;
       if (sample) {
         sample.active++;
         sample.peak = Math.max(sample.peak, sample.active);
@@ -347,6 +346,13 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   trace.length = 0;
   const draftFile = path.join(directory, 'drafts.json');
   const planMatrix = (...args) => run('plan-site-deployments', '--matrix', draftFile, ...args);
+  return { directory, alpha, beta, matrix, manifestPath, receipt, trace, write, siteKeys, createPlan,
+    draftFile, planMatrix, runMatrix, run };
+}
+
+test('deployment matrix preflights every plan before live requests', { timeout: 30_000 }, async t => {
+  const { directory, matrix, beta, alpha, receipt, trace, write, siteKeys, draftFile, planMatrix, runMatrix, run } =
+    await matrixFixture(t);
   const draft = { ...matrix, sites: matrix.sites.map(({ plan, ...site }) => site) };
   await write('drafts.json', draft);
   const planned = JSON.parse((await planMatrix('--concurrency', '2')).stdout);
@@ -390,39 +396,12 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   await write('sites.json', { ...matrix, sites: [alpha.entry, { ...beta.entry, requestConcurrency: '2' }] });
   await assert.rejects(runMatrix(), /Matrix site "beta" requestConcurrency must be a positive safe integer/);
   assert.deepEqual(trace, []);
-  await write('sites.json', matrix);
+});
 
-  let baseline;
-  overlap = { entered: new Set(), gate: Promise.withResolvers() };
-  try {
-    baseline = JSON.parse((await runMatrix('--concurrency', '2')).stdout);
-    assert.deepEqual([...overlap.entered].sort(), ['alpha', 'beta']);
-  } finally {
-    overlap.gate.resolve();
-    overlap = undefined;
-  }
+test('deployment matrix shares only verified artifacts across independent SSR checks', { timeout: 30_000 }, async t => {
+  const { directory, alpha, beta, matrix, manifestPath, trace, write, siteKeys, createPlan, runMatrix } = await matrixFixture(t);
+  const baseline = JSON.parse((await runMatrix()).stdout);
   assert.equal(baseline.passed, true);
-  assert.deepEqual(siteKeys(baseline), [['alpha', 'passed'], ['beta', 'passed']]);
-  assert.deepEqual(baseline.sites.map(row => row.verification.htmlEvidence.origin), [alpha.entry.origin, beta.entry.origin]);
-
-  trace.length = 0;
-  network = { active: 0, peak: 0 };
-  try {
-    const limited = JSON.parse((await runMatrix('--concurrency', '2', '--request-concurrency', '1')).stdout);
-    assert.equal(limited.passed, true);
-    assert.equal(limited.format, baseline.format);
-    assert.equal(limited.matrixSha256, baseline.matrixSha256);
-    assert.deepEqual(siteKeys(limited), siteKeys(baseline));
-    assert.equal(network.peak, 1, 'Response headers must not free the shared slot.');
-    assert.equal(network.active, 0);
-    for (const { id } of matrix.sites) {
-      for (const url of ['/sitemap.xml', '/', '/pointer.json', '/boot.json'])
-        assert.ok(trace.some(row => row.id === id && row.url === url), `${id} received ${url}`);
-    }
-    assert.deepEqual(limited.sites.map(row => row.verification.catalog.report.targets[0].requests),
-      baseline.sites.map(row => row.verification.catalog.report.targets[0].requests));
-  } finally { network = undefined; }
-
   assert.equal(baseline.catalogMetrics, undefined);
   const shared = { ...beta.entry, endpoints: alpha.entry.endpoints, plan: 'shared-plan.json' };
   await createPlan(shared);
@@ -447,6 +426,72 @@ test('deployment matrix preflights every plan and isolates live results and HTML
   const separate = JSON.parse((await runMatrix('--share-catalog-artifacts')).stdout);
   assert.equal(separate.passed, true);
   assert.equal(separate.catalogMetrics.cacheHits, 0, 'different origins never share identical bytes');
+
+  // Same live boot and release, but the second site's approved route requires another locale.
+  const targets = JSON.parse(await readFile(path.join(directory, alpha.entry.endpoints), 'utf8'));
+  targets.targets[0].routes[0].locale = 'en';
+  const english = { ...shared, endpoints: 'english-targets.json', plan: 'english-plan.json' };
+  await write(english.endpoints, targets);
+  const englishId = await createPlan(english);
+  await write('sites.json', { ...matrix, sites: [alpha.entry, english] });
+  trace.length = 0;
+  await assert.rejects(runMatrix('--share-catalog-artifacts'), error => {
+    assert.equal(error.code, 1);
+    const report = JSON.parse(error.stdout);
+    assert.equal(report.passed, false);
+    assert.deepEqual(siteKeys(report), [['alpha', 'passed'], ['beta', 'failed']]);
+    const [healthy, rejected] = report.sites.map(row => row.verification);
+    assert.equal(healthy.htmlEvidence.origin, alpha.entry.origin);
+    assert.equal(healthy.catalog.report.targets[0].routes[0].outcome, 'verified');
+    assert.equal(rejected.plan.planId, englishId);
+    assert.equal(rejected.site.passed, true);
+    assert.equal(rejected.catalog.passed, false);
+    assert.equal(Object.hasOwn(rejected, 'htmlEvidence'), false);
+    const target = rejected.catalog.report.targets[0];
+    assert.equal(target.pointer.outcome, 'verified');
+    assert.equal(target.routes[0].expected.locale, 'en');
+    assert.equal(target.routes[0].observed.locale, 'fr');
+    assert.equal(target.routes[0].code, 'CATALOG_BOOT_SCOPE');
+    assert.ok(report.catalogMetrics.cacheHits > 0);
+    assert.equal(trace.filter(row => row.url === '/' + manifestPath).length, 1);
+    for (const url of ['/pointer.json', '/boot.json']) assert.equal(trace.filter(row => row.url === url).length, 2);
+    return true;
+  });
+});
+
+test('deployment matrix isolates live results and HTML evidence', { timeout: 30_000 }, async t => {
+  const controls = {};
+  const { directory, alpha, beta, matrix, trace, write, siteKeys, createPlan, planMatrix, runMatrix } = await matrixFixture(t, controls);
+  let baseline;
+  const overlap = controls.overlap = { entered: new Set(), gate: Promise.withResolvers() };
+  try {
+    baseline = JSON.parse((await runMatrix('--concurrency', '2')).stdout);
+    assert.deepEqual([...overlap.entered].sort(), ['alpha', 'beta']);
+  } finally {
+    overlap.gate.resolve();
+    controls.overlap = undefined;
+  }
+  assert.equal(baseline.passed, true);
+  assert.deepEqual(siteKeys(baseline), [['alpha', 'passed'], ['beta', 'passed']]);
+  assert.deepEqual(baseline.sites.map(row => row.verification.htmlEvidence.origin), [alpha.entry.origin, beta.entry.origin]);
+
+  trace.length = 0;
+  const network = controls.network = { active: 0, peak: 0 };
+  try {
+    const limited = JSON.parse((await runMatrix('--concurrency', '2', '--request-concurrency', '1')).stdout);
+    assert.equal(limited.passed, true);
+    assert.equal(limited.format, baseline.format);
+    assert.equal(limited.matrixSha256, baseline.matrixSha256);
+    assert.deepEqual(siteKeys(limited), siteKeys(baseline));
+    assert.equal(network.peak, 1, 'Response headers must not free the shared slot.');
+    assert.equal(network.active, 0);
+    for (const { id } of matrix.sites) {
+      for (const url of ['/sitemap.xml', '/', '/pointer.json', '/boot.json'])
+        assert.ok(trace.some(row => row.id === id && row.url === url), `${id} received ${url}`);
+    }
+    assert.deepEqual(limited.sites.map(row => row.verification.catalog.report.targets[0].requests),
+      baseline.sites.map(row => row.verification.catalog.report.targets[0].requests));
+  } finally { controls.network = undefined; }
 
   const approvedIds = [];
   for (const [index, { entry, routeIndexes }] of [alpha, beta].entries()) {
