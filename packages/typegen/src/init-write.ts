@@ -17,6 +17,7 @@ interface InitWriteOptions {
 /** Serialize initializers and publish each complete file atomically; report partial progress on failure. */
 export async function applyInit(plan: InitPlan, signal?: AbortSignal,
   { createId = randomUUID, replace = replaceGenerated }: InitWriteOptions = {}): Promise<readonly string[]> {
+  if (plan.blocked) throw new Error(plan.nextSteps.join('\n'));
   const writtenFiles: string[] = [];
   const lock = path.join(plan.root, '.saylo-init.lock');
   let locked = false, temp: string | undefined, failure: unknown;

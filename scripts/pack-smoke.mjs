@@ -9,6 +9,7 @@ import { checkRelease, packageIds, releaseInput } from './release-check.mjs';
 import { approvedRegistryRelease, assertRegistryTarball, downloadApprovedRegistryRelease } from './registry-release.mjs';
 import { packageDocPaths, verifyPackageDocs } from './build-package-docs.mjs';
 import { registryConsumerContract } from './registry-consumer-contract.mjs';
+import { verifyAstroInit } from './pack-fixtures/verify-astro-init.mjs';
 import { verifyVueInit } from './pack-fixtures/verify-vue-init.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
@@ -119,6 +120,7 @@ try {
       assert.ok(files.has(target.replace(/^\.\//, '')), `${pack.name} is missing ${target}`);
     console.log(`[pack] ${pack.name}: ${pack.files.length} files, ${pack.size} bytes`);
   }
+  if (!fromRegistry) await verifyAstroInit(path.join(root, 'astro-init'), packed, npm, childEnv);
   for (const language of ['js', 'ts']) {
     const app = path.join(root, language);
     const frozenConsumers = language === 'ts' ? [

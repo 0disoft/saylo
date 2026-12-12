@@ -1,5 +1,49 @@
 # Add Saylo to an existing Vite app
 
+## Astro static sites
+
+From an existing Astro project with `astro` in package.json and a standard `src/` directory, run:
+
+```sh
+npm install @0disoft/saylo-core
+npm install -D @0disoft/saylo-typegen @0disoft/saylo-vite
+npx --no-install saylo init --framework astro --dry-run --json
+npx --no-install saylo init --framework astro --apply
+npx --no-install saylo-typegen --config saylo.config.json
+npx --no-install astro build
+npx --no-install astro build --config saylo.demo.config.mjs
+```
+
+The preset creates an Astro config when missing or merges the plugin into a literal ESM config or Astro's imported `defineConfig`. Review the exact changes and any manual steps. Dynamic or ambiguous nested settings return a blocked preview. Apply refuses a blocked plan. The demo renders both locales in `dist-saylo-demo/index.html` using its own source tree. Your pages, collections, canonical URLs, ads and sitemap stay under your control. Reserve the demo output directory for this build.
+
+For example, in a localized page with an existing locale and list of published translations, import `getGreeting` from `src/saylo/i18n.ts`. Use the same locale, absolute URL and alternates for your sitemap and route index.
+
+```astro
+---
+import { getGreeting } from '../saylo/i18n';
+const { locale, url, alternates } = Astro.props;
+const greeting = await getGreeting(locale);
+---
+<html lang={locale}>
+  <head>
+    <link rel="canonical" href={url} />
+    {alternates.map(link => <link rel="alternate" hreflang={link.locale} href={link.url} />)}
+  </head>
+  <body>{greeting}</body>
+</html>
+```
+
+For directory-index sites, export your own `saylo-route-index/v1` and `saylo-publication-report/v1` outside the public directory. Map the home page, locale pages and translated articles as in the [starter route index](../examples/astro-starter/src/route-index.ts). Include only approved translations with reciprocal alternate links. The project supplies publication decisions. Init does not infer approval from the presence of HTML.
+
+```sh
+npx --no-install saylo-catalog-release create-deployment-build --site https://example.org --publication publication.json --route-index route-index.json --output-dir dist > deployment-build.json
+node saylo.audit.mjs deployment-build.json dist
+```
+
+The optional local check validates publication status and HTML fingerprints, then compares languages, canonicals and hreflang with the expected URLs and `dist/sitemap.xml`. A failed check exits nonzero.
+
+## Vite apps
+
 For the request-local SSR and hydration preset, see [SvelteKit init](init-sveltekit.md). Both presets are included in stable `0.1.0`.
 
 `saylo init` is included in the published `0.1.0-alpha.7` release. The [alpha.7 release record](../releases/0.1.0-alpha.7.md) is the authoritative publication record. The command connects the catalog pipeline in an existing Vite app without replacing routes or application components.

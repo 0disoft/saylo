@@ -270,6 +270,61 @@ test('Vue init previews and applies an isolated demo without changing the app en
   assert.deepEqual(await f.snapshot(), conflict);
 });
 
+test('Astro init preserves existing pages and plugins, previews, applies once and guards conflicting edits', async t => {
+  const f = await fixture(t);
+  const options = { framework: 'astro' };
+  assert.throws(() => planInit(f.root, 'en', options), /existing Astro/);
+  const write = (file, text) => writeFile(path.join(f.root, file), text);
+  await write('package.json', JSON.stringify({ dependencies: { astro: '7' } }));
+  await mkdir(path.join(f.root, 'src/pages'));
+  await write('src/pages/index.astro', '<p>Existing page</p>');
+  const source = "import { defineConfig as configure } from 'astro/config';\n" +
+    "export default configure({ integrations: [seo()], vite: { resolve: aliases, plugins: [other()] } });";
+  const config = 'astro.config.ts';
+  await write(config, source);
+  const args = ['--framework', 'astro', '--base-locale', 'ko', '--json'];
+  const before = await f.snapshot();
+  const preview = f.run([...args, '--dry-run']);
+  assert.equal(preview.status, 0, preview.stderr);
+  const plan = JSON.parse(preview.stdout);
+  assert.deepEqual(await f.snapshot(), before);
+  assert.doesNotMatch(plan.nextSteps.join(' '), /saylo-astro/);
+  assert.match(plan.changes.find(row => row.file === config).after,
+    /integrations: \[seo\(\)\], vite: \{ resolve: aliases, plugins: \[__sayloPlugin, other\(\)\]/);
+  assert.ok(plan.changes.every(row => !row.file.startsWith('src/pages/') && row.file !== 'vite.config.mjs'));
+  const applied = f.run([...args, '--apply']);
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.deepEqual(JSON.parse(applied.stdout).writtenFiles, plan.changes.map(row => row.file));
+  assert.deepEqual(JSON.parse(f.run([...args, '--apply']).stdout).writtenFiles, []);
+  await write('saylo-demo/pages/index.astro', 'keep this');
+  assert.throws(() => planInit(f.root, 'ko', options), /will not overwrite/);
+});
+
+test('Astro init blocks unsafe merges without executing config or writing partial files', async t => {
+  const f = await fixture(t);
+  const options = { framework: 'astro' };
+  await writeFile(path.join(f.root, 'package.json'), JSON.stringify({ devDependencies: { astro: '7' } }));
+  const fresh = planInit(f.root, 'en', options);
+  assert.match(fresh.changes.find(row => row.file === 'astro.config.mjs').after, /vite: \{ plugins:/);
+  const config = path.join(f.root, 'astro.config.js');
+  await writeFile(config, 'export default { vite: { define: {} } };');
+  await assert.rejects(applyInit(fresh), /changed during init/);
+  assert.match(planInit(f.root, 'en', options).changes.at(-1).after, /plugins: \[__sayloPlugin\], define/);
+  for (const setting of ['...other', 'vite: makeConfig()', 'vite: { ...other }', 'vite: { plugins: getPlugins() }',
+    'vite: {}, vite: {}', '[key]: true', 'vite: { [key]: true }']) {
+    await writeFile(config, `throw new Error("never execute"); export default { ${setting} };`);
+    const before = await f.snapshot();
+    const plan = planInit(f.root, 'en', options);
+    assert.equal(plan.blocked, true);
+    assert.match(plan.nextSteps.join(' '), /vite: \{ plugins: \[sayloPlugin\]/);
+    await assert.rejects(applyInit(plan), /Cannot safely edit/);
+    assert.deepEqual(await f.snapshot(), before);
+  }
+  const args = ['--framework', 'astro', '--json'];
+  assert.equal(JSON.parse(f.run(args).stdout).blocked, true);
+  assert.equal(f.run([...args, '--apply']).status, 2);
+});
+
 test('SvelteKit preset rejects unsupported apps and route conflicts before writing', async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
