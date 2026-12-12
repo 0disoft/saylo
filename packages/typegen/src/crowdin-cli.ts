@@ -5,10 +5,14 @@ import { parseArgs } from 'node:util';
 import { inspectCrowdinXliffReturn } from './catalog-xliff.js';
 import { CatalogUsageError } from './catalog-cli-options.js';
 import { readTranslationBatchManifest } from './catalog-work-batch.js';
+import { previewCrowdinImport } from './crowdin-preview.js';
 import { mapFileTasks } from './file-tasks.js';
 
 const help = `Usage: saylo crowdin-check --file <returned.xliff> --xliff-checkpoint <original.json> [--json]
        saylo crowdin-check --batch-manifest <file.json> [--json]
+
+Add --preview-import [--config saylo.config.json] [--locales fr,de] to preview the full import as JSON.
+Add --emit-review-selection to the preview to print a reusable selection instead.
 
 Compare a Crowdin return with its original Saylo checkpoint. Both files are read locally.
 A batch checks entries with the crowdin profile in manifest order. Other entries are reported as skipped.
@@ -30,15 +34,22 @@ function printReport(report: ReturnReport): string {
   return lines.join('\n');
 }
 
-async function readPair(file: string, checkpoint: string) {
-  const [xml, original] = await Promise.all([readFile(file), readFile(checkpoint)]);
+async function readPair(file: string, checkpoint: string, snapshot?: Map<string, Uint8Array>) {
+  async function read(filename: string) {
+    if (!snapshot) return readFile(filename);
+    const bytes = snapshot.get(filename) ?? await readFile(filename);
+    // Several returns may share a checkpoint. Use the first completed read for all of them.
+    if (!snapshot.has(filename)) snapshot.set(filename, bytes);
+    return snapshot.get(filename)!;
+  }
+  const [xml, original] = await Promise.all([read(file), read(checkpoint)]);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const report = inspectCrowdinXliffReturn(decoder.decode(xml), decoder.decode(original));
   const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
   return { ...report, inputSha256: { file: sha256(xml), checkpoint: sha256(original) } };
 }
 
-async function checkBatch(filename: string, json: boolean) {
+async function checkBatch(filename: string, snapshot?: Map<string, Uint8Array>) {
   const manifest = await readTranslationBatchManifest(filename);
   if (!manifest.inputs.some(input => input.xliffProfile === 'crowdin'))
     throw new CatalogUsageError('The batch manifest must contain a workfile with xliffProfile "crowdin".');
@@ -49,7 +60,7 @@ async function checkBatch(filename: string, json: boolean) {
       return { file: name, status: 'skipped' } as const;
     const checkpoint = relative(xliffCheckpoint);
     try {
-      const report = await readPair(file, xliffCheckpoint);
+      const report = await readPair(file, xliffCheckpoint, snapshot);
       return { file: name, checkpoint, status: report.outcome, report } as const;
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
@@ -58,9 +69,12 @@ async function checkBatch(filename: string, json: boolean) {
   });
   const outcome = files.some(file => file.status === 'error') ? 'error'
     : files.some(file => file.status === 'blocked') ? 'blocked' : 'compatible';
-  if (json) console.log(JSON.stringify({
-    format: 'saylo-crowdin-return-batch/v1', outcome, manifestSha256: manifest.sha256, files,
-  }));
+  return { manifest, report: { format: 'saylo-crowdin-return-batch/v1', outcome, manifestSha256: manifest.sha256, files } as const };
+}
+
+function printBatch(report: Awaited<ReturnType<typeof checkBatch>>['report'], json: boolean) {
+  const { outcome, files } = report;
+  if (json) console.log(JSON.stringify(report));
   else {
     for (const file of files) {
       if ('report' in file) {
@@ -75,19 +89,31 @@ async function checkBatch(filename: string, json: boolean) {
 export async function runCrowdinCheck(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: {
     file: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'batch-manifest': { type: 'string' },
+    'preview-import': { type: 'boolean' }, 'emit-review-selection': { type: 'boolean' },
+    config: { type: 'string' }, locales: { type: 'string' },
     json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
+  const preview = values['preview-import'];
+  const emit = values['emit-review-selection'];
+  if (!preview && (emit || values.config !== undefined || values.locales !== undefined))
+    throw new CatalogUsageError('--emit-review-selection, --config and --locales require --preview-import.');
+  const snapshot = preview ? new Map<string, Uint8Array>() : undefined;
   const manifest = values['batch-manifest'];
   const checkpoint = values['xliff-checkpoint'];
   if (manifest !== undefined) {
     if (!manifest.trim() || values.file !== undefined || checkpoint !== undefined)
       throw new CatalogUsageError('Use --batch-manifest without --file or --xliff-checkpoint.');
-    return checkBatch(manifest, Boolean(values.json));
+    const batch = await checkBatch(manifest, snapshot);
+    if (!snapshot) return printBatch(batch.report, Boolean(values.json));
+    return previewCrowdinImport({ snapshot, manifest: batch.manifest, checks: batch.report,
+      config: values.config, locales: values.locales, emit });
   }
   if (!values.file || !/\.(?:xlf|xliff)$/i.test(values.file) || !checkpoint?.endsWith('.json'))
     throw new CatalogUsageError('crowdin-check requires an .xlf or .xliff --file and the original .json --xliff-checkpoint.');
-  const report = await readPair(values.file, checkpoint);
+  const report = await readPair(values.file, checkpoint, snapshot);
+  if (snapshot) return previewCrowdinImport({ snapshot, file: values.file, checkpoint, checks: report,
+    config: values.config, locales: values.locales, emit });
   console.log(values.json ? JSON.stringify(report) : printReport(report));
   process.exitCode = report.outcome === 'blocked' ? 1 : 0;
 }

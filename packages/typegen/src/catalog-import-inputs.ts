@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { readTranslationBatch } from './catalog-work-batch.js';
+import { readTranslationBatch, type TranslationBatchManifest } from './catalog-work-batch.js';
 import { parseTranslationSelectionEntries, readTranslationSelection, workIdentity } from './catalog-work-selection.js';
 import { readTranslationWorkfile, readTranslationWorkfiles } from './catalog-workfile.js';
 import { resolveManagedWorkfiles, sha256 } from './message-registry.js';
@@ -12,7 +12,8 @@ import type { XliffProfile } from './catalog-xliff.js';
 interface ImportInputs {
   readonly baseLocale: string;
   readonly files: readonly string[];
-  readonly manifest?: string | undefined;
+  readonly manifest?: string | TranslationBatchManifest | undefined;
+  readonly snapshot?: ReadonlyMap<string, Uint8Array>;
   readonly selectionFile?: string | undefined;
   readonly xliffCheckpoint?: string | undefined;
   readonly xliffProfile?: XliffProfile | undefined;
@@ -36,9 +37,9 @@ export async function prepareTranslationImportInputs(options: ImportInputs) {
   // Preserve the CLI's selection validation order.
   const selectionResult = mode === 'cli' ? await readSelection(options) : readSelection(options);
   const [batch, workfiles, { selection, digest }] = await Promise.all([
-    manifest === undefined ? undefined : readTranslationBatch(manifest, baseLocale, signal),
+    manifest === undefined ? undefined : readTranslationBatch(manifest, baseLocale, signal, options.snapshot),
     manifest !== undefined ? undefined : xliffCheckpoint === undefined ? readTranslationWorkfiles(files, baseLocale, signal)
-      : readTranslationWorkfile(files[0]!, baseLocale, xliffCheckpoint, xliffProfile).then(work => [{ file: files[0]!, work }]),
+      : readTranslationWorkfile(files[0]!, baseLocale, xliffCheckpoint, xliffProfile, options.snapshot).then(work => [{ file: files[0]!, work }]),
     selectionResult,
   ]);
   const inputs = batch?.workfiles ?? workfiles!;

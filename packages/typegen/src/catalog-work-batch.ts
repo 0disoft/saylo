@@ -50,10 +50,13 @@ export async function readTranslationBatchManifest(filename: string, signal?: Ab
   }
 }
 
-export async function readTranslationBatch(filename: string, baseLocale: string, signal?: AbortSignal) {
-  const manifest = await readTranslationBatchManifest(filename, signal);
+export type TranslationBatchManifest = Awaited<ReturnType<typeof readTranslationBatchManifest>>;
+
+export async function readTranslationBatch(input: string | TranslationBatchManifest, baseLocale: string, signal?: AbortSignal,
+  snapshot?: ReadonlyMap<string, Uint8Array>) {
+  const manifest = typeof input === 'string' ? await readTranslationBatchManifest(input, signal) : input;
   const loaded = await mapFileTasks(manifest.inputs, ({ file, xliffCheckpoint, xliffProfile }) =>
-    readTranslationWorkfileWithFingerprint(file, baseLocale, xliffCheckpoint, signal, xliffProfile), signal ? { signal } : {});
+    readTranslationWorkfileWithFingerprint(file, baseLocale, xliffCheckpoint, signal, xliffProfile, snapshot), signal ? { signal } : {});
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([translationBatchFormat, manifest.file, manifest.sha256, loaded.map(input => input.fingerprint)]))
     .digest('hex');

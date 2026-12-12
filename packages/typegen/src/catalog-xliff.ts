@@ -192,7 +192,7 @@ export function parseTranslationXliff(source: string, baseLocale: string): Trans
   return parseTranslationWorkfile(JSON.stringify({ format, baseLocale, projectId, entries }), baseLocale);
 }
 
-function readExchangeCheckpoint(source: string, baseLocale?: string, targetLocale?: string): XliffCheckpoint {
+export function readExchangeCheckpoint(source: string, baseLocale?: string, targetLocale?: string): XliffCheckpoint {
   const raw = JSON.parse(source.replace(/^\uFEFF/, ''));
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || Object.keys(raw).length !== 3 ||
       raw.format !== checkpointFormat || typeof raw.locale !== 'string' ||

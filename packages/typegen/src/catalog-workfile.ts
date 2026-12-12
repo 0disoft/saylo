@@ -113,7 +113,7 @@ export function parseTranslationWorkfile(source: string, baseLocale: string): Tr
 }
 
 async function loadTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint: string | undefined,
-  read: (file: string) => Promise<Buffer>, xliffProfile?: XliffProfile): Promise<TranslationWorkfile> {
+  read: (file: string) => Promise<Uint8Array>, xliffProfile?: XliffProfile): Promise<TranslationWorkfile> {
   try {
     if (xliffProfile !== undefined && xliffCheckpoint === undefined)
       throw new Error('An XLIFF profile requires a separate checkpoint.');
@@ -125,7 +125,7 @@ async function loadTranslationWorkfile(filename: string, baseLocale: string, xli
         : xliff.parseTranslationXliffExchange(source, decoder.decode(await read(xliffCheckpoint)), baseLocale, xliffProfile);
     }
     if (xliffCheckpoint !== undefined) throw new Error('A separate XLIFF checkpoint requires an .xlf or .xliff input.');
-    const source = (await read(filename)).toString('utf8');
+    const source = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await read(filename));
     return filename.endsWith('.po') ? (await import('./catalog-po.js')).parseTranslationPo(source, baseLocale)
       : parseTranslationWorkfile(source, baseLocale);
   }
@@ -133,16 +133,16 @@ async function loadTranslationWorkfile(filename: string, baseLocale: string, xli
 }
 
 export function readTranslationWorkfile(filename: string, baseLocale: string, xliffCheckpoint?: string,
-  xliffProfile?: XliffProfile): Promise<TranslationWorkfile> {
-  return loadTranslationWorkfile(filename, baseLocale, xliffCheckpoint, file => readFile(file), xliffProfile);
+  xliffProfile?: XliffProfile, snapshot?: ReadonlyMap<string, Uint8Array>): Promise<TranslationWorkfile> {
+  return loadTranslationWorkfile(filename, baseLocale, xliffCheckpoint, async file => snapshot?.get(file) ?? readFile(file), xliffProfile);
 }
 
 export async function readTranslationWorkfileWithFingerprint(file: string, baseLocale: string, xliffCheckpoint?: string, signal?: AbortSignal,
-  xliffProfile?: XliffProfile) {
+  xliffProfile?: XliffProfile, snapshot?: ReadonlyMap<string, Uint8Array>) {
   const hash = createHash('sha256');
   const inputDigests: { file: string; sha256: string }[] = [];
   const work = await loadTranslationWorkfile(file, baseLocale, xliffCheckpoint, async filename => {
-    const bytes = await readFile(filename, { signal });
+    const bytes = snapshot?.get(filename) ?? await readFile(filename, { signal });
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     inputDigests.push({ file: filename, sha256 });
     hash.update(JSON.stringify([filename, sha256])).update('\n');

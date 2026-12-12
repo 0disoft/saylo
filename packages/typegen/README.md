@@ -108,6 +108,8 @@ Use `npx saylo review-report --baseline baseline.json --handoff outgoing --forma
 
 Use `npx saylo crowdin-check --file returned.xliff --xliff-checkpoint outgoing/work-fr.checkpoint.json --json` to check a Crowdin return before the import dry run. [Crowdin return checks](../../docs/translation-xliff.md#check-a-returned-file-before-import) For several returns, use `npx saylo crowdin-check --batch-manifest handoff/batch.json --json`. [Batch diagnostics](../../docs/translation-xliff.md#check-a-batch-of-crowdin-returns)
 
+Add `--preview-import` to compare the checked returns with the current project and obtain a guarded plan ID. Add `--emit-review-selection` to save the entries needing attention. [Preview and recheck Crowdin work](../../docs/translation-xliff.md#preview-a-crowdin-import)
+
 #### Preview & apply imports
 
 ```sh

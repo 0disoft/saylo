@@ -67,6 +67,18 @@ test('managed workfiles bind stable IDs in JSON, PO and both XLIFF profiles thro
   const work = await f.run(0, 'export');
   assert.equal(work.format, 'saylo-translation-work/v4');
   assert.deepEqual(work.entries.map(entry => entry.id), ['pending']);
+  const pending = serializeTranslationXliffExchange(work, 'ko');
+  await writeFile(f.absolute('pending.xlf'), pending.source);
+  await f.save('pending.json', pending.checkpoint);
+  const pair = ['--file', 'pending.xlf', '--xliff-checkpoint', 'pending.json'];
+  const selected = await f.run(0, 'crowdin-check', ...pair, '--preview-import', '--emit-review-selection');
+  assert.deepEqual(selected, { format: 'saylo-translation-selection/v2', baseLocale: 'en', projectId: registry.projectId,
+    entries: [{ locale: 'ko', messageId: work.entries[0].messageId }] });
+  await f.save('selection.json', selected);
+  assert.deepEqual(await f.run(0, 'export', '--selection', 'selection.json'), work);
+  const checked = await f.run(0, 'crowdin-check', ...pair, '--preview-import');
+  const planned = await f.run(0, 'import', ...pair, '--xliff-profile', 'crowdin', '--dry-run', '--plan-id');
+  assert.equal(checked.importPreview.planId, planned.planId);
   work.entries[0].translation = '신규 {name}';
   assert.deepEqual(parseTranslationPo(serializeTranslationPo(work), 'en'), work);
   assert.deepEqual(parseTranslationXliff(serializeTranslationXliff(work, 'ko'), 'en'), work);

@@ -1,6 +1,6 @@
 import { applyTranslationImport } from './catalog-apply.js';
 import type { TranslationApplyOptions } from './catalog-apply.js';
-import { planTranslationImportBatch } from './catalog-import.js';
+import { planTranslationImport, planTranslationImportBatch, type ImportIssueObserver } from './catalog-import.js';
 import type { TranslationImportPlan } from './catalog-import.js';
 import type { PreparedTranslationImportInputs } from './catalog-import-inputs.js';
 import type { CatalogCheckReport } from './catalog-audit.js';
@@ -40,11 +40,20 @@ export function selectBatchResume(requested: boolean, previous: ReviewBatchCheck
   return { recovery, checkpointSource: previous.source };
 }
 
+export function planCliImport(inspection: CatalogInspection, report: CatalogCheckReport, config: SayloProjectConfig,
+  inputs: PreparedTranslationImportInputs, resume?: BatchResume, onIssue?: ImportIssueObserver) {
+  const { workfiles, selection, fingerprint } = inputs;
+  // Managed and manifest imports always have a fingerprint, including single-file batches.
+  if (fingerprint === undefined && workfiles.length === 1)
+    return planTranslationImport(inspection, report, config, workfiles[0]!.work, selection, onIssue);
+  return planPreparedTranslationBatch(inspection, report, config, inputs, resume, onIssue);
+}
+
 export function planPreparedTranslationBatch(inspection: CatalogInspection, report: CatalogCheckReport, config: SayloProjectConfig,
-  inputs: PreparedTranslationImportInputs, resume?: BatchResume): TranslationImportPlan {
+  inputs: PreparedTranslationImportInputs, resume?: BatchResume, onIssue?: ImportIssueObserver): TranslationImportPlan {
   const { workfiles, selection, fingerprint } = inputs;
   if (resume) return planBatchResume(resume.recovery, resume.checkpointSource, workfiles, inspection, report, config, selection);
-  return planTranslationImportBatch(inspection, report, config, workfiles, selection, fingerprint);
+  return planTranslationImportBatch(inspection, report, config, workfiles, selection, fingerprint, onIssue);
 }
 
 export function applyPreparedTranslationImport(plan: TranslationImportPlan, inputs: PreparedTranslationImportInputs,

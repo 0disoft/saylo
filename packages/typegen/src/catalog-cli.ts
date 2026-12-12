@@ -11,10 +11,10 @@ import { readTranslationWorkfile, renderTranslationWorkfile } from './catalog-wo
 import { prepareTranslationImportInputs } from './catalog-import-inputs.js';
 import { createCatalogWorkIndex } from './catalog-work-index.js';
 import { encodeManagedSelection, readTranslationSelection, readTranslationSelectionEntries } from './catalog-work-selection.js';
-import { planTranslationImport, translationImportPlanId } from './catalog-import.js';
+import { translationImportPlanId } from './catalog-import.js';
 import { createImportDiff } from './catalog-diff.js';
 import { TranslationApplyError, TranslationImportPlanChangedError } from './catalog-apply.js';
-import { applyPreparedTranslationImport, planPreparedTranslationBatch, readBatchRecovery, selectBatchResume } from './catalog-import-batch.js';
+import { applyPreparedTranslationImport, planCliImport, readBatchRecovery, selectBatchResume } from './catalog-import-batch.js';
 import { openReviewBatchCheckpoint } from './review-batch-checkpoint.js';
 import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
 import { planReviewApproval } from './catalog-approve.js';
@@ -180,7 +180,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         baseLocale: config.baseLocale, files: invocation.files, manifest, selectionFile: values.selection,
         xliffCheckpoint, xliffProfile, registry, signal, mode: checkpointFile === undefined ? 'cli' : 'checkpoint',
       });
-      const { workfiles, relocations, selection, checkpoint } = inputs;
+      const { relocations, selection, checkpoint } = inputs;
       cancellation?.throwIfCancelled();
       const persistence = checkpointFile === undefined ? undefined
         : await openReviewBatchCheckpoint(checkpointFile, config, manifest!, [filename, config.baseline, config.messageRegistry,
@@ -192,9 +192,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       const resume = selectBatchResume(values.resume === true, previous, recovery);
       const blockedCheckpoint = values.resume && !resume ? 'The batch checkpoint cannot be resumed.'
         : previous?.checkpoint && !values.resume ? 'A batch checkpoint already exists. Resume it or choose a new checkpoint file.' : undefined;
-      let plan = manifest === undefined && workfiles.length === 1 && !registry
-        ? planTranslationImport(inspected.inspection, report, config, workfiles[0]!.work, selection)
-        : planPreparedTranslationBatch(inspected.inspection, report, config, inputs, resume);
+      let plan = planCliImport(inspected.inspection, report, config, inputs, resume);
       if (blockedCheckpoint) plan = { ...plan, files: [], report: { ...plan.report, blocked: true, changes: [],
         diagnostics: [{ code: 'BATCH_CHECKPOINT_UNAVAILABLE', message: `${blockedCheckpoint} Status: ${checkpointStatus}.` }] } };
       let result = plan.report;

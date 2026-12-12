@@ -11,6 +11,8 @@ import type { NamedTranslationWorkfile, TranslationWorkEntry, TranslationWorkfil
 import { workIdentity } from './catalog-work-selection.js';
 import type { TranslationWorkIdentity } from './catalog-work-selection.js';
 
+export type ImportIssueObserver = (entry: TranslationWorkIdentity) => void;
+
 export interface ImportGuard { readonly file: string; readonly source: string | null }
 export interface ImportFile extends ImportGuard { readonly nextSource: string; readonly sourceName: string; readonly baseFile: string }
 export interface TranslationImportReport {
@@ -102,14 +104,14 @@ function planImportFile(input: CatalogInspection, config: SayloProjectConfig, pa
 
 /** Validate the entire candidate before any I/O mutation; merge only explicit completed translations. */
 export function planTranslationImport(input: CatalogInspection, checked: CatalogCheckReport,
-  config: SayloProjectConfig, work: TranslationWorkfile, selection?: ReadonlySet<string>): TranslationImportPlan {
-  return planImportEntries(input, checked, config, work.entries, selection);
+  config: SayloProjectConfig, work: TranslationWorkfile, selection?: ReadonlySet<string>, onIssue?: ImportIssueObserver): TranslationImportPlan {
+  return planImportEntries(input, checked, config, work.entries, selection, onIssue);
 }
 
 /** Merge proposals by work identity and validate them against one catalog inspection. */
 export function planTranslationImportBatch(input: CatalogInspection, checked: CatalogCheckReport,
   config: SayloProjectConfig, workfiles: readonly NamedTranslationWorkfile[], selection?: ReadonlySet<string>,
-  batchFingerprint?: string): TranslationImportPlan {
+  batchFingerprint?: string, onIssue?: ImportIssueObserver): TranslationImportPlan {
   const groups = new Map<string, BatchEntry>();
   for (const { file, work } of workfiles) for (const entry of work.entries) {
     const identity = workIdentity(entry);
@@ -137,6 +139,7 @@ export function planTranslationImportBatch(input: CatalogInspection, checked: Ca
       entries.push(entry);
       continue;
     }
+    onIssue?.(entry);
     const { locale, namespace, id: messageId } = entry;
     const id = `${namespace}:${messageId}`;
     const files = [...group.files];
@@ -144,12 +147,12 @@ export function planTranslationImportBatch(input: CatalogInspection, checked: Ca
     conflicts.push({ code: checkpointConflict ? 'BATCH_CHECKPOINT_CONFLICT' : 'BATCH_TRANSLATION_CONFLICT', id, files,
       message: `${locale} ${id}: Workfiles have ${reason}: ${files.map(file => JSON.stringify(file)).join(', ')}.` });
   }
-  const plan = planImportEntries(input, checked, config, entries, selection, conflicts, groups);
+  const plan = planImportEntries(input, checked, config, entries, selection, onIssue, conflicts, groups);
   return batchFingerprint === undefined ? plan : { ...plan, batchFingerprint };
 }
 
 function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport, config: SayloProjectConfig,
-  entries: readonly TranslationWorkEntry[], selection?: ReadonlySet<string>, conflicts: readonly ImportDiagnostic[] = [],
+  entries: readonly TranslationWorkEntry[], selection?: ReadonlySet<string>, onIssue?: ImportIssueObserver, conflicts: readonly ImportDiagnostic[] = [],
   groups?: ReadonlyMap<string, BatchEntry>): TranslationImportPlan {
   const diagnostics: ImportDiagnostic[] = checked.diagnostics
     .filter(issue => issue.severity === 'error' && !IMPORT_REPAIRABLE_ISSUES.has(issue.code))
@@ -160,6 +163,7 @@ function planImportEntries(input: CatalogInspection, checked: CatalogCheckReport
   const targets = new Set(checked.locales);
   const catalogs = createWorkfileCatalogLookup(input.files, config.baseLocale);
   function addDiagnostic(issue: ImportDiagnostic, entry: TranslationWorkIdentity) {
+    onIssue?.(entry);
     const group = groups?.get(workIdentity(entry));
     if (!group) { diagnostics.push(issue); return; }
     const files = [...group.files];

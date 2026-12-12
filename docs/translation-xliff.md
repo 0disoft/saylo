@@ -86,6 +86,21 @@ Use the same `saylo-translation-batch/v1` manifest as the import dry run. Paths 
 
 The `saylo-crowdin-return-batch/v1` report records the manifest SHA-256 and lists the files in manifest order. Each readable pair includes the single-file report with both input hashes. An unreadable or invalid UTF-8 pair is reported alongside the remaining files. Exit 2 takes precedence for input errors, exit 1 means at least one checked pair is blocked, and exit 0 means all checked pairs are compatible. Use the import dry run and explicit approval when applying translations.
 
+#### Preview a Crowdin import
+
+Run from a project with `saylo.config.json` or supply `--config`. Use the same optional `--locales` override when applying the plan.
+
+```sh
+saylo crowdin-check --batch-manifest handoff/batch.json --preview-import --json
+saylo crowdin-check --batch-manifest handoff/batch.json --preview-import --emit-review-selection > recheck.json
+```
+
+The read-only `saylo-crowdin-preview/v1` JSON includes the original return diagnostics in `checks`. When all Crowdin pairs pass, `importPreview` evaluates the entire manifest, including other workfile formats. It contains the proposed changes, changeCount, diagnostics, managed relocations and planId. A blocked plan has a null ID. A failed return check leaves importPreview null.
+
+Exit 0 means the plan is ready, even if some units are pending. Inspect the changes before using `saylo import --batch-manifest handoff/batch.json --apply --expect-plan <planId>`. For one file use `--file returned.xlf --xliff-checkpoint original.json` in both commands and add `--xliff-profile crowdin` to import. Use the standard import dry run for checkpoint resume or a restricted import selection. Approval remains a separate action.
+
+Exit 1 means review is required. The selection includes pending, source-copy and disputed Crowdin units plus identifiable import conflicts. Missing current keys or targets appear in `unresolved`. File-level issues and unknown units remain in the diagnostics. With `--emit-review-selection`, stdout contains only the selection (v1 or managed v2), suitable for `saylo export --selection recheck.json`. On exit 1 the report goes to stderr and the selection may be partial. Exit 2 means invalid input or a project error. Discard redirected output on exit 2.
+
 #### Reproduce the Crowdin exchange
 
 From a Saylo source checkout, build the CLI and create a synthetic English-to-French probe.
