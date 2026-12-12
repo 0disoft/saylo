@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { auditSite as auditOutput } from '@0disoft/saylo-vite/site-deployment';
 import { createAuditReader } from '../../examples/astro-starter/scripts/audit-http.mjs';
 import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
 import { inspectAdsTxt } from '../../examples/astro-starter/scripts/check-ads.mjs';
@@ -7,6 +12,38 @@ import { inspectAdsTxt } from '../../examples/astro-starter/scripts/check-ads.mj
 const origin = 'https://example.test';
 const budgets = { maxRequests: 20, maxDurationMs: 5000, maxResponseBytes: 32, maxTotalBytes: 128 };
 const accepts = contentType => contentType?.startsWith('text/plain');
+
+test('local site and ads audits only accept linked files inside the output directory', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'saylo-output-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outDir = path.join(root, 'dist');
+  await mkdir(outDir);
+  const sitemap = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>' + origin + '/</loc></url></urlset>';
+  const ads = 'example.org, publisher, DIRECT';
+  await writeFile(path.join(outDir, 'index.html'), `<html lang="en"><head><link rel="canonical" href="${origin}/"></head></html>`);
+  const audit = () => auditOutput({ ads: true }, { outDir, readOrigin: () => origin });
+  const file = pathToFileURL(path.join(outDir, 'ads.txt'));
+  for (const directory of [root, outDir]) {
+    for (const [name, content] of [['sitemap.xml', sitemap], ['ads.txt', ads]]) {
+      const target = path.join(directory, 'source-' + name);
+      await writeFile(target, content);
+      const link = path.join(outDir, name);
+      await rm(link, { force: true });
+      await symlink(target, link, 'file');
+    }
+    const report = await audit();
+    const standalone = await inspectAdsTxt({ file });
+    if (directory === root) {
+      assert.equal(report.passed, false);
+      assert.ok(report.issues.some(issue => issue.code === 'output-unreadable' && issue.url === origin + '/sitemap.xml'));
+      assert.deepEqual(report.ads.issues, [{ code: 'file-unreadable' }]);
+      assert.deepEqual(standalone.issues, [{ code: 'file-unreadable' }]);
+    } else {
+      assert.equal(report.passed, true, JSON.stringify(report.issues));
+      assert.equal(standalone.passed, true);
+    }
+  }
+});
 
 test('standalone ads.txt validation bounds the final decoded response after a redirect', async t => {
   const partnerUrl = 'https://partner.example/ads.txt';

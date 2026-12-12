@@ -1,6 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { assertPassingPublicationReport, sha256 } from './deployment-evidence.mjs';
+import { resolveOutputFile } from './output-file.js';
 import { readRouteIndex } from './route-plan.mjs';
 import { siteOrigin } from './site-origin.mjs';
 
@@ -27,10 +28,7 @@ export async function fingerprintRouteIndex<Index extends RouteIndex>(
   for (let start = 0; start < sourcePages.length; start += batchSize) {
     const batch = await Promise.all(sourcePages.slice(start, start + batchSize).map(async page => {
       const pathname = decodeURIComponent(new URL(page.url).pathname);
-      const filename = await realpath(path.join(directory, pathname, 'index.html'));
-      const relative = path.relative(directory, filename);
-      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
-        throw new Error(`Built HTML for ${page.url} must resolve inside the build output directory.`);
+      const filename = await resolveOutputFile(directory, path.join(directory, pathname, 'index.html'), `Built HTML for ${page.url}`);
       return { ...page, htmlSha256: sha256(await readFile(filename)) };
     }));
     pages.push(...batch);

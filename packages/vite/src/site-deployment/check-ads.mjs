@@ -1,4 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveOutputFile } from './output-file.js';
 import { createAuditReader } from './audit-http.mjs';
 
 const domain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
@@ -69,8 +72,12 @@ export async function inspectAdsTxt({ origin, file, label, ads, readHttp = readA
       issues.push({ code: 'request-failed', message: error.message });
     }
   } else {
-    try { body = await readFile(file, { encoding: 'utf8', flag: 'r' }); }
-    catch (error) {
+    try {
+      const source = file instanceof URL ? fileURLToPath(file) : file;
+      const filename = typeof source === 'string'
+        ? await resolveOutputFile(await realpath(path.dirname(source)), source, 'ads.txt') : source;
+      body = await readFile(filename, { encoding: 'utf8', flag: 'r' });
+    } catch (error) {
       issues.push({ code: error.code === 'ENOENT' ? 'file-missing' : 'file-unreadable' });
     }
   }

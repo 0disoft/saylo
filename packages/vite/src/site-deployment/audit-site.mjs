@@ -1,4 +1,5 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { resolveOutputFile } from './output-file.js';
+import { readFile, readdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { parse } from 'parse5';
@@ -160,7 +161,10 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
 
   async function readOutput(url, file, type, reportIssue, fingerprint = false) {
     try {
-      if (!values.live) return { body: await readFile(file, 'utf8') };
+      if (!values.live) {
+        const filename = await resolveOutputFile(await realpath(outDir), file, 'Site output');
+        return { body: await readFile(filename, 'utf8') };
+      }
       const response = await http.read(url, contentType => type.test(contentType ?? ''), { fingerprint });
       if (response.body !== undefined) return response;
       reportIssue(response.status === 200 ? 'unexpected-content-type' : 'http-status', { url, status: response.status });
