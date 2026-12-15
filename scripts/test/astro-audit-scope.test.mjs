@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { prepareRequestBoot } from '@0disoft/saylo-core/runtime';
 import { getCatalogRevisionContractId } from '@0disoft/saylo-vite/catalog-promotion';
 import { openHttpCatalogRevision } from '@0disoft/saylo-vite/http';
-import { createDeploymentBuildEvidence } from '@0disoft/saylo-vite/site-deployment';
+import { auditDeploymentOutput, createDeploymentBuildEvidence } from '@0disoft/saylo-vite/site-deployment';
 import { createActivationFixture } from '../../benchmarks/http-catalog-activation-fixture.mjs';
 import { changedAuditScope } from '../../examples/astro-starter/scripts/audit-scope.mjs';
 import { auditSite } from '../../examples/astro-starter/scripts/audit-site.mjs';
@@ -100,6 +100,11 @@ test('standalone build evidence hashes emitted HTML and can be read by the exist
   const parsed = readDeploymentBuild({ data: JSON.parse(stdout), sha256: 'fixture-digest' }, origin);
   assert.equal(parsed.index.htmlByPath.size, entries.length);
   assert.equal(parsed.index.digest, readRouteIndex(routeIndex, origin).digest);
+  const offline = await auditDeploymentOutput(evidence, outputDirectory);
+  assert.equal(offline.expectedPages, entries.length);
+  assert.equal(offline.passed, false); // missing sitemap
+  await writeFile(missing.path, 'changed');
+  await assert.rejects(auditDeploymentOutput(evidence, outputDirectory), /Built HTML differs/);
 });
 
 test('scope includes reciprocal pages and HTML-only edits, with full fallback for v1.22 indexes', () => {

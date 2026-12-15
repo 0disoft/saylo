@@ -15,6 +15,7 @@ import { readCatalogVerificationConcurrency } from './catalog-release-preflight.
 const help = `Usage: saylo-catalog-release <plan|apply|rollback> --store <directory> --contract <file.json> [options]
        saylo-catalog-release <plan|apply|rollback> --store <directory> --profiles <file.json> [options]
        saylo-catalog-release <transition-plan|transition-apply|transition-rollback> --store <directory> --profiles <file.json> --transition <file.json> [options]
+       saylo-catalog-release audit-deployment-output --build <file.json> --output-dir <directory>
        saylo-catalog-release create-deployment-targets --deployment-map <file.json>
        saylo-catalog-release verify-deployment --receipt <file.json> --endpoints <file.json> [options]
        saylo-catalog-release create-deployment-build --site <origin> --publication <file.json> --route-index <file.json> --output-dir <directory>
@@ -148,6 +149,15 @@ async function createDeploymentBuild(args: readonly string[]) {
 
 async function main(args: readonly string[]) {
   if (args[0] === 'create-deployment-targets') { await createDeploymentTargets(args.slice(1)); return; }
+  if (args[0] === 'audit-deployment-output') {
+    const { values } = parseArgs({ args: args.slice(1), options: { build: { type: 'string' }, 'output-dir': { type: 'string' } } });
+    if (!values.build) throw new TypeError('Supply --build <file.json>.');
+    const { auditDeploymentOutput } = await import('./site-deployment/audit-site.mjs');
+    const report = await auditDeploymentOutput(await readJson(values.build), values['output-dir']);
+    console.log(JSON.stringify(report));
+    if (!report.passed) process.exitCode = 1;
+    return;
+  }
   if (args[0] === 'create-deployment-build') { await createDeploymentBuild(args.slice(1)); return; }
   if (args[0] === 'plan-site-deployments' || args[0] === 'verify-site-deployments') {
     const { runSiteDeploymentMatrixCli } = await import('./site-deployment/deployment-matrix.mjs');

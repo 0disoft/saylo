@@ -1,4 +1,4 @@
-export { auditOptions, auditSite } from './audit-site.mjs';
+export { auditOptions, auditSite, auditDeploymentOutput } from './audit-site.mjs';
 export { AuditLimitError, createAuditReader } from './audit-http.mjs';
 export { changedAuditScope } from './audit-scope.mjs';
 export { createDeploymentBuildEvidence, fingerprintRouteIndex } from './build-evidence.js';

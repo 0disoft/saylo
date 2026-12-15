@@ -56,30 +56,14 @@ const greetings = await Promise.all(${JSON.stringify([base, alternate])}.map(asy
   <body><main>{greetings.map(({ locale, text }) => <p lang={locale}>{text}</p>)}</main></body>
 </html>
 `,
-    'saylo.audit.mjs': `import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { auditSite, createDeploymentBuildEvidence, siteOrigin } from '@0disoft/saylo-vite/site-deployment';
+    'saylo.audit.mjs': `import { readFile } from 'node:fs/promises';
+import { auditDeploymentOutput } from '@0disoft/saylo-vite/site-deployment';
 
 const [file, outDir = 'dist'] = process.argv.slice(2);
 if (!file) throw new Error('Usage: node saylo.audit.mjs deployment-build.json [dist]');
-const build = JSON.parse(await readFile(file, 'utf8'));
-if (build.format !== 'saylo-deployment-build/v1') throw new Error('Expected create-deployment-build output.');
-const origin = siteOrigin(build.routeIndex.origin);
-const current = await createDeploymentBuildEvidence({ origin, publication: build.publication,
-  routeIndex: build.routeIndex, outputDirectory: outDir });
-if (current.routeIndex.pages.some((page, i) => page.htmlSha256 !== build.routeIndex.pages[i].htmlSha256))
-  throw new Error('Built HTML differs from the supplied evidence.');
-const dir = await mkdtemp(path.join(tmpdir(), 'saylo-audit-'));
-try {
-  const index = path.join(dir, 'site-index.json');
-  await writeFile(index, JSON.stringify({ format: 'saylo-site-index/v1', origin, pages: build.routeIndex.pages }));
-  const report = await auditSite({ 'site-index': index }, { readOrigin: () => origin, outDir });
-  console.log(JSON.stringify(report, null, 2));
-  if (!report.passed) process.exitCode = 1;
-} finally {
-  await rm(dir, { recursive: true, force: true });
-}
+const report = await auditDeploymentOutput(JSON.parse(await readFile(file, 'utf8')), outDir);
+console.log(JSON.stringify(report, null, 2));
+if (!report.passed) process.exitCode = 1;
 `,
   };
 }

@@ -1,3 +1,4 @@
+import { siteOrigin } from './site-origin.mjs';
 import { resolveOutputFile } from './output-file.js';
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -75,10 +76,11 @@ export const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolea
 
 /**
  * @param {Record<string, string | boolean | undefined>} values
- * @param {{ readOrigin: () => string, outDir?: string, adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
+ * @param {{ readOrigin: () => string, outDir?: string, localIndex?: ReturnType<typeof readDeploymentBuild>["index"], adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
  * @param {ReturnType<typeof scopeDeploymentBuild> & { previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
  */
-export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest }, prepared) {
+export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest, localIndex }, prepared) {
+  if (localIndex && (values.live || prepared)) throw new Error("Local index requires offline audit.");
   function budgetOption(name) {
     const [fallback, maximum] = numericOptions[name];
     if (values[name] === undefined) return fallback;
@@ -150,6 +152,9 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
       scope = changedAuditScope(before, after, origin, redirects);
       expected = scope.expected;
     } catch (error) { issue('invalid-audit-scope', { message: error.message }); }
+  } else if (localIndex) {
+    expected = localIndex.seo;
+    htmlByPath = localIndex.htmlByPath;
   } else if (values['site-index'] !== undefined) {
     try { expected = await readSiteIndex(values['site-index'], origin, pageUrl); }
     catch (error) { issue('invalid-site-index', { message: error.message }); }
@@ -157,13 +162,14 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
   const inputValid = changed ? scope !== undefined : (!exactBuild && values['site-index'] === undefined) || expected !== undefined;
   const http = values.live && inputValid
     ? createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, undefined, acquireRequest) : undefined;
-  const indexReport = (changed && !exactBuild) || values['site-index'] !== undefined ? { expectedPages: expected?.size ?? 0 } : {};
+  const indexReport = localIndex || (changed && !exactBuild) || values['site-index'] !== undefined ? { expectedPages: expected?.size ?? 0 } : {};
 
   async function readOutput(url, file, type, reportIssue, fingerprint = false) {
     try {
       if (!values.live) {
         const filename = await resolveOutputFile(await realpath(outDir), file, 'Site output');
-        return { body: await readFile(filename, 'utf8') };
+        const bytes = await readFile(filename);
+        return { body: bytes.toString('utf8'), ...(localIndex ? { sha256: sha256(bytes) } : {}) };
       }
       const response = await http.read(url, contentType => type.test(contentType ?? ''), { fingerprint });
       if (response.body !== undefined) return response;
@@ -354,4 +360,14 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
     sitemapPages: listed.size, auditedPages: pages.size, ...indexReport, ...(coverage ? { coverage } : {}),
     ...(exactBuild ? { build: { sha256: buildSha256, expectedPages: expected?.size ?? 0, publicationApproved: inputValid } } : {}),
     ...(ads ? { ads } : {}), ...(htmlEvidence ? { htmlEvidence } : {}), passed, issues: findings };
+}
+
+/** Verify exact local HTML bytes and run the full offline site audit without writing an index. */
+export async function auditDeploymentOutput(build, outDir = 'dist') {
+  const origin = siteOrigin(build?.routeIndex?.origin);
+  const { index } = readDeploymentBuild({ data: build, sha256: sha256(JSON.stringify(build)) }, origin);
+  const report = await auditSite({}, { readOrigin: () => origin, outDir, localIndex: index });
+  if (report.issues.some(issue => issue.code === 'build-html-mismatch'))
+    throw new Error('Built HTML differs from the supplied evidence.');
+  return report;
 }
