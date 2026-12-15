@@ -1,3 +1,4 @@
+import { explainDeploymentPlan } from './deployment-diff.mjs';
 import { parseArgs } from 'node:util';
 import { parseDeploymentRequestConcurrency, parseDeploymentRouteConcurrency } from '../catalog-deployment-audit.js';
 import { prepareDeploymentPlan } from './deployment-plan.mjs';
@@ -5,7 +6,7 @@ import { readApprovedDeployment, rejectedDeploymentPlan, verifySiteDeployment } 
 import { siteOrigin } from './site-origin.mjs';
 
 const help = 'Usage: saylo-catalog-release verify-site-deployment --site <origin> --build <file.json> ' +
-  '--receipt <file.json> --endpoints <file.json> [--ads] [--deployment-map <file.json>] [--create-plan | --plan <file.json>] ' +
+  '--receipt <file.json> --endpoints <file.json> [--ads] [--deployment-map <file.json>] [--create-plan | --plan <file.json> [--explain-plan [--approved-build <file.json>]]] ' +
   '[--previous-build <file.json> --previous-verification <file.json> [--redirects <file.json>]] [--carry-html-evidence] ' +
   '[--verification-route-concurrency <1-32>] [--verification-request-concurrency <count>]';
 
@@ -18,6 +19,7 @@ const emit = report => console.log(JSON.stringify(report, null, 2));
 export async function runSiteDeploymentCli(args, legacy) {
   const { values } = parseArgs({ args: [...args], options: {
     ...(legacy ? {} : { site: { type: 'string' }, help: { type: 'boolean', short: 'h' } }),
+    'explain-plan': { type: 'boolean' }, 'approved-build': { type: 'string' },
     build: { type: 'string' }, receipt: { type: 'string' },
     endpoints: { type: 'string' }, ads: { type: 'boolean' }, 'create-plan': { type: 'boolean' }, plan: { type: 'string' },
     'deployment-map': { type: 'string' }, 'previous-build': { type: 'string' }, 'previous-verification': { type: 'string' }, redirects: { type: 'string' },
@@ -27,6 +29,9 @@ export async function runSiteDeploymentCli(args, legacy) {
     console.log(help);
     return 0;
   }
+  if (values['approved-build'] !== undefined && (!values['approved-build'].trim() || !values['explain-plan']))
+    throw new Error('--approved-build requires --explain-plan and a file.');
+  if (values['explain-plan'] && !values.plan) throw new Error('--explain-plan requires --plan.');
   if (!values.build || !values.receipt || !values.endpoints)
     throw new Error('Supply --build <deployment-build.json>, --receipt <applied.json> and --endpoints <targets.json>.');
 
@@ -45,6 +50,11 @@ export async function runSiteDeploymentCli(args, legacy) {
   if (values['create-plan']) {
     emit((await prepareDeploymentPlan(values, readOrigin())).plan);
     return 0;
+  }
+  if (values['explain-plan']) {
+    const diff = await explainDeploymentPlan(values, readOrigin());
+    emit(diff);
+    return diff.approvalRequired ? 1 : 0;
   }
   let prepared;
   if (values.plan !== undefined) {

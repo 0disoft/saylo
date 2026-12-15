@@ -7,3 +7,4 @@ export { prepareDeploymentPlan } from './deployment-plan.mjs';
 export { runSiteDeploymentCli } from './deployment-cli.mjs';
 export { approveRouteRedirects, compareRouteIndexes, planRouteChanges, readRouteIndex } from './route-plan.mjs';
 export { siteOrigin } from './site-origin.mjs';
+export { explainDeploymentPlan } from './deployment-diff.mjs';
