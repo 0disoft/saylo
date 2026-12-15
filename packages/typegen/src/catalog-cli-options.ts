@@ -41,6 +41,7 @@ Options:
   --xliff-checkpoint <file.json> Export a separate checkpoint with --out-file or read it with one XLIFF workfile.
   --xliff-profile <crowdin>  Interpret a Crowdin return with its separate XLIFF checkpoint.
   --key-usage <file.json>    Attach Vite inspectKeyUsage evidence to review-report.
+  --route-report <file>      Filter --select-work by one or more --route <id> values from a route recommendation.
   --select-work              Emit the review's translation selection as JSON (review-report only).
   --handoff <new-directory> Save a snapshot, selection and per-locale workfiles from review-report.
   --handoff-xliff-profile <crowdin> Declare how to read XLIFF returns in the generated batch manifest.
@@ -73,6 +74,7 @@ export function parseCatalogArguments(args: readonly string[]) {
     'workfile-only': { type: 'boolean' },
     metadata: { type: 'string' }, reviewer: { type: 'string' }, 'reviewed-at': { type: 'string' },
     format: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'xliff-profile': { type: 'string' }, 'key-usage': { type: 'string' },
+    'route-report': { type: 'string' }, route: { type: 'string', multiple: true },
     'select-work': { type: 'boolean' }, selection: { type: 'string' },
     handoff: { type: 'string' }, 'handoff-xliff-profile': { type: 'string' },
     'require-approved': { type: 'boolean' },
@@ -126,6 +128,9 @@ export function parseCatalogArguments(args: readonly string[]) {
   }
   if (values['key-usage'] !== undefined && command !== 'review-report')
     throw new CatalogUsageError('--key-usage is only supported with review-report.');
+  if ((values['route-report'] !== undefined || values.route) &&
+      (!values['select-work'] || !values['route-report']?.trim() || !values.route?.every(id => id.trim())))
+    throw new CatalogUsageError('--route-report requires --select-work and at least one --route.');
   if (values['select-work'] && command !== 'review-report')
     throw new CatalogUsageError('--select-work is only supported with review-report.');
   if (values['require-approved'] && (command !== 'review-report' || !values.selection || values['select-work']))

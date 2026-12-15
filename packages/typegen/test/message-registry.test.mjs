@@ -74,6 +74,10 @@ test('managed workfiles bind stable IDs in JSON, PO and both XLIFF profiles thro
   const selected = await f.run(0, 'crowdin-check', ...pair, '--preview-import', '--emit-review-selection');
   assert.deepEqual(selected, { format: 'saylo-translation-selection/v2', baseLocale: 'en', projectId: registry.projectId,
     entries: [{ locale: 'ko', messageId: work.entries[0].messageId }] });
+  await f.save('routes.json', { format: 'saylo-route-catalog-recommendations/v1', baseLocale: 'en',
+    routes: [{ routeId: '/', status: 'ready', diagnostics: [], evidence: [] }] });
+  assert.deepEqual(await f.run(0, 'crowdin-check', ...pair, '--preview-import', '--emit-review-selection',
+    '--route-report', 'routes.json', '--route', '/'), { ...selected, entries: [] });
   await f.save('selection.json', selected);
   assert.deepEqual(await f.run(0, 'export', '--selection', 'selection.json'), work);
   const checked = await f.run(0, 'crowdin-check', ...pair, '--preview-import');

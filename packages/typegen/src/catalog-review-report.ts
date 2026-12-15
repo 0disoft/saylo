@@ -174,9 +174,33 @@ export function printCatalogReviewReport(report: ReturnType<typeof createCatalog
   return lines.join('\n');
 }
 
-export function selectReviewWork(report: ReturnType<typeof createCatalogReviewReport>) {
+export async function readRouteReviewKeys(file: string, ids: readonly string[], baseLocale: string) {
+  const data: unknown = JSON.parse(await readFile(file, 'utf8'));
+  if (!object(data) || data.format !== 'saylo-route-catalog-recommendations/v1' ||
+    data.baseLocale !== baseLocale || !Array.isArray(data.routes)) throw new TypeError('Expected matching route recommendations.');
+  const keys = new Set<string>();
+  for (const id of new Set(ids)) {
+    const matches: unknown[] = data.routes.filter(row => object(row) && row.routeId === id);
+    const row = matches[0];
+    if (matches.length !== 1 || !object(row) || row.status !== 'ready' || !Array.isArray(row.evidence) ||
+        !Array.isArray(row.diagnostics) || row.diagnostics.length) throw new Error('Unknown or unresolved route: ' + id);
+    for (const group of row.evidence) {
+      if (!object(group) || typeof group.namespace !== 'string' || !group.namespace || group.namespace.includes(':') ||
+          !Array.isArray(group.usages) || !group.usages.length) throw new Error('Invalid route evidence.');
+      for (const use of group.usages) {
+        if (!object(use) || typeof use.key !== 'string' || !use.key.startsWith(group.namespace + ':') ||
+            use.key.length <= group.namespace.length + 1) throw new Error('Invalid route usage.');
+        keys.add(use.key);
+      }
+    }
+  }
+  return keys;
+}
+
+export function selectReviewWork(report: ReturnType<typeof createCatalogReviewReport>, keys?: ReadonlySet<string>) {
   const targets = new Set(report.locales);
   const entries = report.changes.flatMap(change => {
+    if (keys && !keys.has(change.key)) return [];
     const [namespace, id] = splitKey(change.key);
     return change.locales.filter(target => targets.has(target.locale) && target.tasks.some(task => task.action !== 'retain'))
       .map(({ locale }) => ({ locale, namespace, id }));

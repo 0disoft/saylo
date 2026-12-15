@@ -114,7 +114,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       console.log(JSON.stringify({ format: 'saylo-file-output/v1', command, writtenFiles, blocked }));
     };
     if (command === 'review-report') {
-      const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage, selectReviewWork } = await import('./catalog-review-report.js');
+      const { createCatalogReviewReport, printCatalogReviewReport, readReviewUsage, readRouteReviewKeys, selectReviewWork } = await import('./catalog-review-report.js');
       const [resolved, usage, approvalSelection] = await Promise.all([
         values.file === undefined ? undefined : readResolvedWork(values.file),
         values['key-usage'] === undefined ? undefined : readReviewUsage(values['key-usage'], config.baseLocale),
@@ -143,7 +143,9 @@ async function runCatalog(args: readonly string[]): Promise<void> {
       } else if (values['select-work']) {
         if (result.blocked) await emitJson(result, true, false);
         else {
-          const selected = selectReviewWork(result);
+          const keys = values['route-report'] && values.route
+            ? await readRouteReviewKeys(values['route-report'], values.route, config.baseLocale) : undefined;
+          const selected = selectReviewWork(result, keys);
           await emitJson(registry ? encodeManagedSelection(config.baseLocale, selected.entries, registry) : selected, false, true);
         }
       }

@@ -12,6 +12,7 @@ const help = `Usage: saylo crowdin-check --file <returned.xliff> --xliff-checkpo
        saylo crowdin-check --batch-manifest <file.json> [--json]
 
 Add --preview-import [--config saylo.config.json] [--locales fr,de] to preview the full import as JSON.
+Use --route-report <file> with repeated --route <id> to filter emitted selections.
 Add --emit-review-selection to the preview to print a reusable selection instead.
 
 Compare a Crowdin return with its original Saylo checkpoint. Both files are read locally.
@@ -89,6 +90,7 @@ function printBatch(report: Awaited<ReturnType<typeof checkBatch>>['report'], js
 export async function runCrowdinCheck(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: {
     file: { type: 'string' }, 'xliff-checkpoint': { type: 'string' }, 'batch-manifest': { type: 'string' },
+    'route-report': { type: 'string' }, route: { type: 'string', multiple: true },
     'preview-import': { type: 'boolean' }, 'emit-review-selection': { type: 'boolean' },
     config: { type: 'string' }, locales: { type: 'string' },
     json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
@@ -98,6 +100,10 @@ export async function runCrowdinCheck(args: readonly string[]): Promise<void> {
   const emit = values['emit-review-selection'];
   if (!preview && (emit || values.config !== undefined || values.locales !== undefined))
     throw new CatalogUsageError('--emit-review-selection, --config and --locales require --preview-import.');
+  const routes = values['route-report'] && values.route?.every(id => id.trim())
+    ? { file: values['route-report'], ids: values.route } : undefined;
+  if ((values['route-report'] !== undefined || values.route) && (!routes || !emit))
+    throw new CatalogUsageError('Route filtering requires --route-report, --route and --emit-review-selection.');
   const snapshot = preview ? new Map<string, Uint8Array>() : undefined;
   const manifest = values['batch-manifest'];
   const checkpoint = values['xliff-checkpoint'];
@@ -107,13 +113,13 @@ export async function runCrowdinCheck(args: readonly string[]): Promise<void> {
     const batch = await checkBatch(manifest, snapshot);
     if (!snapshot) return printBatch(batch.report, Boolean(values.json));
     return previewCrowdinImport({ snapshot, manifest: batch.manifest, checks: batch.report,
-      config: values.config, locales: values.locales, emit });
+      config: values.config, locales: values.locales, routes, emit });
   }
   if (!values.file || !/\.(?:xlf|xliff)$/i.test(values.file) || !checkpoint?.endsWith('.json'))
     throw new CatalogUsageError('crowdin-check requires an .xlf or .xliff --file and the original .json --xliff-checkpoint.');
   const report = await readPair(values.file, checkpoint, snapshot);
   if (snapshot) return previewCrowdinImport({ snapshot, file: values.file, checkpoint, checks: report,
-    config: values.config, locales: values.locales, emit });
+    config: values.config, locales: values.locales, routes, emit });
   console.log(values.json ? JSON.stringify(report) : printReport(report));
   process.exitCode = report.outcome === 'blocked' ? 1 : 0;
 }

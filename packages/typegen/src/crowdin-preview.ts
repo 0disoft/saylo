@@ -19,6 +19,7 @@ type Preview = {
   snapshot: ReadonlyMap<string, Uint8Array>;
   config: string | undefined;
   locales: string | undefined;
+  routes: { file: string; ids: string[] } | undefined;
   emit: boolean | undefined;
 } & ({ manifest: TranslationBatchManifest; checks: CrowdinBatchReport }
   | { file: string; checkpoint: string; checks: CrowdinPairReport });
@@ -72,7 +73,9 @@ async function preview(input: Preview) {
     importPreview = { ...plan.report, changeCount: plan.report.changes.length,
       planId: translationImportPlanId(plan), relocations: inputs.relocations };
   }
-  const entries = [...review.values()];
+  const allowed = input.routes && await (await import('./catalog-review-report.js'))
+    .readRouteReviewKeys(input.routes.file, input.routes.ids, baseLocale);
+  const entries = [...review.values()].filter(row => !allowed || allowed.has(row.namespace + ':' + row.id));
   const selection = registry ? encodeManagedSelection(baseLocale, entries, registry) : createTranslationSelection(baseLocale, entries);
   return { importPreview, selection, unresolved: [...unresolved.values()] };
 }

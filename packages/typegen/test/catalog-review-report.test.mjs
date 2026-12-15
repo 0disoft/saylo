@@ -337,3 +337,14 @@ test('review selections keep JSON, PO and XLIFF work scoped through refresh and 
   await f.write('team.json', { ...team, entries: [] });
   assert.deepEqual(f.command(0, 'export', ...select, '--json').entries, []);
 });
+
+test('route review filters exact changed keys and blocks unresolved routes', async t => {
+  const f = await fixture(t);
+  await f.write(f.files[0], { title: 'Changed', added: 'New', same: 'Unchanged', removed: 'Remove me' });
+  const evidence = [{ namespace: 'common', usages: [{ key: 'common:added' }] }];
+  await f.write('routes.json', { format: 'saylo-route-catalog-recommendations/v1', baseLocale: 'en',
+    routes: ['a','b','c'].map(routeId => ({ routeId, evidence, diagnostics: [], status: routeId === 'c' ? 'needs-review' : 'ready' })) });
+  const args = ['--locales','fr','--select-work','--route-report','routes.json','--route','a','--json'];
+  assert.deepEqual(f.run(0,...args,'--route','b').entries, [{ locale: 'fr', namespace: 'common', id: 'added' }]);
+  assert.match(f.run(2,...args,'--route','c').error.message, /unresolved route/);
+});
