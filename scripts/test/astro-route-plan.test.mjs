@@ -78,3 +78,18 @@ test('invalid origin, duplicate stable identity and incomplete alternate groups 
   for (const row of incomplete.pages.filter(page => page.kind === 'article')) row.alternates = [{ locale: row.locale, url: row.url }];
   assert.throws(() => planRouteChanges(baseline, incomplete), /Alternate URLs do not match/);
 });
+
+test('v2 preserves identities across different localized depths and still rejects collisions', () => {
+  const before = index([article('en','walk'),article('ko','walk')]);
+  const after = index([{ ...article('en','walk'), ...page('en','/en/travel/parks/walk/') },
+    { ...article('ko','walk'), ...page('ko','/ko/산책/') }]);
+  assert.throws(() => planRouteChanges(before,after), /Invalid route index identity/);
+  after.format = 'saylo-route-index/v2';
+  const plan = planRouteChanges(before,after);
+  assert.equal(plan.blocked,false);
+  assert.equal(plan.redirects.length,2);
+  assert.equal(planRouteChanges(after,after).baseline, after.format);
+  const collision = index([{ ...article('en','walk'), ...page('en','/EN/') }]);
+  collision.format = after.format;
+  assert.throws(() => planRouteChanges(before,collision), /Duplicate route/);
+});

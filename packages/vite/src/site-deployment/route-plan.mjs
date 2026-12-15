@@ -3,6 +3,8 @@ import { linksMatch, parseSiteIndex, parseSitePages } from './audit-index.mjs';
 import { siteOrigin } from './site-origin.mjs';
 
 const indexFormat = 'saylo-route-index/v1';
+const nestedFormat = 'saylo-route-index/v2';
+export const isRouteFormat = format => format === indexFormat || format === nestedFormat;
 const planFormat = 'saylo-route-plan/v1';
 const hash = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const compare = (left, right) => left < right ? -1 : left > right ? 1 : 0;
@@ -30,7 +32,7 @@ const absolutePage = origin => value => {
 };
 
 export function readRouteIndex(index, origin) {
-  if (index?.format !== indexFormat || index.origin !== origin || !Array.isArray(index.pages) || !index.pages.length) {
+  if (!isRouteFormat(index?.format) || index.origin !== origin || !Array.isArray(index.pages) || !index.pages.length) {
     throw new Error(`Expected a nonempty ${indexFormat} for ${origin}.`);
   }
   const seo = parseSitePages(index.pages, absolutePage(origin));
@@ -40,7 +42,8 @@ export function readRouteIndex(index, origin) {
     const path = url.slice(origin.length);
     const depth = path.split('/').length - 2;
     if (Intl.getCanonicalLocales(locale)[0] !== locale ||
-      !(kind === 'home' && depth === 0 || kind === 'locale' && depth === 1 || kind === 'article' && depth === 3) ||
+      !(kind === 'home' && depth === 0 ||
+        (kind === 'locale' || kind === 'article') && (index.format === nestedFormat ? depth > 0 : depth === (kind === 'locale' ? 1 : 3))) ||
       (kind === 'article' ? typeof articleId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(articleId) ||
         typeof contentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(contentSha256) : articleId !== undefined || contentSha256 !== undefined)) {
       throw new Error(`Invalid route index identity for ${path}.`);
@@ -145,7 +148,7 @@ export function compareRouteIndexes(before, after, { aliases = [], status = 301 
   }
 
   issues.sort((left, right) => compare(JSON.stringify(left), JSON.stringify(right)));
-  const plan = { format: planFormat, origin, baseline: legacy ? 'site-index/v1' : indexFormat,
+  const plan = { format: planFormat, origin, baseline: legacy ? 'site-index/v1' : before.format,
     beforeSha256, afterSha256: current.digest, status, changes, redirects, issues, blocked: issues.length > 0 };
   return { previous, current, plan: { ...plan, planId: hash(plan) } };
 }

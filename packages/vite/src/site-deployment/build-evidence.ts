@@ -16,7 +16,7 @@ interface BuiltRouteIndexOptions<Index extends RouteIndex> {
   readonly outputDirectory: string | URL;
 }
 
-/** Fingerprint the directory-index HTML for each page of a v1 route index. */
+/** Fingerprint the directory-index HTML for each page of a v1 or v2 route index. */
 export async function fingerprintRouteIndex<Index extends RouteIndex>(
   { origin, routeIndex, outputDirectory }: BuiltRouteIndexOptions<Index>,
 ): Promise<FingerprintedIndex<Index>> {

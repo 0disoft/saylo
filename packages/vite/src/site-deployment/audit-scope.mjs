@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import { approveRouteRedirects, compareRouteIndexes } from './route-plan.mjs';
+import { isRouteFormat, approveRouteRedirects, compareRouteIndexes } from './route-plan.mjs';
 
 export function changedAuditScope(before, after, origin, approval, parsed) {
-  if (before?.format !== 'saylo-route-index/v1' || after?.format !== 'saylo-route-index/v1' ||
+  if (!isRouteFormat(before?.format) || !isRouteFormat(after?.format) ||
       before.origin !== origin || after.origin !== origin) {
     throw new Error('Changed audit requires two route indexes for SAYLO_SITE_URL.');
   }
