@@ -333,7 +333,7 @@ export function createMessageRuntime(options: MessageOptions) {
   const listeners = new Set<() => void>();
   return Object.freeze({
     getSnapshot: () => current,
-    getServerSnapshot: () => initial,
+    getServerSnapshot: () => boot ? initial : current,
     subscribe(listener: () => void) {
       lifetime.signal.throwIfAborted();
       listeners.add(listener);
