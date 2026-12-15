@@ -289,3 +289,72 @@ export async function verifyPages(bundle: Bundle, pages: readonly PageInput[], p
   return { format:'saylo-page-verification/v2' as const, passed, root:bundle.release.root,
     pages:proofs, checked, inherited, removed:[...old.keys()] };
 }
+
+export interface RecoveryInput {
+  readonly app: App;
+  readonly current: Bundle;
+  readonly previous: Bundle;
+  readonly receipt: Awaited<ReturnType<typeof promote>>;
+  readonly selection: readonly { ref: MessageRef; locale: string }[];
+  readonly retainUntil: number;
+}
+export function planRecovery(input: RecoveryInput) {
+  const { app,current,previous,receipt,selection,retainUntil } = input;
+  const { release,index } = verifyBundle(current);
+  const old = verifyBundle(previous);
+  const { projectId,baseLocale } = release;
+  const { plan } = receipt;
+  const { planId,...body } = plan;
+  if (receipt.format !== 'saylo-catalog-transition/v2' || plan.format !== 'saylo-deployment-plan/v3' ||
+      plan.root !== old.release.root || digest(body) !== planId || !plan.bindings.some(b => b.id === app.id) ||
+      old.release.projectId !== projectId || old.release.baseLocale !== baseLocale)
+    throw new Error('Unrelated recovery receipt.');
+  if (!selection.length || !Number.isSafeInteger(retainUntil) || retainUntil <= Date.now())
+    throw new Error('Recovery requires selection and future retention.');
+  const selected = new Set<string>();
+  const changedBases = new Set<string>();
+  for (const { ref,locale } of selection) {
+    const slot = slotOf(ref,projectId), address = addressOf(slot,locale);
+    const target = old.index.get(address);
+    if (!target || !index.has(address) || !app.contract.slots.includes(slot) || selected.has(address) ||
+        !plan.bindings.some(b => b.id === app.id && b.contract === digest(app.contract)))
+      throw new Error('Unbound or missing recovery target.');
+    if (locale !== baseLocale && !target.approval) throw new Error('Unapproved historical translation.');
+    if (locale === baseLocale && target.digest !== index.get(address)!.digest) changedBases.add(slot);
+    selected.add(address);
+  }
+  const segments = { ...current.segments };
+  const rows = release.assets.map(row => {
+    const address = addressOf(row.slot,row.locale);
+    if (!selected.has(address)) {
+      if (changedBases.has(row.slot)) throw new Error('Restore dependent locales with the base message.');
+      return row;
+    }
+    const target = old.index.get(address)!;
+    segments[target.segment] = previous.segments[target.segment]!;
+    return target;
+  });
+  const combined = { release:sealRelease(projectId,baseLocale,rows),segments };
+  // Avoid publishing unrelated records from historical segments.
+  const groups = new Map<string,Asset[]>();
+  for (const row of rows) {
+    const group = groups.get(row.segment) ?? [];
+    group.push(row);
+    groups.set(row.segment,group);
+  }
+  const bundle = repack(combined,[...groups.values()]);
+  const deployment = deploymentPlan(bundle,[app],release.root);
+  const change = { previousPlan:planId, app:app.id, selected:[...selected].sort(), retainUntil, deployment };
+  return { ...change, bundle, approval:digest(change) };
+}
+
+export async function applyRecovery(storeFor: (id: string) => SegmentStore, input: RecoveryInput, approval: string) {
+  const candidate = planRecovery(input);
+  if (candidate.approval !== approval) throw new Error('Recovery plan changed.');
+  const store = storeFor(candidate.app);
+  await stageBundle(store,candidate.bundle);
+  await store.retain(input.current.release.root,candidate.retainUntil);
+  await store.retain(candidate.deployment.root,candidate.retainUntil);
+  if (candidate.retainUntil <= Date.now()) throw new Error('Recovery retention expired.');
+  return promote(store,candidate.bundle,[input.app],candidate.deployment);
+}

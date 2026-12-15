@@ -186,3 +186,27 @@ test('changed base invalidates dependent translations only, layout changes are t
   assert.equal((await api.verifyPages(packed.bundle,unclear,next,checks)).checked.length,2);
   assert.equal(live,4);
 });
+
+test('approved recovery changes one app and locale and leaves the other app pinned',async()=>{
+  const reviewed=new Set([JSON.stringify(['fr','shop','hello'])]);
+  const old=fixture('Hello {name}',reviewed), app=binding(old);
+  const now=compileMessages(registry,'en',[old.catalogs[0],parseCatalog(JSON.stringify({
+    hello:'Salut {name}',pay:'{amount, number}'}),{locale:'fr',namespace:'shop'})],reviewed);
+  const plan=api.deploymentPlan(old.bundle,[app],null);
+  const receipt=await api.promote({compareAndSwap:async()=>true},old.bundle,[app],plan);
+  const input={app,current:now.bundle,previous:old.bundle,receipt,selection:[{ref:old.hello,locale:'fr'}],retainUntil:Date.now()+60000};
+  const candidate=api.planRecovery(input);
+  const pointers=new Map([['shop',now.bundle.release.root],['other',now.bundle.release.root]]);
+  const storeFor=id=>({async putImmutable(){},async retain(){},async compareAndSwap(expected,target){
+    if(pointers.get(id)!==expected)return false;
+    pointers.set(id,target);return true;
+  }});
+  await assert.rejects(api.applyRecovery(storeFor,input,'bad'),/changed/);
+  assert.throws(()=>api.planRecovery({...input,selection:[{ref:old.pay,locale:'fr'}]}),/Unapproved/);
+  await api.applyRecovery(storeFor,input,candidate.approval);
+  assert.equal(pointers.get('other'),now.bundle.release.root);
+  assert.equal(pointers.get('shop'),candidate.bundle.release.root);
+  const state=await runtime(old,{source:bundleSource(candidate.bundle)}).prepare([old.hello]);
+  assert.equal(state.t(old.hello,{name:'A'}),'Bonjour A');
+  await assert.rejects(api.applyRecovery(storeFor,input,candidate.approval),/Stale/);
+});
