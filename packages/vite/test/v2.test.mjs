@@ -253,3 +253,40 @@ test('projection removes unrelated directory rows, contract slots and segment pa
   assert.throws(()=>api.projectRoute(f.bundle,app,'/missing','fr'));
   await assert.rejects(runtime(projected).prepare([f.pay]));
 });
+
+test('local store publishes, reopens and rolls back on disk with the existing CAS protocol',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-v2-store-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const f=fixture(), apps=[binding(f)], store=await api.createMessageFileStore(root);
+  assert.equal(await store.current(),undefined);
+  const plan=api.deploymentPlan(f.bundle,apps,null);
+  await api.publishMessages(store,f.bundle,apps,plan);
+  const reopened=await api.createMessageFileStore(root);
+  const persisted = await reopened.current();
+  api.verifyBundle(persisted);
+  assert.deepEqual(persisted,JSON.parse(JSON.stringify(f.bundle)));
+  const state=await runtime(f,{source:bundleSource(persisted)}).prepare([f.hello]);
+  assert.equal(state.t(f.hello,{name:'A'}),'Bonjour A');
+  await assert.rejects(api.publishMessages(store,f.bundle,apps,plan),/Stale/);
+  const next=api.optimizeSegments(f.bundle,apps).bundle;
+  const until=Date.now()+60000;
+  await api.publishLayout(store,f.bundle,next,apps,api.planRepartition(f.bundle,next,apps,until));
+  assert.equal((await reopened.current()).release.root,next.release.root);
+  await api.publishLayout(reopened,next,f.bundle,apps,api.planRepartition(next,f.bundle,apps,until));
+  assert.equal((await store.current()).release.root,f.bundle.release.root);
+});
+
+test('ICU plural, rich tags and legacy formatting agree after a wire roundtrip',async()=>{
+  const f=fixture();
+  const catalogs=['en','fr'].map(locale=>parseCatalog(JSON.stringify({
+    hello:'<strong>{name}</strong>',pay:'{n, plural, one {# book} other {# books}}'
+  }),{locale,namespace:'shop',richText:{hello:['strong']}}));
+  const compiled=compileMessages(registry,'en',catalogs);
+  const app=runtime(compiled);
+  const state=await app.prepare(Object.values(compiled.refs));
+  const hydrated=runtime(compiled,{boot:JSON.parse(JSON.stringify(state.boot()))}).getSnapshot();
+  const legacy=createTranslator({baseCatalogs:[catalogs[0]],translations:[catalogs[1]],locale:'fr'});
+  assert.deepEqual(hydrated.tParts(compiled.refs['shop:hello'],{name:'Ada'}),legacy.tParts('shop:hello',{name:'Ada'}));
+  for (const n of [0,1,3]) assert.equal(hydrated.t(compiled.refs['shop:pay'],{n}),legacy.t('shop:pay',{n}));
+  assert.equal(hydrated.has(f.hello),false);
+});

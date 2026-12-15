@@ -385,3 +385,13 @@ export function projectRoute(bundle: Bundle, app: App, route: string, locale: st
     ? [[slot,{ [locale]:policies[slot]![locale]! }]] : []));
   return { parent:release.root, locale, refs, contract, bundle:scoped, policies:active };
 }
+
+export { createMessageFileStore } from './message-store.js';
+
+export async function publishMessages(store: SegmentStore, bundle: Bundle, apps: readonly App[],
+  approved: ReturnType<typeof deploymentPlan>) {
+  const plan = deploymentPlan(bundle,apps,approved.expected);
+  if (digest(plan) !== digest(approved)) throw new Error('Deployment plan changed.');
+  await stageBundle(store,bundle);
+  return promote(store,bundle,apps,approved);
+}
