@@ -146,3 +146,21 @@ test('route usage partitions independent pages deterministically and reduces byt
   const state=await runtime(f,{source:bundleSource(result.bundle)}).prepare([f.hello]);
   assert.equal(state.t(f.hello,{name:'A'}),'Bonjour A');
 });
+
+test('layout promotion pins old roots and refuses content edits and stale writers',async()=>{
+  const f=fixture(), apps=[binding(f)], next=api.optimizeSegments(f.bundle,apps).bundle;
+  let root=f.bundle.release.root;
+  const pinned=new Set(), files=new Map();
+  const store={async retain(id){pinned.add(id)},async putImmutable(path,body){files.set(path,body)},
+    async compareAndSwap(expected,target){if(expected!==root)return false;root=target;return true}};
+  const until=Date.now()+60000;
+  const plan=api.planRepartition(f.bundle,next,apps,until);
+  assert.throws(()=>api.planRepartition(f.bundle,fixture('Edited {name}').bundle,apps,until),/changed message/);
+  await api.publishLayout(store,f.bundle,next,apps,plan);
+  assert.equal(root,next.release.root);
+  assert.ok(files.has(root+'.json'));
+  assert.equal(pinned.size,2);
+  await assert.rejects(api.publishLayout(store,f.bundle,next,apps,plan),/Stale/);
+  await api.publishLayout(store,next,f.bundle,apps,api.planRepartition(next,f.bundle,apps,until));
+  assert.equal(root,f.bundle.release.root);
+});

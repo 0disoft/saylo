@@ -182,3 +182,36 @@ export function optimizeSegments(bundle: Bundle, apps: readonly App[], maxBytes 
   const selected = after.cost < before.cost;
   return { before,after,selected,bundle:selected ? candidate : bundle };
 }
+
+export interface SegmentStore extends RootStore {
+  putImmutable(path: string, bytes: string): Promise<void>;
+  retain(root: string, until: number): Promise<void>;
+}
+
+export function planRepartition(before: Bundle, after: Bundle, apps: readonly App[], retainUntil: number) {
+  const current = deploymentPlan(before,apps,null);
+  const next = deploymentPlan(after,apps,current.root);
+  const logical = (bundle: Bundle) => digest(bundle.release.assets.map(row =>
+    [row.slot,row.locale,row.digest,row.approval ?? null]));
+  if (logical(before) !== logical(after)) throw new Error('Repartition changed message data or approvals.');
+  if (!Number.isSafeInteger(retainUntil) || retainUntil <= Date.now()) throw new Error('Require future retention.');
+  const change = { plan:next, retainUntil, previous:current.root };
+  return { ...change, approval:digest(change) };
+}
+
+async function stageBundle(store: SegmentStore, bundle: Bundle) {
+  const ids = new Set(bundle.release.assets.map(a => a.segment));
+  for (const id of ids) await store.putImmutable(id + '.json', JSON.stringify(bundle.segments[id]));
+  await store.putImmutable(bundle.release.root + '.json', JSON.stringify(bundle.release));
+}
+
+export async function publishLayout(store: SegmentStore, before: Bundle, after: Bundle, apps: readonly App[],
+  reviewed: ReturnType<typeof planRepartition>) {
+  const candidate = planRepartition(before,after,apps,reviewed.retainUntil);
+  if (digest(candidate) !== digest(reviewed)) throw new Error('Layout approval changed.');
+  await stageBundle(store,after);
+  await store.retain(candidate.previous,candidate.retainUntil);
+  await store.retain(candidate.plan.root,candidate.retainUntil);
+  if (candidate.retainUntil <= Date.now()) throw new Error('Retention expired during staging.');
+  return promote(store,after,apps,candidate.plan);
+}
