@@ -144,4 +144,6 @@ test('request diagnostics preserve negotiation without exposing input values', (
   assert.doesNotMatch(JSON.stringify(result), /cookie|fr-CA/);
   assert.equal(runtime.explainRequestLocale(manifest, { acceptLanguage: '*' }).source, 'wildcard');
   assert.equal(runtime.explainRequestLocale(manifest).source, 'fallback');
+  assert.deepEqual(runtime.explainRequestLocale(manifest, { acceptLanguage: 'de, de;q=0.5' })
+    .rejected.map(row => row.index), [0, 1]);
 });

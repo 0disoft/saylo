@@ -119,7 +119,7 @@ export function resolveAcceptLanguage(
 function negotiate(header: string | null | undefined, { supported, fallback }: ReturnType<typeof localePolicy>,
   rejected?: Rejection[]): Decision {
   let preferences = parseAcceptLanguage(header);
-  const ordered = preferences;
+  const positions = rejected && new Map(preferences.map((item, index) => [item, index]));
   let acceptable = supported;
   if (preferences.some(({ quality }) => quality === 0)) {
     const exclusions = new Map<string, boolean>();
@@ -129,18 +129,19 @@ function negotiate(header: string | null | undefined, { supported, fallback }: R
     }
     const wildcardExcluded = exclusions.get('*') ?? false;
     // A rejected duplicate must not supply its positive weight to a parent lookup.
-    preferences = preferences.filter(({ range, quality }) =>
-      quality > 0 && !(range === '*' ? wildcardExcluded : exclusions.get(range)));
-    if (rejected) ordered.forEach((item, index) => {
-      if (!preferences.includes(item)) rejected.push({ source: 'http', index, reason: 'excluded' });
+    preferences = preferences.filter(item => {
+      const allowed = item.quality > 0 && !(item.range === '*' ? wildcardExcluded : exclusions.get(item.range));
+      if (!allowed) rejected?.push({ source: 'http', index: positions!.get(item)!, reason: 'excluded' });
+      return allowed;
     });
     acceptable = new Set([...supported].filter(locale => !isExcluded(locale, exclusions, wildcardExcluded)));
   }
-  for (const { range } of preferences) {
+  for (const item of preferences) {
+    const { range } = item;
     if (range === '*') continue;
     const locale = lookup(range, acceptable);
     if (locale) return { locale, source: 'http', parent: locale !== range };
-    rejected?.push({ source: 'http', index: ordered.findIndex(item => item.range === range),
+    rejected?.push({ source: 'http', index: positions!.get(item)!,
       reason: lookup(range, supported) ? 'excluded' : 'unsupported' });
   }
   if (preferences.some(({ range }) => range === '*') && acceptable.size) {
