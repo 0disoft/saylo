@@ -116,3 +116,9 @@ export function createSayloVue<S extends Schema = Schema>(): SayloVueBindings<S>
     },
   });
 }
+
+export function useMessageSnapshot(runtime: import('@0disoft/saylo-core/v2').MessageRuntime) {
+  const value = shallowRef(runtime.getSnapshot());
+  onScopeDispose(runtime.subscribe(() => { value.value = runtime.getSnapshot(); }));
+  return shallowReadonly(value);
+}

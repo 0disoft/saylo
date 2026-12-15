@@ -1,0 +1,320 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { immutableSnapshot } from './diagnostics.js';
+import { encodeCatalog, decodeCatalog, type CompactCatalog } from './catalog-codec.js';
+import { createBaseSchema, validateTranslation } from './schema.js';
+import { createTranslator } from './translator.js';
+import type { ParsedCatalog, ParsedMessage, RichTextPart } from './types.js';
+import { CatalogLoadQueue } from './loading-queue.js';
+
+export interface MessageRef<A extends Record<string,unknown> = Record<string,unknown>> {
+  readonly projectId: string;
+  readonly messageId: string;
+  readonly abi: string;
+  readonly __args?: A;
+}
+export interface MessageRegistryV2 {
+  readonly format: 'saylo-message-registry/v2';
+  readonly projectId: string;
+  readonly entries: readonly { readonly messageId: string; readonly key: string | null }[];
+}
+export interface MessageContract {
+  readonly format: 'saylo-catalog-contract-v2';
+  readonly projectId: string;
+  readonly baseLocale: string;
+  readonly slots: readonly string[];
+}
+export interface Segment {
+  readonly format: 'saylo-message-segment/v1';
+  readonly records: Readonly<Record<string, CompactCatalog>>;
+}
+export interface Asset {
+  readonly slot: string;
+  readonly locale: string;
+  readonly digest: string;
+  readonly segment: string;
+  readonly approval?: string;
+}
+export interface Release {
+  readonly format: 'saylo-catalog-release-v4';
+  readonly projectId: string;
+  readonly baseLocale: string;
+  readonly assets: readonly Asset[];
+  readonly layout: string;
+  readonly root: string;
+}
+export interface Bundle {
+  readonly release: Release;
+  readonly segments: Readonly<Record<string, Segment>>;
+}
+export interface MessageSource {
+  readonly release: Release;
+  load(segment: string, signal: AbortSignal): Promise<Segment>;
+}
+export interface MessageBoot {
+  readonly format: 'saylo-boot-v3';
+  readonly root: string;
+  readonly contract: string;
+  readonly timeZone: string;
+  readonly locale: string;
+  readonly coverage: readonly string[];
+  readonly records: Segment['records'];
+}
+export const digest = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
+const hex = /^[a-f0-9]{64}$/;
+function check(condition: unknown, label: string): asserts condition {
+  if (!condition) throw new TypeError('Invalid Saylo v2 ' + label);
+}
+function canonical(locale: string) {
+  return typeof locale === 'string' && Intl.getCanonicalLocales(locale)[0] === locale;
+}
+export function messageAbi(message: ParsedMessage) {
+  const args = Object.keys(message.arguments).sort().map(k => [k, [...message.arguments[k]!.acceptedTypes].sort()]);
+  return digest(['saylo-message-abi/v1', args, message.richTextTags ? [...message.richTextTags].sort() : null]);
+}
+export function slotOf(ref: MessageRef, projectId: string) {
+  check(ref?.projectId === projectId && hex.test(projectId) && hex.test(ref.messageId) && hex.test(ref.abi), 'reference');
+  return ref.messageId + '.' + ref.abi;
+}
+export const addressOf = (slot: string, locale: string) => slot + '/' + locale;
+export function messageContract(projectId: string, baseLocale: string, refs: readonly MessageRef[]): MessageContract {
+  check(hex.test(projectId) && canonical(baseLocale), 'contract');
+  return immutableSnapshot({ format: 'saylo-catalog-contract-v2', projectId, baseLocale,
+    slots: [...new Set(refs.map(ref => slotOf(ref, projectId)))].sort() });
+}
+export function registryKeys(registry: MessageRegistryV2) {
+  check(registry.format === 'saylo-message-registry/v2' && hex.test(registry.projectId) && Array.isArray(registry.entries), 'registry');
+  const keys = new Map<string, string>(), ids = new Set<string>();
+  for (const { messageId, key } of registry.entries) {
+    check(hex.test(messageId) && !ids.has(messageId), 'duplicate identity');
+    ids.add(messageId);
+    if (key === null) continue;
+    check(typeof key === 'string' && /^[^:/\\\x00-\x1f]+:[^:\x00-\x1f]+$/.test(key) && !keys.has(key), 'key');
+    keys.set(key, messageId);
+  }
+  return keys;
+}
+export function verifyRelease(input: Release) {
+  const release = immutableSnapshot(input);
+  const { root, ...payload } = release;
+  check(release.format === 'saylo-catalog-release-v4' && hex.test(release.projectId) &&
+    canonical(release.baseLocale) && digest(payload) === root && Array.isArray(release.assets), 'release');
+  const index = new Map<string, Asset>();
+  for (const row of release.assets) {
+    const address = addressOf(row.slot, row.locale);
+    check(/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(row.slot) && canonical(row.locale) && hex.test(row.segment) &&
+      hex.test(row.digest) && !index.has(address), 'asset');
+    index.set(address, row);
+  }
+  check(release.layout === digest(release.assets.map(a => [a.slot, a.locale, a.segment])), 'layout');
+  for (const row of release.assets) {
+    const base = index.get(addressOf(row.slot, release.baseLocale));
+    check(base && (row.approval === undefined || row.approval === approvalDigest(release.projectId, base.digest, row)), 'approval or base');
+  }
+  return { release, index };
+}
+export function approvalDigest(projectId: string, base: string, row: Pick<Asset,'slot'|'locale'|'digest'>) {
+  return digest(['saylo-message-approval/v1', projectId, row.slot, row.locale, base, row.digest]);
+}
+export function sealRelease(projectId: string, baseLocale: string, rows: readonly Asset[]): Release {
+  const assets = [...rows].sort((a,b) => {
+    const x = addressOf(a.slot,a.locale), y = addressOf(b.slot,b.locale);
+    return x === y ? 0 : x < y ? -1 : 1;
+  });
+  const payload = { format: 'saylo-catalog-release-v4' as const, projectId, baseLocale, assets,
+    layout: digest(assets.map(a => [a.slot, a.locale, a.segment])) };
+  return verifyRelease({ ...payload, root: digest(payload) }).release;
+}
+export function readRecord(asset: Asset, packed: CompactCatalog) {
+  check(packed && digest(packed) === asset.digest && packed.locale === asset.locale &&
+    packed.namespace === 'v2' && packed.messages.length === 1 && packed.messages[0]?.[0] === asset.slot, 'record');
+  return decodeCatalog(packed);
+}
+export function bundleSource(bundle: Bundle): MessageSource {
+  return { release: bundle.release, async load(id) {
+    const segment = bundle.segments[id];
+    check(segment, 'missing segment');
+    return segment;
+  } };
+}
+export function httpMessageSource(release: Release, directory: URL, request: typeof fetch = fetch): MessageSource {
+  check(directory.pathname.endsWith('/'), 'segment directory');
+  return { release, async load(id, signal) {
+    check(hex.test(id), 'segment id');
+    const response = await request(new URL(id + '.json', directory), { signal });
+    if (!response.ok) throw new Error('Segment HTTP ' + response.status);
+    return response.json();
+  } };
+}
+
+export function compileMessages(registry: MessageRegistryV2, baseLocale: string, catalogs: readonly ParsedCatalog[],
+  reviewed: ReadonlySet<string> = new Set()) {
+  const keys = registryKeys(registry);
+  const refs = new Map<string, MessageRef>();
+  const bases = new Map<string, ParsedCatalog>();
+  for (const base of catalogs.filter(c => c.locale === baseLocale)) {
+    check(!bases.has(base.namespace), 'duplicate base');
+    bases.set(base.namespace, base);
+    createBaseSchema(base);
+    for (const [id, message] of Object.entries(base.messages)) {
+      const key = base.namespace + ':' + id, messageId = keys.get(key);
+      check(messageId, 'unregistered ' + key);
+      refs.set(key, { projectId: registry.projectId, messageId, abi: messageAbi(message) });
+    }
+  }
+  check(refs.size && keys.size === refs.size, 'registry membership');
+  const segments: Record<string, Segment> = {};
+  const rows: Asset[] = [];
+  const hashes = new Map<string,string>();
+  const pairs = new Set<string>();
+  for (const catalog of [...catalogs].sort((a,b) => Number(b.locale === baseLocale) - Number(a.locale === baseLocale))) {
+    const base = bases.get(catalog.namespace);
+    const pair = JSON.stringify([catalog.locale,catalog.namespace]);
+    check(base && !pairs.has(pair), 'catalog pair');
+    pairs.add(pair);
+    if (base !== catalog) validateTranslation(createBaseSchema(base), catalog);
+    const records: Record<string, CompactCatalog> = {};
+    const entries = [];
+    for (const id of Object.keys(catalog.messages).sort()) {
+      const key = catalog.namespace + ':' + id;
+      const slot = slotOf(refs.get(key)!, registry.projectId);
+      const packed = encodeCatalog({ namespace: 'v2', sourceName: slot, locale: catalog.locale,
+        messages: { [slot]: catalog.messages[id]! } });
+      records[addressOf(slot, catalog.locale)] = packed;
+      const row = { slot, locale: catalog.locale, digest: digest(packed) };
+      if (base === catalog) hashes.set(slot,row.digest);
+      const approved = reviewed.has(JSON.stringify([catalog.locale,catalog.namespace,id]));
+      entries.push(approved ? { ...row, approval: approvalDigest(registry.projectId, hashes.get(slot)!, row) } : row);
+    }
+    const data: Segment = { format: 'saylo-message-segment/v1', records };
+    const segment = digest(data);
+    segments[segment] = data;
+    for (const row of entries) rows.push({ ...row, segment });
+  }
+  return immutableSnapshot({ refs: Object.fromEntries(refs),
+    contract: messageContract(registry.projectId, baseLocale, [...refs.values()]),
+    bundle: { release: sealRelease(registry.projectId, baseLocale, rows), segments } });
+}
+
+type Call<A extends Record<string,unknown>> = keyof A extends never ? [] : [args: NoInfer<A>];
+export interface MessageSnapshot {
+  readonly locale: string;
+  readonly coverage: readonly string[];
+  has(ref: MessageRef): boolean;
+  t<A extends Record<string,unknown>>(ref: MessageRef<A>, ...args: Call<A>): string;
+  tParts<A extends Record<string,unknown>>(ref: MessageRef<A>, ...args: Call<A>): readonly RichTextPart[];
+  boot(): MessageBoot;
+}
+export interface MessageOptions {
+  source: MessageSource;
+  contract: MessageContract;
+  locale: string;
+  timeZone?: string;
+  boot?: MessageBoot;
+  concurrency?: number;
+}
+
+export function createMessageRuntime(options: MessageOptions) {
+  const { source, timeZone = 'UTC' } = options;
+  const { release, index } = verifyRelease(source.release);
+  const contract = immutableSnapshot(options.contract);
+  const { baseLocale, projectId, root } = release;
+  const allowed = new Set(contract.slots);
+  check(contract.format === 'saylo-catalog-contract-v2' && contract.projectId === projectId &&
+    contract.baseLocale === baseLocale && Array.isArray(contract.slots) && allowed.size === contract.slots.length &&
+    contract.slots.every(slot => index.has(addressOf(slot,baseLocale))), 'app contract');
+  const contractId = digest(contract);
+  const lifetime = new AbortController();
+  const queue = new CatalogLoadQueue(options.concurrency);
+  const cache = new Map<string,Promise<Segment>>();
+  function load(id: string) {
+    const existing = cache.get(id);
+    if (existing) return existing;
+    const pending = queue.run(async () => {
+      const data = immutableSnapshot(await source.load(id,lifetime.signal));
+      check(data.format === 'saylo-message-segment/v1' && digest(data) === id, 'segment hash');
+      return data;
+    }, lifetime.signal).catch(error => { cache.delete(id); throw error; });
+    cache.set(id,pending);
+    return pending;
+  }
+  function needed(slot: string, locale: string) {
+    check(allowed.has(slot), 'unbound slot');
+    const base = index.get(addressOf(slot,baseLocale))!;
+    const selected = index.get(addressOf(slot,locale)) ?? base;
+    return { base, selected };
+  }
+  function snapshot(locale: string, slots: readonly string[], input: Segment['records']): MessageSnapshot {
+    check(canonical(locale) && new Set(slots).size === slots.length, 'coverage');
+    const records = immutableSnapshot(input);
+    const renderers = new Map<string, ReturnType<typeof createTranslator>>();
+    const used = new Set<string>();
+    const unpack = (row: Asset) => {
+      const address = addressOf(row.slot,row.locale);
+      used.add(address);
+      return readRecord(row, records[address]!);
+    };
+    for (const slot of slots) {
+      const { base, selected } = needed(slot,locale);
+      const catalog = unpack(base);
+      check(messageAbi(catalog.messages[slot]!) === slot.slice(65), 'message ABI');
+      renderers.set(slot, createTranslator({ locale: selected.locale, timeZone, baseCatalogs: [catalog],
+        translations: selected === base ? [] : [unpack(selected)] }));
+    }
+    check(used.size === Object.keys(records).length, 'unexpected boot records');
+    const coverage = Object.freeze([...slots].sort());
+    function lookup(ref: MessageRef) {
+      const slot = slotOf(ref,projectId);
+      const renderer = renderers.get(slot);
+      check(renderer, 'unprepared message ' + slot);
+      return { renderer, key: 'v2:' + slot };
+    }
+    const value: MessageSnapshot = {
+      locale, coverage,
+      has: ref => renderers.has(slotOf(ref,projectId)),
+      t(ref,...args) {
+        const { renderer, key } = lookup(ref);
+        return renderer.t(key, args[0]);
+      },
+      tParts(ref,...args) {
+        const { renderer, key } = lookup(ref);
+        return renderer.tParts(key, args[0]);
+      },
+      boot: () => ({ format: 'saylo-boot-v3', root, contract: contractId, timeZone, locale, coverage, records }),
+    };
+    return Object.freeze(value);
+  }
+  const boot = options.boot;
+  if (boot) check(boot.format === 'saylo-boot-v3' && boot.root === root && boot.contract === contractId &&
+    boot.locale === options.locale && boot.timeZone === timeZone && Array.isArray(boot.coverage), 'boot identity');
+  const initial = snapshot(options.locale, boot?.coverage ?? [], boot?.records ?? {});
+  let current = initial, ticket = 0;
+  const listeners = new Set<() => void>();
+  return Object.freeze({
+    getSnapshot: () => current,
+    getServerSnapshot: () => initial,
+    subscribe(listener: () => void) {
+      lifetime.signal.throwIfAborted();
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async prepare(refs: readonly MessageRef[], locale = current.locale) {
+      lifetime.signal.throwIfAborted();
+      check(canonical(locale), 'locale');
+      const slots = [...new Set(refs.map(ref => slotOf(ref,projectId)))];
+      const wanted = new Map<string,Asset>();
+      for (const slot of slots) for (const row of Object.values(needed(slot,locale)))
+        wanted.set(addressOf(slot,row.locale),row);
+      const intent = ++ticket;
+      const records = Object.fromEntries(await Promise.all([...wanted].map(async ([key,row]) =>
+        [key,(await load(row.segment)).records[key]!] as const)));
+      lifetime.signal.throwIfAborted();
+      if (intent !== ticket) throw new Error('Message selection superseded.');
+      current = snapshot(locale, slots, records);
+      for (const listener of [...listeners]) listener();
+      return current;
+    },
+    dispose() { lifetime.abort(); listeners.clear(); cache.clear(); },
+  });
+}
+export type MessageRuntime = ReturnType<typeof createMessageRuntime>;

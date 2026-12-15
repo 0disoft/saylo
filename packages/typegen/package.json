@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/saylo-typegen",
-  "version": "1.69.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "TypeScript declaration generator for Saylo base catalogs, usable as a CLI or worker.",
   "repository": {
@@ -21,6 +21,7 @@
     "typescript"
   ],
   "exports": {
+    "./v2": { "types": "./dist/v2.d.ts", "import": "./dist/v2.js" },
     "./migrate": {
       "types": "./dist/migrate-i18next.d.ts",
       "import": "./dist/migrate-i18next.js"
@@ -69,7 +70,7 @@
     "typecheck:consumers": "node test/generate-fixture.mjs && tsc -p test/tsconfig.json"
   },
   "dependencies": {
-    "@0disoft/saylo-core": "1.69.0",
+    "@0disoft/saylo-core": "2.0.0",
     "@babel/parser": "7",
     "saxes": "6.0.0"
   },

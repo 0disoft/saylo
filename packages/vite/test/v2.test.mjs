@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseCatalog, createTranslator } from '@0disoft/saylo-core';
+import { compileMessages, bundleSource, createMessageRuntime, digest } from '@0disoft/saylo-core/v2';
+import * as api from '@0disoft/saylo-vite/v2';
+
+const projectId = 'a'.repeat(64);
+const registry = { format:'saylo-message-registry/v2', projectId,
+  entries: ['hello','pay'].map(key => ({ key:'shop:'+key, messageId:digest(key) })) };
+function fixture(title = 'Hello {name}', reviewed = new Set()) {
+  const catalogs = ['en','fr'].map(locale => parseCatalog(JSON.stringify({
+    hello: locale === 'en' ? title : 'Bonjour {name}', pay: '{amount, number}' }), {locale,namespace:'shop'}));
+  const app = compileMessages(registry,'en',catalogs,reviewed);
+  return { ...app, catalogs, hello:app.refs['shop:hello'], pay:app.refs['shop:pay'] };
+}
+const runtime = (app, options={}) => createMessageRuntime({source:bundleSource(app.bundle),contract:app.contract,locale:'fr',...options});
+function binding(app,id='shop') {
+  const client = api.routeEvidence(app.contract, { '/':[app.hello], '/pay':[app.pay] });
+  return {id,contract:app.contract,client,server:client};
+}
+test('v2 parity, exact coverage, hydration and promotion',async () => {
+  const f = fixture(), instance = runtime(f);
+  const legacy = createTranslator({baseCatalogs:[f.catalogs[0]],translations:[f.catalogs[1]],locale:'fr'});
+  const state = await instance.prepare([f.hello]);
+  const args = { name:'Paris' };
+  assert.equal(state.t(f.hello,args),legacy.t('shop:hello',args));
+  assert.throws(()=>state.t('shop:hello',args));
+  assert.throws(()=>state.t(f.pay,{amount:2}));
+  const boot = JSON.parse(JSON.stringify(state.boot()));
+  assert.equal(runtime(f,{boot}).getSnapshot().t(f.hello,args),'Bonjour Paris');
+  assert.throws(()=>runtime(f,{boot:{...boot,coverage:[]}}));
+  const app = binding(f);
+  const plan = api.deploymentPlan(f.bundle,[app],null);
+  await assert.rejects(api.promote({compareAndSwap:async()=>false},f.bundle,[app],plan),/Stale/);
+  assert.throws(()=>api.deploymentPlan(f.bundle,[{...app,server:{...app.server,routes:{}}}],null));
+  const damaged = structuredClone(f.bundle);
+  Object.values(damaged.segments)[0].records = {};
+  assert.throws(()=>api.verifyBundle(damaged));
+  instance.dispose();
+});
+
+test('migration guards writes, preserves inputs and rolls back only unchanged outputs',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'saylo-migrate-v2-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const write=(file,body)=>writeFile(path.join(cwd,file),body);
+  await mkdir(path.join(cwd,'locales/en'),{recursive:true});
+  await write('saylo.config.json',JSON.stringify({baseLocale:'en',localesDir:'locales'}));
+  await write('locales/en/shop.json','{"hello":"Hello {name}"}');
+  const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'migrate','v2','--project-id',projectId,'--source','app.ts',...args],
+    {cwd,encoding:'utf8',stdio:'pipe'}));
+  await write('app.ts','i18n.t(key)');
+  assert.throws(()=>run('--check'));
+  const original = "i18n.t('shop:hello',{name:'N'})";
+  await write('app.ts',original);
+  const {planId}=run('--preview');
+  assert.throws(()=>run('--apply','--expect-plan','bad'));
+  run('--apply','--expect-plan',planId);
+  assert.equal(run('--verify').planId,planId);
+  assert.match(await readFile(path.join(cwd,'saylo-v2/app.ts'),'utf8'),/messages\["shop"\]/);
+  assert.equal(await readFile(path.join(cwd,'app.ts'),'utf8'),original);
+  assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);
+});

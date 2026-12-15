@@ -80,3 +80,7 @@ export function createSayloReact<S extends Schema = Schema>(): SayloReactBinding
 
   return Object.freeze({ SayloProvider, useI18n, useI18nSelector });
 }
+
+export function useMessageSnapshot(runtime: import('@0disoft/saylo-core/v2').MessageRuntime) {
+  return useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getServerSnapshot);
+}
