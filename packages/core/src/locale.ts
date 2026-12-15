@@ -16,10 +16,27 @@ export interface RequestLocaleOptions {
 /** Try app-ordered candidates, then HTTP preferences, then the configured/default locale. */
 export function resolveRequestLocale(manifest: Pick<CatalogManifest, 'availableLocales' | 'baseLocale'>,
   options: RequestLocaleOptions = {}): string {
-  const supported = options.supportedLocales ?? manifest.availableLocales;
-  const fallback = options.fallbackLocale ?? manifest.baseLocale;
-  const preferred = options.acceptLanguage == null ? fallback : resolveAcceptLanguage(options.acceptLanguage, supported, fallback);
-  return resolveLocale(options.candidates ?? [], supported, preferred);
+  return decide(manifest, options).locale;
+}
+
+type Decision = { locale: string; source: 'candidate' | 'http' | 'wildcard' | 'fallback'; parent: boolean };
+type Rejection = { source: 'candidate' | 'http'; index: number; reason: 'invalid' | 'unsupported' | 'excluded' };
+
+export function explainRequestLocale(manifest: Pick<CatalogManifest, 'availableLocales' | 'baseLocale'>,
+  options: RequestLocaleOptions = {}) {
+  const rejected: Rejection[] = [];
+  return { ...decide(manifest, options, rejected), rejected };
+}
+
+function decide(manifest: Pick<CatalogManifest, 'availableLocales' | 'baseLocale'>,
+  options: RequestLocaleOptions, rejected?: Rejection[]): Decision {
+  const policy = localePolicy(options.supportedLocales ?? manifest.availableLocales, options.fallbackLocale ?? manifest.baseLocale);
+  for (const [index, value] of (options.candidates ?? []).entries()) {
+    const locale = lookup(value, policy.supported);
+    if (locale) return { locale, source: 'candidate', parent: locale !== canonicalLocale(value) };
+    rejected?.push({ source: 'candidate', index, reason: canonicalLocale(value) ? 'unsupported' : 'invalid' });
+  }
+  return negotiate(options.acceptLanguage, policy, rejected);
 }
 
 function canonicalLocale(value: string): string | undefined {
@@ -96,8 +113,13 @@ function isExcluded(locale: string, exclusions: ReadonlyMap<string, boolean>, wi
 export function resolveAcceptLanguage(
   header: string | null | undefined, supportedLocales: readonly string[], fallbackLocale: string,
 ): string {
-  const { supported, fallback } = localePolicy(supportedLocales, fallbackLocale);
+  return negotiate(header, localePolicy(supportedLocales, fallbackLocale)).locale;
+}
+
+function negotiate(header: string | null | undefined, { supported, fallback }: ReturnType<typeof localePolicy>,
+  rejected?: Rejection[]): Decision {
   let preferences = parseAcceptLanguage(header);
+  const ordered = preferences;
   let acceptable = supported;
   if (preferences.some(({ quality }) => quality === 0)) {
     const exclusions = new Map<string, boolean>();
@@ -109,16 +131,20 @@ export function resolveAcceptLanguage(
     // A rejected duplicate must not supply its positive weight to a parent lookup.
     preferences = preferences.filter(({ range, quality }) =>
       quality > 0 && !(range === '*' ? wildcardExcluded : exclusions.get(range)));
+    if (rejected) ordered.forEach((item, index) => {
+      if (!preferences.includes(item)) rejected.push({ source: 'http', index, reason: 'excluded' });
+    });
     acceptable = new Set([...supported].filter(locale => !isExcluded(locale, exclusions, wildcardExcluded)));
   }
   for (const { range } of preferences) {
     if (range === '*') continue;
     const locale = lookup(range, acceptable);
-    if (locale) return locale;
+    if (locale) return { locale, source: 'http', parent: locale !== range };
+    rejected?.push({ source: 'http', index: ordered.findIndex(item => item.range === range),
+      reason: lookup(range, supported) ? 'excluded' : 'unsupported' });
   }
-  if (preferences.some(({ range }) => range === '*')) {
-    if (acceptable.has(fallback)) return fallback;
-    return acceptable.values().next().value ?? fallback;
+  if (preferences.some(({ range }) => range === '*') && acceptable.size) {
+    return { locale: acceptable.has(fallback) ? fallback : acceptable.values().next().value!, source: 'wildcard', parent: false };
   }
-  return fallback;
+  return { locale: fallback, source: 'fallback', parent: false };
 }

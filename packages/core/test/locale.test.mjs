@@ -131,3 +131,17 @@ test('wildcard supplies a default after explicit ranges and exhaustion uses app 
     assert.equal(resolveAcceptLanguage(header, ['ko', 'en'], 'ko'), 'ko');
   }
 });
+
+test('request diagnostics preserve negotiation without exposing input values', () => {
+  const manifest = { baseLocale: 'en', availableLocales: ['en','fr'] };
+  const options = { candidates: ['private cookie','de'], acceptLanguage: 'en;q=0,fr-CA' };
+  const result = runtime.explainRequestLocale(manifest, options);
+  assert.equal(result.locale, runtime.resolveRequestLocale(manifest, options));
+  assert.equal(result.locale, 'fr');
+  assert.equal(result.source, 'http');
+  assert.equal(result.parent, true);
+  assert.deepEqual(result.rejected.map(r => r.reason), ['invalid','unsupported','excluded']);
+  assert.doesNotMatch(JSON.stringify(result), /cookie|fr-CA/);
+  assert.equal(runtime.explainRequestLocale(manifest, { acceptLanguage: '*' }).source, 'wildcard');
+  assert.equal(runtime.explainRequestLocale(manifest).source, 'fallback');
+});

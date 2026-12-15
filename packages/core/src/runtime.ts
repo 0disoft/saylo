@@ -1,5 +1,5 @@
 export { CatalogError } from './diagnostics.js';
-export { resolveLocale, parseAcceptLanguage, resolveAcceptLanguage, resolveRequestLocale } from './locale.js';
+export { resolveLocale, parseAcceptLanguage, resolveAcceptLanguage, resolveRequestLocale, explainRequestLocale } from './locale.js';
 export type { LanguagePreference, RequestLocaleOptions } from './locale.js';
 export { freezeCatalogs } from './catalog-freeze.js';
 export { encodeCatalog, decodeCatalog } from './catalog-codec.js';
