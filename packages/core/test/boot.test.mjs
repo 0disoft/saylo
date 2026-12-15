@@ -323,6 +323,7 @@ test('a pre-aborted revision scope replacement leaves the pending selection inta
 test('opening a large revision scope validates the combined manifest without rebuilding after every namespace', async t => {
   const releaseId = 'a'.repeat(64), contractId = 'b'.repeat(64), sessionId = releaseId + ':' + contractId;
   const namespaces = Array.from({ length: 64 }, (_, index) => 'section' + String(index).padStart(2, '0'));
+  let active = 0, peak = 0;
   const sources = new Map(namespaces.map(namespace => {
     const key = { locale: 'en', namespace };
     const catalog = parseCatalog(JSON.stringify({ title: namespace }), key);
@@ -333,6 +334,9 @@ test('opening a large revision scope validates the combined manifest without reb
   }));
   const opened = [];
   const revision = { releaseId, contractId, namespaces, async openScope([namespace]) {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
     opened.push(namespace);
     return sources.get(namespace);
   } };
@@ -341,6 +345,7 @@ test('opening a large revision scope validates the combined manifest without reb
   const canonicalize = t.mock.method(Intl, 'getCanonicalLocales');
   await instance.setNamespaces([...namespaces].reverse());
   assert.ok(canonicalize.mock.callCount() <= namespaces.length * 6, 'Manifest validation work must scale with the final scope.');
+  assert.equal(peak, 8);
   assert.deepEqual(opened, namespaces);
   const boot = instance.getRevisionBootSnapshot().snapshot;
   assert.deepEqual(boot.loadedNamespaces, namespaces);

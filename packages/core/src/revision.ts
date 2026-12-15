@@ -1,3 +1,4 @@
+import { CatalogLoadQueue, type BackgroundCatalogLoad } from './loading-queue.js';
 import { createBootSnapshot, decodeBootPayload, serializeBootSnapshot } from './boot.js';
 import type { BootSnapshot } from './boot.js';
 import { createI18n } from './i18n.js';
@@ -32,7 +33,8 @@ export interface RevisionI18n<S extends Schema = Schema> extends PrefetchingI18n
   getRevisionBootSnapshot(): RevisionBootSnapshot;
 }
 
-type Options = Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> & {
+type ScopeOptions = { readonly scopeConcurrency?: number };
+type Options = ScopeOptions & Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> & {
   readonly revision: CatalogRevision;
 } & (
   | { readonly locale: string; readonly initialNamespaces: readonly string[]; readonly boot?: never }
@@ -116,7 +118,7 @@ function requestedScope(namespaces: readonly string[], available: readonly strin
 
 /** Hydrate trusted SSR data synchronously. Reopened scopes must match the pinned release. */
 export function hydrateRevisionI18n<S extends Schema = Schema>(
-  revision: CatalogRevision, boot: RevisionBootSnapshot, options: Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> = {},
+  revision: CatalogRevision, boot: RevisionBootSnapshot, options: ScopeOptions & Omit<ServerI18nOptions, 'catalogSource' | 'locale' | 'initialNamespaces'> = {},
 ): RevisionI18n<S> {
   if (boot.format !== bootFormat || boot.releaseId !== revision.releaseId || boot.contractId !== revision.contractId) throw badBoot();
   const { snapshot } = revisionBoot(boot.releaseId, boot.contractId, boot.snapshot, boot.namespaces);
@@ -124,7 +126,7 @@ export function hydrateRevisionI18n<S extends Schema = Schema>(
   if (!same(cachedDirectory(available)?.names ?? [...available].sort(), boot.namespaces)) throw badBoot();
   const initial = requestedScope(snapshot.loadedNamespaces, revision.namespaces);
   if (!initial.length) throw badBoot();
-  const scope = createScope(revision, snapshot.manifest, undefined, options.signal);
+  const scope = createScope(revision, snapshot.manifest, undefined, options.signal, new CatalogLoadQueue(options.scopeConcurrency));
   const i18n = createI18n<S>({ ...options, initialSnapshot: snapshot, catalogSource: scope });
   return connectRevision(i18n, revision, scope);
 }
@@ -134,9 +136,10 @@ export async function createRevisionI18n<S extends Schema = Schema>(options: Opt
   if (boot) return hydrateRevisionI18n(revision, boot, shared);
   const names = requestedScope(initialNamespaces, revision.namespaces);
   if (!names.length) throw new RangeError('An initial revision scope needs at least one namespace.');
+  const queue = new CatalogLoadQueue(shared.scopeConcurrency);
   const initial = await revision.openScope(names, shared.signal);
   const manifest = readScope(revision, initial, names);
-  const scope = createScope(revision, manifest, initial, shared.signal);
+  const scope = createScope(revision, manifest, initial, shared.signal, queue);
   const i18n = await createServerI18n<S>({ ...shared, locale, initialNamespaces: names, catalogSource: scope });
   return connectRevision(i18n as PrefetchingI18n<S>, revision, scope);
 }
@@ -152,12 +155,12 @@ function readScope(revision: CatalogRevision, source: CatalogSource, names: read
   return manifest;
 }
 
-function createScope(revision: CatalogRevision, initial: CatalogManifest, initialSource?: CatalogSource, signal?: AbortSignal) {
+function createScope(revision: CatalogRevision, initial: CatalogManifest, initialSource: CatalogSource | undefined, signal: AbortSignal | undefined, queue: CatalogLoadQueue) {
   const sources = new Map<string, CatalogSource>();
   if (initialSource) for (const name of initial.availableNamespaces) sources.set(name, initialSource);
   const entries = new Map(initial.catalogs.map(row => [keyId(row.key), row]));
   const namespaces = new Set(initial.availableNamespaces);
-  const loading = new Map<string, Promise<void>>();
+  const loading = new Map<string, { task: Promise<void>; priority?: BackgroundCatalogLoad | undefined }>();
   const lifetime = new AbortController();
   const owned = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   let manifest = initial;
@@ -180,15 +183,17 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
     sources.set(name, source);
   }
 
-  function load(name: string) {
+  function load(name: string, background = false) {
     if (sources.has(name)) return Promise.resolve();
     const existing = loading.get(name);
-    if (existing) return existing;
-    const task = Promise.resolve().then(() => {
-      owned.throwIfAborted();
-      return revision.openScope([name], owned);
-    }).then(source => adopt(name, source)).finally(() => { loading.delete(name); });
-    loading.set(name, task);
+    if (existing) {
+      if (!background) existing.priority?.promote?.();
+      return existing.task;
+    }
+    const priority: BackgroundCatalogLoad | undefined = background ? {} : undefined;
+    const task = queue.run(() => revision.openScope([name], owned), owned, priority)
+      .then(source => adopt(name, source)).finally(() => { loading.delete(name); });
+    loading.set(name, { task, priority });
     return task;
   }
 
@@ -205,9 +210,9 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
       await waitFor(load(namespace), request);
       return sources.get(namespace)!.loadCatalog(locale, namespace, request);
     },
-    prepare(names: readonly string[], request?: AbortSignal) {
+    prepare(names: readonly string[], request?: AbortSignal, background = false) {
       request?.throwIfAborted();
-      return waitFor(Promise.all(names.map(load)).then(() => {}), request);
+      return waitFor(Promise.all(names.map(name => load(name, background))).then(() => {}), request);
     },
     dispose() { lifetime.abort(new I18nDisposedError()); },
   };
@@ -263,7 +268,7 @@ function connectRevision<S extends Schema>(i18n: PrefetchingI18n<S>, revision: C
     },
     async prefetchNamespaces(names: readonly string[], options?: Parameters<PrefetchingI18n<S>['prefetchNamespaces']>[1]) {
       const requested = requestedScope(names, available);
-      await scope.prepare(requested, options?.signal);
+      await scope.prepare(requested, options?.signal, true);
       await synchronize();
       await i18n.prefetchNamespaces(requested, options);
     },

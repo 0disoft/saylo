@@ -8,6 +8,9 @@ const BACKGROUND_LOAD_CONCURRENCY = 2;
 
 /** Physical I/O budget shared across scope changes, manifest generations and SSR retries. */
 export class CatalogLoadQueue {
+  constructor(private readonly limit = CATALOG_LOAD_CONCURRENCY) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Invalid catalog concurrency.");
+  }
   private active = 0;
   private activeBackground = 0;
   private readonly pending = new Set<() => void>();
@@ -53,7 +56,7 @@ export class CatalogLoadQueue {
   }
 
   private drain() {
-    while (this.active < CATALOG_LOAD_CONCURRENCY) {
+    while (this.active < this.limit) {
       const ready = this.pending.size ? this.pending : this.activeBackground < BACKGROUND_LOAD_CONCURRENCY ? this.background : undefined;
       if (!ready) return;
       const start = ready.values().next().value;
