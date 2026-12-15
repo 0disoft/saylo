@@ -246,7 +246,7 @@ export function createMessageRuntime(options: MessageOptions) {
   for (const [slot,rules] of Object.entries(policies)) {
     check(allowed.has(slot) && rules && Object.keys(rules).every(canonical), 'policy target');
   }
-  const contractId = digest([contract,policies]);
+  const contractId = digest(Object.keys(policies).length ? [contract,policies] : contract);
   const lifetime = new AbortController();
   const queue = new CatalogLoadQueue(options.concurrency);
   const hydrated = immutableSnapshot(options.boot?.records ?? {});

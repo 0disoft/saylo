@@ -135,3 +135,14 @@ test('strict locale fallback is review-bound, per slot, and pinned on hydration'
   assert.equal(runtime(f,{...opts,boot:state.boot()}).getSnapshot().resolution(f.hello).locale,'fr');
   await assert.rejects(runtime(fixture(),opts).prepare([f.hello]),/No eligible/);
 });
+
+test('route usage partitions independent pages deterministically and reduces bytes',async()=>{
+  const f=fixture(), app=binding(f);
+  const result=api.optimizeSegments(f.bundle,[app]);
+  assert.equal(result.selected,true);
+  assert.ok(result.after.bytes<result.before.bytes);
+  assert.equal(result.after.requests,result.before.requests);
+  assert.deepEqual(api.optimizeSegments(f.bundle,[app]).bundle,result.bundle);
+  const state=await runtime(f,{source:bundleSource(result.bundle)}).prepare([f.hello]);
+  assert.equal(state.t(f.hello,{name:'A'}),'Bonjour A');
+});
