@@ -15,6 +15,8 @@ async function fileStamp(file: string): Promise<string> {
 
 /** Bound retained source text and per-file facts. Resolution and key selection are always run on the current inputs. */
 export class KeySourceCache {
+  hits = 0;
+  parsed = 0;
   private entries = new Map<string, SourceInput>();
   private units = 0;
 
@@ -28,9 +30,14 @@ export class KeySourceCache {
   async read(file: string, previousEntries: ReadonlyMap<string, SourceInput>): Promise<SourceInput> {
     const stamp = await fileStamp(file);
     const previous = previousEntries.get(file);
-    if (previous?.stamp === stamp) return previous;
+    if (previous?.stamp === stamp) {
+      this.hits++;
+      return previous;
+    }
     const source = await this.readSource(file);
     if (stamp !== await fileStamp(file)) throw new Error(`[saylo:auto-keys] Source changed while reading ${file}; retry the scan.`);
+    if (previous?.facts && previous.source === source) this.hits++;
+    else this.parsed++;
     return { source, stamp, ...(previous?.facts && previous.source === source ? { facts: previous.facts } : {}) };
   }
 

@@ -428,7 +428,7 @@ export type { SayloViteOptions, RouteCatalogScopesDocument, RouteCatalogScopesOp
 export type { AutoIncludeKeys } from './auto-keys.js';
 export { inspectKeyUsage } from './key-usage.js';
 export type { KeyUsage, KeyUsageDiagnostic, KeyUsageLocation, KeyUsageOptions, KeyUsageReport } from './key-usage.js';
-export { inspectRouteCatalogScopes } from './route-catalog-analysis.js';
+export { createRouteAnalysisSession, inspectRouteCatalogScopes } from './route-catalog-analysis.js';
 export type { RouteCatalogAnalysisOptions, RouteCatalogAnalysisReport, RouteCatalogDiagnostic, RouteCatalogEntries,
   RouteCatalogRecommendation } from './route-catalog-analysis.js';
 export { loadProjectConfig } from '@0disoft/saylo-typegen/config';

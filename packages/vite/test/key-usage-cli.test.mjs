@@ -460,3 +460,20 @@ test('a draft is withheld for source conflicts, computed values and invalid cata
   assert.ok(usage.diagnostics.every(issue => issue.code === 'UNKNOWN_KEY'));
   assert.equal(previous.stderr, '');
 });
+
+test('route sessions reparse changed files and resolve current imports', async t => {
+  const { createRouteAnalysisSession } = await import('../dist/index.js');
+  const { root, write } = await fixture(t);
+  for (let i = 0; i < 12; i++) await write('src/m'+i+'.ts', "store.t('common:title')");
+  const options = { root, localesDir: 'locales', baseLocale: 'en', includeKeys: { from: ['src'] },
+    routeEntries: { format: 'saylo-route-catalog-entries/v1', routes: { '/': ['src/m0.ts'] } } };
+  const session = createRouteAnalysisSession();
+  const first = await session.inspect(options);
+  await write('src/m0.ts', "import './m1'; store.t('common:spare')");
+  const next = await session.inspect(options);
+  assert.equal(next.metrics.parsed, 1);
+  assert.equal(next.metrics.hits, first.metrics.parsed - 1);
+  assert.deepEqual(next.report, await inspectRouteCatalogScopes(options));
+  await rm(path.join(root,'src/m1.ts'));
+  assert.deepEqual((await session.inspect(options)).report, await inspectRouteCatalogScopes(options));
+});

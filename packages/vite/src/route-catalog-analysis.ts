@@ -1,3 +1,4 @@
+import { KeySourceCache } from './auto-key-cache.js';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { findRelativeModule, moduleId, namespaceId } from './auto-key-modules.js';
@@ -137,9 +138,29 @@ export async function explainRouteCatalogScope(options: KeyUsageOptions, entries
   };
 }
 
+/** Only module-mode facts are retained. Always resolve imports and scopes again. */
+export function createRouteAnalysisSession() {
+  const cache = new KeySourceCache();
+  let busy = false;
+  return {
+    async inspect(options: RouteCatalogAnalysisOptions) {
+      if (busy) throw new Error('Route analysis session is busy.');
+      busy = true;
+      const start = performance.now();
+      const { hits, parsed } = cache;
+      try {
+        const entries = readRouteCatalogEntries(options.routeEntries);
+        const report = await analyzeEntries(options, entries, readRouteCatalogScopes(entries.configuredScopes), cache);
+        return { report, metrics: { hits: cache.hits - hits, parsed: cache.parsed - parsed,
+          durationMs: performance.now() - start } };
+      } finally { busy = false; }
+    },
+  };
+}
+
 async function analyzeEntries(options: KeyUsageOptions, entries: RouteCatalogEntries,
-  configured: ReturnType<typeof readRouteCatalogScopes>): Promise<RouteCatalogAnalysisReport> {
-  const { root, report, input, dependencies } = await scanKeyUsage(options, { collectModules: true });
+  configured: ReturnType<typeof readRouteCatalogScopes>, moduleCache?: KeySourceCache): Promise<RouteCatalogAnalysisReport> {
+  const { root, report, input, dependencies } = await scanKeyUsage(options, { collectModules: true, ...(moduleCache ? { moduleCache } : {}) });
   if (!dependencies) throw new Error('Route module facts were not collected.');
   const files = new Map(report.files.map(file => [moduleId(path.resolve(root, file)), file]));
   const external = new Set(entries.external);

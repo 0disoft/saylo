@@ -91,8 +91,8 @@ export async function inspectKeyUsage(options: KeyUsageOptions): Promise<KeyUsag
 }
 
 export async function scanKeyUsage(options: KeyUsageOptions,
-  { onRead, collectDeclarations = false, collectModules = false }:
-  { onRead?: KeyUsageObserver['read']; collectDeclarations?: boolean; collectModules?: boolean } = {}) {
+  { moduleCache, onRead, collectDeclarations = false, collectModules = false }:
+  { moduleCache?: KeySourceCache; onRead?: KeyUsageObserver['read']; collectDeclarations?: boolean; collectModules?: boolean } = {}) {
   const config = readAutoKeys(options.includeKeys);
   if (!config) throw new TypeError('inspectKeyUsage requires automatic includeKeys options.');
   const root = await realpath(options.root ?? process.cwd());
@@ -134,7 +134,7 @@ export async function scanKeyUsage(options: KeyUsageOptions,
   };
   // Registration needs fresh reads for the exact preview/apply guards.
   const selectedKeys = await findIncludedKeys(root, catalogs, baseLocale, config, undefined, options.resolveImport, observer,
-    onRead || collectDeclarations || collectModules ? undefined : keySourceCache);
+    onRead || collectDeclarations ? undefined : collectModules ? moduleCache : keySourceCache);
   const blocked = [...diagnostics.values()].some(issue => issue.blocking);
   const selected = new Set(selectedKeys);
   const report: KeyUsageReport = { format: 'saylo-key-usage/v1', baseLocale, files: [...locators.keys()].map(relative).sort(), selectedKeys,
