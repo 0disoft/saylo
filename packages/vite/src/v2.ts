@@ -97,3 +97,24 @@ export function retainGenerations(current: Bundle, previous: Bundle, pinned: rea
   for (const row of retained) segments[row.segment] = previous.segments[row.segment]!;
   return { release:sealRelease(projectId,baseLocale,[...release.assets,...retained]),segments };
 }
+
+export function serveContracts(current: Bundle, history: readonly Bundle[], apps: readonly App[]) {
+  if (!apps.length) throw new Error('No consumers.');
+  const consumers = new Map<string,string[]>();
+  for (const app of apps) for (const slot of app.contract.slots) {
+    const ids = consumers.get(slot) ?? [];
+    ids.push(app.id);
+    consumers.set(slot,ids);
+  }
+  let bundle = current;
+  const retirement = new Set<string>();
+  for (const previous of history) {
+    const available = new Set(previous.release.assets.map(row => row.slot));
+    for (const slot of available) if (!consumers.has(slot)) retirement.add(slot);
+    bundle = retainGenerations(bundle,previous,apps.map(({contract}) =>
+      ({ ...contract, slots: contract.slots.filter(slot => available.has(slot)) })));
+  }
+  deploymentPlan(bundle,apps,null);
+  for (const row of bundle.release.assets) retirement.delete(row.slot);
+  return { bundle, consumers:Object.fromEntries(consumers), retirement:[...retirement].sort() };
+}

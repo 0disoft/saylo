@@ -93,3 +93,18 @@ test('reusing a retired name does not redirect a pinned app',async()=>{
     assert.equal(state.t(ref,{name:'A'}),text);
   }
 });
+
+test('two ABIs for one ID render independently until consumers drain',async()=>{
+  const old=fixture(), next=fixture('Welcome {name} {currency}');
+  const apps=[binding(old,'old'),binding(next,'new')];
+  assert.equal(next.hello.messageId,old.hello.messageId);
+  assert.notEqual(next.hello.abi,old.hello.abi);
+  assert.throws(()=>api.serveContracts(next.bundle,[],apps));
+  const {bundle}=api.serveContracts(next.bundle,[old.bundle],apps);
+  const load=app=>runtime(app,{source:bundleSource(bundle)}).prepare([app.hello],'en');
+  assert.equal((await load(old)).t(old.hello,{name:'N'}),'Hello N');
+  const state=await load(next);
+  assert.throws(()=>state.t(next.hello,{name:'N'}));
+  assert.equal(state.t(next.hello,{name:'N',currency:'USD'}),'Welcome N USD');
+  assert.deepEqual(api.serveContracts(next.bundle,[old.bundle],[apps[1]]).retirement,[old.hello.messageId+'.'+old.hello.abi]);
+});
