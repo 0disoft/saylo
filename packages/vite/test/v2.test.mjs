@@ -241,3 +241,15 @@ test('real Vite bundle emits v4 segments and preserves v2 registry and approved 
   }}}).prepare([project.refs['shop:hello']]);
   assert.equal(loaded.t(project.refs['shop:hello']),'Bonjour');
 });
+
+test('projection removes unrelated directory rows, contract slots and segment payloads',async()=>{
+  const f=fixture(), app=binding(f);
+  const projected=api.projectRoute(f.bundle,app,'/','fr');
+  assert.equal(projected.contract.slots.length,1);
+  assert.equal(projected.bundle.release.assets.length,2);
+  assert.equal(JSON.stringify(projected).includes(f.pay.messageId),false);
+  const state=await runtime(projected).prepare(projected.refs);
+  assert.equal(state.t(f.hello,{name:'A'}),'Bonjour A');
+  assert.throws(()=>api.projectRoute(f.bundle,app,'/missing','fr'));
+  await assert.rejects(runtime(projected).prepare([f.pay]));
+});

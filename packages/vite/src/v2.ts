@@ -1,5 +1,5 @@
 import type { Plugin } from 'vite';
-import { chooseAsset, createMessageRuntime, bundleSource, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
+import { messageContract, chooseAsset, createMessageRuntime, bundleSource, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
@@ -357,4 +357,31 @@ export async function applyRecovery(storeFor: (id: string) => SegmentStore, inpu
   await store.retain(candidate.deployment.root,candidate.retainUntil);
   if (candidate.retainUntil <= Date.now()) throw new Error('Recovery retention expired.');
   return promote(store,candidate.bundle,[input.app],candidate.deployment);
+}
+
+/** Prepare a self-contained route build. Precompute at build time and reuse on
+ * the server and client. A new route or language requires its own projection. */
+export function projectRoute(bundle: Bundle, app: App, route: string, locale: string, policies: MessagePolicies = {}) {
+  deploymentPlan(bundle,[app],null);
+  const { release, index } = verifyRelease(bundle.release);
+  const { projectId, baseLocale } = release;
+  if (!Object.hasOwn(app.client.routes,route) || Intl.getCanonicalLocales(locale)[0] !== locale)
+    throw new Error('Unknown route or invalid locale.');
+  const slots = [...new Set(app.client.routes[route]!)];
+  const refs = slots.map(slot => ({ projectId, messageId:slot.slice(0,64), abi:slot.slice(65) }));
+  const contract = messageContract(projectId,baseLocale,refs);
+  const groups = new Map<string,Asset[]>();
+  for (const slot of slots) {
+    const selected = chooseAsset(index,slot,locale,baseLocale,policies);
+    const base = index.get(addressOf(slot,baseLocale))!;
+    for (const asset of new Set([base,selected])) {
+      const rows = groups.get(asset.segment) ?? [];
+      rows.push(asset);
+      groups.set(asset.segment,rows);
+    }
+  }
+  const scoped = repack(bundle,[...groups.values()]);
+  const active = Object.fromEntries(slots.flatMap(slot => policies[slot]?.[locale]
+    ? [[slot,{ [locale]:policies[slot]![locale]! }]] : []));
+  return { parent:release.root, locale, refs, contract, bundle:scoped, policies:active };
 }
