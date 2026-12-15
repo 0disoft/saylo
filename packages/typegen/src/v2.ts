@@ -52,7 +52,8 @@ export async function buildMessageProject(configFile: string, projectId?: string
   for (const catalog of catalogs) for (const [id,message] of Object.entries(catalog.messages)) {
     const { locale, namespace } = catalog;
     const key = approvalIdentity({ locale,namespace,id });
-    if (reviewApprovalStatus(ledger.get(key), hashes[namespace + ':' + id]!, message) === 'approved') reviewed.add(key);
+    if ((!prior || existing || !prior.entries.some(e => e.key === null)) &&
+        reviewApprovalStatus(ledger.get(key), hashes[namespace + ':' + id]!, message) === 'approved') reviewed.add(key);
   }
   const compiled = compileMessages(registry,baseLocale,catalogs,reviewed);
   if (config.requireReviewedTranslations || config.requireCompleteTranslations) {
@@ -73,4 +74,13 @@ export function moveMessages(registry: MessageRegistryV2, moves: ReadonlyMap<str
   const result = { ...registry, entries };
   registryKeys(result);
   return result;
+}
+
+export function replaceGeneration(registry: MessageRegistryV2, key: string): MessageRegistryV2 {
+  const old = registryKeys(registry).get(key);
+  if (!old) throw new Error('Unknown key.');
+  const prior = { format: 'saylo-message-registry/v1' as const, projectId:registry.projectId, entries:registry.entries };
+  const keys = [...registryKeys(registry).keys()];
+  const retired = planMessageRegistry(registry.projectId,keys.filter(k => k !== key),prior,new Map(),new Set([key]));
+  return { ...planMessageRegistry(registry.projectId,keys,retired), format:registry.format };
 }

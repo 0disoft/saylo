@@ -79,3 +79,17 @@ test('an old app follows a cross-namespace move without changing its contract',a
   assert.equal(state.t(f.hello,{name:'Ada'}),'Bonjour Ada');
   assert.throws(()=>moveMessages(registry,new Map([['shop:hello','shop:pay']])));
 });
+
+import { replaceGeneration } from '@0disoft/saylo-typegen/v2';
+test('reusing a retired name does not redirect a pinned app',async()=>{
+  const f=fixture(), changed=replaceGeneration(registry,'shop:hello');
+  const next=compileMessages(changed,'en',fixture('New {name}').catalogs);
+  const both=api.retainGenerations(next.bundle,f.bundle,[f.contract]);
+  assert.notEqual(next.refs['shop:hello'].messageId,f.hello.messageId);
+  assert.equal(changed.entries.find(e=>e.messageId===f.hello.messageId).key,null);
+  for(const [app,text] of [[f,'Hello A'],[next,'New A']]){
+    const ref=app.refs['shop:hello'];
+    const state=await runtime(app,{source:bundleSource(both)}).prepare([ref],'en');
+    assert.equal(state.t(ref,{name:'A'}),text);
+  }
+});

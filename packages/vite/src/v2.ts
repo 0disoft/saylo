@@ -1,5 +1,5 @@
 import type { Plugin } from 'vite';
-import { messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
+import { sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
@@ -81,4 +81,19 @@ export async function promote(store: RootStore, bundle: Bundle, apps: readonly A
   if (digest(plan) !== digest(approved)) throw new Error('Deployment plan changed.');
   if (!await store.compareAndSwap(plan.expected,plan.root)) throw new Error('Stale deployment pointer.');
   return { format: 'saylo-catalog-transition/v2' as const, plan };
+}
+
+export function retainGenerations(current: Bundle, previous: Bundle, pinned: readonly MessageContract[]): Bundle {
+  const { release } = verifyBundle(current);
+  const old = verifyBundle(previous);
+  const { projectId, baseLocale } = release;
+  if (previous.release.projectId !== projectId || previous.release.baseLocale !== baseLocale ||
+    pinned.some(c => c.projectId !== projectId || c.baseLocale !== baseLocale)) throw new Error('Unrelated generation.');
+  const wanted = new Set(pinned.flatMap(c => c.slots));
+  for (const row of release.assets) wanted.delete(row.slot);
+  for (const slot of wanted) if (!old.index.has(addressOf(slot,baseLocale))) throw new Error('Missing retained message.');
+  const retained = previous.release.assets.filter(row => wanted.has(row.slot));
+  const segments = { ...current.segments };
+  for (const row of retained) segments[row.segment] = previous.segments[row.segment]!;
+  return { release:sealRelease(projectId,baseLocale,[...release.assets,...retained]),segments };
 }
