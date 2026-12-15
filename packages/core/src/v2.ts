@@ -226,6 +226,7 @@ export function createMessageRuntime(options: MessageOptions) {
   const contractId = digest(contract);
   const lifetime = new AbortController();
   const queue = new CatalogLoadQueue(options.concurrency);
+  const hydrated = immutableSnapshot(options.boot?.records ?? {});
   const cache = new Map<string,Promise<Segment>>();
   function load(id: string) {
     const existing = cache.get(id);
@@ -298,6 +299,10 @@ export function createMessageRuntime(options: MessageOptions) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    async extend(extra: readonly MessageRef[]) {
+      const refs = current.coverage.map(slot => ({projectId,messageId:slot.slice(0,64),abi:slot.slice(65)}));
+      return this.prepare([...refs,...extra]);
+    },
     async prepare(refs: readonly MessageRef[], locale = current.locale) {
       lifetime.signal.throwIfAborted();
       check(canonical(locale), 'locale');
@@ -307,7 +312,7 @@ export function createMessageRuntime(options: MessageOptions) {
         wanted.set(addressOf(slot,row.locale),row);
       const intent = ++ticket;
       const records = Object.fromEntries(await Promise.all([...wanted].map(async ([key,row]) =>
-        [key,(await load(row.segment)).records[key]!] as const)));
+        [key,hydrated[key] ?? (await load(row.segment)).records[key]!] as const)));
       lifetime.signal.throwIfAborted();
       if (intent !== ticket) throw new Error('Message selection superseded.');
       current = snapshot(locale, slots, records);
@@ -318,3 +323,20 @@ export function createMessageRuntime(options: MessageOptions) {
   });
 }
 export type MessageRuntime = ReturnType<typeof createMessageRuntime>;
+
+export async function renderMessageRequest<T>(options: MessageOptions, scope: readonly MessageRef[],
+  render: (snapshot: MessageSnapshot) => T | Promise<T>, eager: readonly MessageRef[] = []) {
+  const instance = createMessageRuntime(options);
+  const used = new Map<string,MessageRef>();
+  const mark = (ref: MessageRef) => used.set(slotOf(ref,options.contract.projectId),ref);
+  try {
+    const initial = await instance.prepare([...scope,...eager]);
+    eager.forEach(mark);
+    const value = await render({ ...initial,
+      t(ref,...args) { mark(ref); return initial.t(ref,...args); },
+      tParts(ref,...args) { mark(ref); return initial.tParts(ref,...args); },
+    });
+    const boot = (await instance.prepare([...used.values()])).boot();
+    return { value, boot, revision: { format:'saylo-revision-boot/v2' as const, root:boot.root, boot } };
+  } finally { instance.dispose(); }
+}

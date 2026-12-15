@@ -108,3 +108,16 @@ test('two ABIs for one ID render independently until consumers drain',async()=>{
   assert.equal(state.t(next.hello,{name:'N',currency:'USD'}),'Welcome N USD');
   assert.deepEqual(api.serveContracts(next.bundle,[old.bundle],[apps[1]]).retirement,[old.hello.messageId+'.'+old.hello.abi]);
 });
+
+import { renderMessageRequest } from '@0disoft/saylo-core/v2';
+test('SSR sends consumed and eager slots only and extends without losing the hydrated message',async()=>{
+  const f=fixture(), opts={source:bundleSource(f.bundle),contract:f.contract,locale:'fr'};
+  const page=await renderMessageRequest(opts,[f.pay,f.hello],s=>s.t(f.hello,{name:'A'}));
+  assert.equal(page.boot.coverage.length,1);
+  assert.equal(Object.keys(page.boot.records).length,2);
+  const browser=runtime(f,{boot:page.boot});
+  assert.equal(browser.getSnapshot().t(f.hello,{name:'A'}),page.value);
+  assert.equal(browser.getSnapshot().has(f.pay),false);
+  assert.equal((await browser.extend([f.pay])).coverage.length,2);
+  assert.throws(()=>runtime(f,{boot:{...page.boot,root:'invalid'}}));
+});
