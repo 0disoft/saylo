@@ -66,3 +66,16 @@ test('migration guards writes, preserves inputs and rolls back only unchanged ou
   assert.equal(await readFile(path.join(cwd,'app.ts'),'utf8'),original);
   assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);
 });
+
+import { moveMessages } from '@0disoft/saylo-typegen/v2';
+test('an old app follows a cross-namespace move without changing its contract',async()=>{
+  const f=fixture();
+  const next=moveMessages(registry,new Map([['shop:hello','banner:title']]));
+  const catalogs=f.catalogs.flatMap(c=>[{...c,messages:{pay:c.messages.pay}},
+    {...c,namespace:'banner',messages:{title:c.messages.hello}}]);
+  const moved=compileMessages(next,'en',catalogs);
+  assert.deepEqual(moved.contract,f.contract);
+  const state=await runtime(f,{source:bundleSource(moved.bundle)}).prepare([f.hello]);
+  assert.equal(state.t(f.hello,{name:'Ada'}),'Bonjour Ada');
+  assert.throws(()=>moveMessages(registry,new Map([['shop:hello','shop:pay']])));
+});

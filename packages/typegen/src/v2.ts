@@ -1,4 +1,4 @@
-import { compileMessages, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
+import { registryKeys, compileMessages, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import type { ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, planMessageRegistry, readMessageRegistry } from './message-registry.js';
 import { approvalIdentity, readReviewApprovals, reviewApprovalStatus } from './catalog-approvals.js';
@@ -64,4 +64,13 @@ export async function buildMessageProject(configFile: string, projectId?: string
       }
   }
   return { ...compiled, registry, bindings: generateBindings(compiled,catalogs), reviewed: reviewed.size };
+}
+
+export function moveMessages(registry: MessageRegistryV2, moves: ReadonlyMap<string,string>): MessageRegistryV2 {
+  const entries = registry.entries.map(entry => entry.key === null ? entry : { ...entry, key: moves.get(entry.key) ?? entry.key });
+  const active = new Set(registry.entries.map(e => e.key));
+  for (const [from,to] of moves) if (!active.has(from) || active.has(to)) throw new Error('Unknown or occupied message key.');
+  const result = { ...registry, entries };
+  registryKeys(result);
+  return result;
 }
