@@ -493,3 +493,19 @@ test('Astro discovery keeps dynamic templates for review and detects drift', asy
   assert.deepEqual(JSON.parse(next.stdout).changes.added, ['/[id]']);
   assert.equal(JSON.parse(next.stdout).review[0].routeId, '/[id]');
 });
+
+test('scope check distinguishes missing, reserved and retired routes', async t => {
+  const { write, run } = await fixture(t);
+  await write('src/page.ts', "store.t('common:title')");
+  await write('routes.json', JSON.stringify({ format: 'saylo-route-catalog-entries/v1',
+    routes: { '/': ['src/page.ts'], '/empty': ['entry.js'] },
+    configuredScopes: { routes: { '/gone': [], '/empty': ['common'] } } }));
+  const args = ['--from','src/page.ts','--from','entry.js','--route-entries','routes.json','--check-scopes'];
+  const result = run(args);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const diff = JSON.parse(result.stdout);
+  assert.deepEqual(diff.stale, ['/gone']);
+  assert.deepEqual(diff.routes[0].missing, ['common']);
+  assert.deepEqual(diff.routes[1].extra, ['common']);
+  assert.equal(run([...args,'--fail-missing']).status, 1);
+});

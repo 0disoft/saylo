@@ -235,3 +235,17 @@ async function analyzeEntries(options: KeyUsageOptions, entries: RouteCatalogEnt
   return { format: 'saylo-route-catalog-recommendations/v1', baseLocale: report.baseLocale,
     blocked: routes.some(route => route.status === 'needs-review'), routes };
 }
+
+export function compareRouteScopes(report: RouteCatalogAnalysisReport, entries: RouteCatalogEntries) {
+  const configured = readRouteCatalogScopes(entries.configuredScopes);
+  if (!configured) throw new TypeError('Scope checks require configuredScopes in the route entries.');
+  const routes = report.routes.map(route => {
+    const observed = new Set(route.evidence.map(e => e.namespace));
+    const declared = new Set(resolveRouteScope(configured, route.routeId).namespaces);
+    return { routeId: route.routeId, missing: [...observed].filter(name => !declared.has(name)),
+      extra: [...declared].filter(name => !observed.has(name)), unresolved: route.diagnostics };
+  });
+  const stale = [...configured.routes.keys()].filter(id => !Object.hasOwn(entries.routes, id));
+  return { format: 'saylo-route-scope-check/v1', routes, stale, blocked: report.blocked,
+    hasMissing: routes.some(route => route.missing.length > 0) };
+}

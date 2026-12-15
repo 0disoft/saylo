@@ -10,7 +10,7 @@ import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
 import type { KeyUsageOptions } from './key-usage.js';
 import { draftKeyRegistration, readRegistrationInput, registerKeys } from './key-registration.js';
-import { createRouteCatalogScopesDocument, explainRouteCatalogScope, inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
+import { compareRouteScopes, createRouteCatalogScopesDocument, explainRouteCatalogScope, inspectRouteCatalogScopes, readRouteCatalogEntries } from './route-catalog-analysis.js';
 
 const help = `Usage: saylo-key-usage --from <path> [options]
 
@@ -26,6 +26,8 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --emit-route-entries      Print a clean discovery draft for review. Requires --discover-routes.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
   --explain-route <id>       Explain one exact route ID from --route-entries, including usage locations.
+  --check-scopes             Compare configured scopes with observed imports. Add --text for human output.
+  --fail-missing             Fail scope checks for missing namespaces.
   --emit-route-scopes        Print a scope document for review. Requires --route-entries.
   --draft-registration      Generate a registration JSON array from JS/TS export const sayloMessages declarations.
   --register <file.json>     Preview add-only base catalog edits from explicit { key, source } entries.
@@ -88,6 +90,7 @@ async function run() {
     from: { type: 'string', multiple: true }, root: { type: 'string' },
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
+    'check-scopes': { type: 'boolean' }, 'fail-missing': { type: 'boolean' }, text: { type: 'boolean' },
     astro: { type: 'boolean' },
     'discover-routes': { type: 'string' }, 'emit-route-entries': { type: 'boolean' },
     'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' }, 'explain-route': { type: 'string' },
@@ -108,6 +111,9 @@ async function run() {
   const routeEntries = values['route-entries'];
   const emitRouteScopes = values['emit-route-scopes'];
   const explainRoute = values['explain-route'];
+  if ((values.text || values['fail-missing']) && !values['check-scopes']) throw new TypeError('Use --check-scopes.');
+  if (values['check-scopes'] && (!routeEntries || explainRoute !== undefined || emitRouteScopes))
+    throw new TypeError('--check-scopes requires --route-entries without emit or explain.');
   if (explainRoute !== undefined) {
     if (!explainRoute.trim()) throw new TypeError('--explain-route requires a nonempty route ID.');
     if (routeEntries === undefined) throw new TypeError('--explain-route requires --route-entries.');
@@ -169,6 +175,16 @@ async function run() {
       return;
     }
     const report = await inspectRouteCatalogScopes({ ...options, routeEntries: entries });
+    if (values['check-scopes']) {
+      const diff = compareRouteScopes(report, entries);
+      if (values.text) {
+        for (const row of diff.routes) console.log(row.routeId, 'missing', row.missing.join(','),
+          'extra', row.extra.join(','), 'unresolved', row.unresolved.map(d => d.code).join(','));
+        console.log('stale', diff.stale.join(','));
+      } else console.log(JSON.stringify(diff));
+      process.exitCode = diff.blocked || values['fail-missing'] && diff.hasMissing ? 1 : 0;
+      return;
+    }
     if (emitRouteScopes) {
       console.log(JSON.stringify(createRouteCatalogScopesDocument(report, entries.configuredScopes), null, 2));
       if (report.blocked) console.error(JSON.stringify(report));
