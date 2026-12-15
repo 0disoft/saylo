@@ -4,7 +4,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadProjectConfig, resolveProjectConfig } from '@0disoft/saylo-typegen/config';
-import { discoverSvelteKitRoutes } from './sveltekit-route-entries.js';
+import { discoverAstroRoutes, discoverSvelteKitRoutes } from './sveltekit-route-entries.js';
 import { moduleCandidates } from './auto-key-modules.js';
 import type { ImportResolver } from './auto-key-modules.js';
 import { inspectKeyUsage } from './key-usage.js';
@@ -22,7 +22,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --dynamic-key <key>        Retain a dynamic namespace:messageId key. Repeat for multiple keys.
   --astro                    Include Astro 7 components in scanned directories.
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
-  --discover-routes sveltekit  Discover pages under src/routes with --from src. Compare with --route-entries.
+  --discover-routes sveltekit|astro  Discover pages under src/routes or src/pages with --from src. Compare with --route-entries.
   --emit-route-entries      Print a clean discovery draft for review. Requires --discover-routes.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
   --explain-route <id>       Explain one exact route ID from --route-entries, including usage locations.
@@ -124,9 +124,9 @@ async function run() {
   const emitEntries = values['emit-route-entries'];
   if (emitEntries && !discovery) throw new TypeError('--emit-route-entries requires --discover-routes.');
   if (discovery !== undefined) {
-    if (discovery !== 'sveltekit') throw new TypeError('Use --discover-routes sveltekit.');
+    if (discovery !== 'sveltekit' && discovery !== 'astro') throw new TypeError('Use --discover-routes sveltekit or astro.');
     if (values.from.length !== 1 || path.resolve(root, values.from[0]!) !== path.join(root, 'src'))
-      throw new TypeError('SvelteKit discovery requires --from src.');
+      throw new TypeError('Route discovery requires --from src.');
     const supported = new Set(['discover-routes', 'emit-route-entries', 'route-entries', 'root', 'from']);
     for (const option of Object.keys(values)) {
       if (!supported.has(option)) throw new TypeError(`--discover-routes cannot be combined with --${option}.`);
@@ -134,7 +134,7 @@ async function run() {
     if (emitEntries && routeEntries !== undefined)
       throw new TypeError('Choose either --emit-route-entries or comparison with --route-entries.');
     const baseline = routeEntries === undefined ? undefined : await loadEntries(root, routeEntries);
-    const report = await discoverSvelteKitRoutes(root, baseline);
+    const report = await (discovery === 'astro' ? discoverAstroRoutes : discoverSvelteKitRoutes)(root, baseline);
     if (emitEntries && report.blocked) console.error(JSON.stringify(report));
     else console.log(JSON.stringify(emitEntries ? report.entries : report, null, 2));
     process.exitCode = report.blocked ? 1 : 0;

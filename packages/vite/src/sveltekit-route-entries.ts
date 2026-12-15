@@ -1,4 +1,4 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { RouteCatalogEntries } from './route-catalog-analysis.js';
 
@@ -91,5 +91,35 @@ export async function discoverSvelteKitRoutes(root: string, previous?: RouteCata
   const drift = changes !== undefined && Object.values(changes).some(ids => ids.length > 0);
   const blocked = !routes.size || review.length > 0 || drift;
   return { format: 'saylo-route-discovery/v1', framework: 'sveltekit', blocked, entries, review,
+    ...(changes ? { changes } : {}) };
+}
+
+/** Discover Astro source templates without evaluating frontmatter or generating URLs. */
+export async function discoverAstroRoutes(root: string, previous?: RouteCatalogEntries) {
+  const routes = new Map<string, string[]>();
+  const review: { routeId: string; files: string[] }[] = [];
+  for (const dir of ['src', 'src/pages'])
+    if (!(await lstat(path.join(root, dir))).isDirectory()) throw new Error('Expected a local ' + dir + ' directory.');
+  async function visit(dir: string) {
+    const files = await readdir(path.join(root, 'src/pages', dir), { withFileTypes: true });
+    for (const file of files.sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (/^[_.]/.test(file.name)) continue;
+      const relative = path.posix.join(dir, file.name);
+      if (file.isSymbolicLink()) throw new Error('Unexpected link in Astro pages: ' + relative);
+      if (file.isDirectory()) { await visit(relative); continue; }
+      if (!file.isFile() || !relative.endsWith('.astro')) continue;
+      const routeId = ('/' + relative.slice(0, -6)).replace(/\/index$/, '') || '/';
+      if (routes.has(routeId)) throw new Error('Ambiguous Astro page: ' + routeId);
+      const source = 'src/pages/' + relative;
+      routes.set(routeId, [source]);
+      if (routeId.includes('[') || /\bgetStaticPaths\b/.test(await readFile(path.join(root, source), 'utf8')))
+        review.push({ routeId, files: [source] });
+    }
+  }
+  await visit('');
+  const entries: RouteCatalogEntries = { format: 'saylo-route-catalog-entries/v1', routes: Object.fromEntries(routes) };
+  const changes = previous && compareEntries(previous, entries);
+  return { format: 'saylo-route-discovery/v1', framework: 'astro', entries, review,
+    blocked: !routes.size || review.length > 0 || !!changes && Object.values(changes).some(ids => ids.length > 0),
     ...(changes ? { changes } : {}) };
 }

@@ -477,3 +477,19 @@ test('route sessions reparse changed files and resolve current imports', async t
   await rm(path.join(root,'src/m1.ts'));
   assert.deepEqual((await session.inspect(options)).report, await inspectRouteCatalogScopes(options));
 });
+
+test('Astro discovery keeps dynamic templates for review and detects drift', async t => {
+  const { root, run, write } = await fixture(t);
+  await mkdir(path.join(root,'src/pages/news'), { recursive: true });
+  await write('src/pages/news/index.astro', '<p>News</p>');
+  const args = ['--from','src','--discover-routes','astro'];
+  const draft = run([...args,'--emit-route-entries']);
+  assert.equal(draft.status, 0, draft.stderr);
+  assert.deepEqual(JSON.parse(draft.stdout).routes, { '/news': ['src/pages/news/index.astro'] });
+  await write('baseline.json', draft.stdout);
+  await write('src/pages/[id].astro', '---\nthrow Error()\n---');
+  const next = run([...args,'--route-entries','baseline.json']);
+  assert.equal(next.status, 1);
+  assert.deepEqual(JSON.parse(next.stdout).changes.added, ['/[id]']);
+  assert.equal(JSON.parse(next.stdout).review[0].routeId, '/[id]');
+});
