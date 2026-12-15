@@ -121,3 +121,17 @@ test('SSR sends consumed and eager slots only and extends without losing the hyd
   assert.equal((await browser.extend([f.pay])).coverage.length,2);
   assert.throws(()=>runtime(f,{boot:{...page.boot,root:'invalid'}}));
 });
+
+import { slotOf } from '@0disoft/saylo-core/v2';
+test('strict locale fallback is review-bound, per slot, and pinned on hydration',async()=>{
+  const f=fixture('Hello {name}',new Set([JSON.stringify(['fr','shop','hello'])]));
+  const slot=slotOf(f.hello,projectId);
+  const policies={ [slot]:{'fr-CA':{locales:['fr-CA','fr'],approvedOnly:true}} };
+  const opts={locale:'fr-CA',policies};
+  const state=await runtime(f,opts).prepare([f.hello,f.pay]);
+  assert.deepEqual(state.resolution(f.hello),{locale:'fr',approved:true,reason:'policy'});
+  assert.equal(state.resolution(f.pay).locale,'en');
+  assert.throws(()=>runtime(f,{locale:'fr-CA',boot:state.boot()}));
+  assert.equal(runtime(f,{...opts,boot:state.boot()}).getSnapshot().resolution(f.hello).locale,'fr');
+  await assert.rejects(runtime(fixture(),opts).prepare([f.hello]),/No eligible/);
+});

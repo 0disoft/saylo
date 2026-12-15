@@ -200,12 +200,31 @@ type Call<A extends Record<string,unknown>> = keyof A extends never ? [] : [args
 export interface MessageSnapshot {
   readonly locale: string;
   readonly coverage: readonly string[];
+  resolution(ref: MessageRef): { locale: string; reason: 'requested' | 'policy' | 'base'; approved: boolean };
   has(ref: MessageRef): boolean;
   t<A extends Record<string,unknown>>(ref: MessageRef<A>, ...args: Call<A>): string;
   tParts<A extends Record<string,unknown>>(ref: MessageRef<A>, ...args: Call<A>): readonly RichTextPart[];
   boot(): MessageBoot;
 }
+export interface LocaleRule {
+  readonly locales: readonly string[];
+  readonly approvedOnly?: boolean;
+}
+export type MessagePolicies = Readonly<Record<string,Readonly<Record<string,LocaleRule>>>>;
+export function chooseAsset(index: ReadonlyMap<string,Asset>, slot: string, locale: string,
+  baseLocale: string, policies: MessagePolicies) {
+  const rule = policies[slot]?.[locale];
+  const candidates = rule ? rule.locales : [locale,baseLocale];
+  check(Array.isArray(candidates) && candidates.every(canonical) &&
+    (rule?.approvedOnly === undefined || typeof rule.approvedOnly === 'boolean'), 'locale rule');
+  for (const tag of candidates) {
+    const row = index.get(addressOf(slot,tag));
+    if (row && (!rule?.approvedOnly || row.approval)) return row;
+  }
+  throw new Error('No eligible translation for ' + slot + '/' + locale);
+}
 export interface MessageOptions {
+  policies?: MessagePolicies;
   source: MessageSource;
   contract: MessageContract;
   locale: string;
@@ -223,7 +242,11 @@ export function createMessageRuntime(options: MessageOptions) {
   check(contract.format === 'saylo-catalog-contract-v2' && contract.projectId === projectId &&
     contract.baseLocale === baseLocale && Array.isArray(contract.slots) && allowed.size === contract.slots.length &&
     contract.slots.every(slot => index.has(addressOf(slot,baseLocale))), 'app contract');
-  const contractId = digest(contract);
+  const policies = immutableSnapshot(options.policies ?? {});
+  for (const [slot,rules] of Object.entries(policies)) {
+    check(allowed.has(slot) && rules && Object.keys(rules).every(canonical), 'policy target');
+  }
+  const contractId = digest([contract,policies]);
   const lifetime = new AbortController();
   const queue = new CatalogLoadQueue(options.concurrency);
   const hydrated = immutableSnapshot(options.boot?.records ?? {});
@@ -242,7 +265,7 @@ export function createMessageRuntime(options: MessageOptions) {
   function needed(slot: string, locale: string) {
     check(allowed.has(slot), 'unbound slot');
     const base = index.get(addressOf(slot,baseLocale))!;
-    const selected = index.get(addressOf(slot,locale)) ?? base;
+    const selected = chooseAsset(index,slot,locale,baseLocale,policies);
     return { base, selected };
   }
   function snapshot(locale: string, slots: readonly string[], input: Segment['records']): MessageSnapshot {
@@ -272,6 +295,13 @@ export function createMessageRuntime(options: MessageOptions) {
     }
     const value: MessageSnapshot = {
       locale, coverage,
+      resolution(ref) {
+        lookup(ref);
+        const slot = slotOf(ref,projectId);
+        const { selected } = needed(slot,locale);
+        return { locale:selected.locale, approved:!!selected.approval,
+          reason:selected.locale === locale ? 'requested' : policies[slot]?.[locale] ? 'policy' : 'base' };
+      },
       has: ref => renderers.has(slotOf(ref,projectId)),
       t(ref,...args) {
         const { renderer, key } = lookup(ref);
