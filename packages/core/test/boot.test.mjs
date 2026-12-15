@@ -356,6 +356,18 @@ test('opening a large revision scope validates the combined manifest without reb
   await instance.setNamespaces(namespaces);
   assert.deepEqual(opened, namespaces);
   assert.equal(instance.getRevisionBootSnapshot().snapshot.manifest.registryRevision, boot.manifest.registryRevision);
+
+  const limited = await createRevisionI18n({ revision, locale: 'en', scopeConcurrency: 1, initialNamespaces: [namespaces[0]] });
+  t.after(() => limited.dispose());
+  opened.length = 0;
+  const controller = new AbortController();
+  const cancelled = assert.rejects(limited.prefetchNamespaces(namespaces.slice(1), { signal: controller.signal }), { name: 'AbortError' });
+  const selected = limited.setNamespaces([namespaces[4]]);
+  controller.abort();
+  await Promise.all([cancelled, selected]);
+  await limited.setNamespaces([namespaces[2]]);
+  assert.deepEqual(opened, [namespaces[4], namespaces[2]]);
+  assert.equal(limited.t(namespaces[2] + ':title'), namespaces[2]);
 });
 
 test('request preparation cancels before loading and owns cleanup after a factory succeeds', async t => {

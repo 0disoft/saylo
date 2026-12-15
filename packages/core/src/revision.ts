@@ -160,7 +160,9 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
   if (initialSource) for (const name of initial.availableNamespaces) sources.set(name, initialSource);
   const entries = new Map(initial.catalogs.map(row => [keyId(row.key), row]));
   const namespaces = new Set(initial.availableNamespaces);
-  const loading = new Map<string, { task: Promise<void>; priority?: BackgroundCatalogLoad | undefined }>();
+  type Opening = { task: Promise<void>; priority: BackgroundCatalogLoad | undefined;
+    cancel: AbortController; users: number; started: boolean };
+  const loading = new Map<string, Opening>();
   const lifetime = new AbortController();
   const owned = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   let manifest = initial;
@@ -187,13 +189,21 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
     if (sources.has(name)) return Promise.resolve();
     const existing = loading.get(name);
     if (existing) {
+      existing.users++;
       if (!background) existing.priority?.promote?.();
       return existing.task;
     }
     const priority: BackgroundCatalogLoad | undefined = background ? {} : undefined;
-    const task = queue.run(() => revision.openScope([name], owned), owned, priority)
-      .then(source => adopt(name, source)).finally(() => { loading.delete(name); });
-    loading.set(name, { task, priority });
+    const cancel = new AbortController();
+    const admission = AbortSignal.any([owned, cancel.signal]);
+    const task = queue.run(() => {
+      opening.started = true;
+      return revision.openScope([name], owned);
+    }, admission, priority).then(source => adopt(name, source)).finally(() => {
+      if (loading.get(name) === opening) loading.delete(name);
+    });
+    const opening: Opening = { task, priority, cancel, users: 1, started: false };
+    loading.set(name, opening);
     return task;
   }
 
@@ -212,16 +222,28 @@ function createScope(revision: CatalogRevision, initial: CatalogManifest, initia
     },
     prepare(names: readonly string[], request?: AbortSignal, background = false) {
       request?.throwIfAborted();
-      return waitFor(Promise.all(names.map(name => load(name, background))).then(() => {}), request);
+      const tasks = names.map(name => load(name, background));
+      const pending = Promise.all(tasks).then(() => {});
+      if (!request) return pending;
+      // Cancel only queued work with no other consumers. Active opens belong to the revision.
+      return waitFor(pending, request, () => {
+        names.forEach((name, i) => {
+          const opening = loading.get(name);
+          if (opening && opening.task === tasks[i] && !opening.started && --opening.users === 0) {
+            loading.delete(name);
+            opening.cancel.abort(request.reason);
+          }
+        });
+      });
     },
     dispose() { lifetime.abort(new I18nDisposedError()); },
   };
 }
 
-function waitFor<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+function waitFor<T>(task: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
   if (!signal) return task;
   return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+    const abort = () => { onAbort?.(); reject(signal.reason); };
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     void task.then(resolve, reject).then(() => signal.removeEventListener('abort', abort));
