@@ -15,7 +15,7 @@ interface RegistryEntry {
   readonly key: string | null;
 }
 export interface MessageRegistryDocument {
-  readonly format: typeof format;
+  readonly format: typeof format | 'saylo-message-registry/v2';
   readonly projectId: string;
   readonly entries: readonly RegistryEntry[];
 }
@@ -33,7 +33,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 export function parseMessageRegistry(source: string): MessageRegistryDocument {
   const value: unknown = JSON.parse(source.replace(/^\uFEFF/, ''));
-  if (!record(value) || Object.keys(value).length !== 3 || value.format !== format ||
+  if (!record(value) || Object.keys(value).length !== 3 || (value.format !== format && value.format !== 'saylo-message-registry/v2') ||
       typeof value.projectId !== 'string' || !identityDigest.test(value.projectId) || !Array.isArray(value.entries))
     throw new TypeError('Invalid message registry format or project identity.');
   const ids = new Set<string>(), keys = new Set<string>();
@@ -85,7 +85,7 @@ export function planMessageRegistry(projectId: string, keys: readonly string[], 
     ids.add(messageId);
     entries.push({ key, messageId });
   }
-  return { format, projectId, entries: entries.sort((a, b) => a.messageId.localeCompare(b.messageId)) };
+  return { format: previous?.format ?? format, projectId, entries: entries.sort((a, b) => a.messageId.localeCompare(b.messageId)) };
 }
 
 export async function readMessageRegistry(file: string, keys?: readonly string[], signal?: AbortSignal): Promise<MessageRegistry> {

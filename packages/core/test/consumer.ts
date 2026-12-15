@@ -248,3 +248,16 @@ async function requestPreparation() {
   return serialized;
 }
 void requestPreparation;
+
+import type { MessageSnapshot, MessageRef } from '@0disoft/saylo-core/v2';
+declare const messageView: MessageSnapshot;
+declare const paymentRef: MessageRef<{ amount: number }>;
+declare const emptyRef: MessageRef<{}>;
+messageView.t(paymentRef, { amount: 42 });
+messageView.tParts(emptyRef);
+// @ts-expect-error v2 requires a generated reference
+messageView.t('checkout:pay');
+// @ts-expect-error required amount
+messageView.t(paymentRef);
+// @ts-expect-error amount must be numeric
+messageView.t(paymentRef, { amount: '42' });

@@ -210,3 +210,34 @@ test('approved recovery changes one app and locale and leaves the other app pinn
   assert.equal(state.t(old.hello,{name:'A'}),'Bonjour A');
   await assert.rejects(api.applyRecovery(storeFor,input,candidate.approval),/Stale/);
 });
+
+import { build } from 'vite';
+import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
+test('real Vite bundle emits v4 segments and preserves v2 registry and approved IDs',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-v2-build-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const write=(name,body)=>writeFile(path.join(root,name),JSON.stringify(body));
+  const config=path.join(root,'saylo.config.json');
+  await write('saylo.config.json',{baseLocale:'en',localesDir:'locales',messageRegistry:'registry.json',reviews:'reviews.json'});
+  await write('registry.json',registry);
+  const hash=text=>digest([text,null]);
+  await write('reviews.json',{format:'saylo-review-approvals/v2',projectId,baseLocale:'en',entries:[{
+    locale:'fr',messageId:registry.entries[0].messageId,sourceHash:hash('Hello'),translationHash:hash('Bonjour') }]});
+  for(const locale of ['en','fr']){
+    await mkdir(path.join(root,'locales',locale),{recursive:true});
+    await write('locales/'+locale+'/shop.json',{hello:locale==='en'?'Hello':'Bonjour',pay:'{amount, number}'});
+  }
+  const project=await buildMessageProject(config);
+  assert.equal(project.reviewed,1);
+  assert.equal(project.managed.entries[0].messageId,registry.entries[0].messageId);
+  const entry=path.join(root,'entry.js');
+  await writeFile(entry,"import {messages} from 'virtual:saylo/messages'; console.log(messages.shop.pay)");
+  await build({root,configFile:false,logLevel:'silent',plugins:[api.sayloMessages(config,registry)],
+    build:{rollupOptions:{input:entry}}});
+  const release=JSON.parse(await readFile(path.join(root,'dist/saylo/release.json'),'utf8'));
+  assert.equal(release.root,project.bundle.release.root);
+  const loaded=await runtime(project,{source:{release,async load(id){
+    return JSON.parse(await readFile(path.join(root,'dist/saylo',id+'.json'),'utf8'));
+  }}}).prepare([project.refs['shop:hello']]);
+  assert.equal(loaded.t(project.refs['shop:hello']),'Bonjour');
+});

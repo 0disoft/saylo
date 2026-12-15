@@ -11,11 +11,11 @@ function convert(file: string, source: string, refs: ReadonlySet<string>, bindin
   const manual: string[] = [];
   function walk(node: unknown) {
     if (!node || typeof node !== 'object') return;
-    if ('type' in node && node.type === 'CallExpression' && 'callee' in node && 'arguments' in node) {
+    if ('type' in node && (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') && 'callee' in node && 'arguments' in node) {
       const callee = node.callee;
       if (callee && typeof callee === 'object' && 'start' in callee && 'end' in callee && Array.isArray(node.arguments)) {
         const name = source.slice(Number(callee.start), Number(callee.end));
-        if (name === binding + '.t' || name === binding + '.tParts') {
+        if (name === binding || name.replaceAll('?.','.') === binding + '.t' || name.replaceAll('?.','.') === binding + '.tParts') {
           const arg = node.arguments[0];
           if (arg?.type !== 'StringLiteral' || !refs.has(arg.value)) manual.push(file + ':' + callee.start);
           else changes.push({ start: arg.start, end: arg.end,
@@ -62,11 +62,12 @@ export async function runMigrationV2(args: string[]) {
   }
   const app = await buildMessageProject(path.resolve(v.config ?? 'saylo.config.json'), v['project-id']);
   const files = new Map([['messages.mjs',app.bindings.code],['messages.d.mts',app.bindings.types],
-    ['registry.json',JSON.stringify(app.registry)],['release.json',JSON.stringify(app.bundle.release)]]);
+    ['registry.json',JSON.stringify(app.registry)],['reviews.json',JSON.stringify(app.managed)],['release.json',JSON.stringify(app.bundle.release)]]);
   for (const [hash,data] of Object.entries(app.bundle.segments)) files.set(hash + '.json',JSON.stringify(data));
   const manual: string[] = [];
   for (const input of v.source ?? []) {
     const name = path.basename(input);
+    if (name === 'messages.d.mts') throw new Error('Reserved output.');
     if (!/\.[cm]?[jt]sx?$/.test(name) || files.has(name)) throw new Error('Unsupported or duplicate source: ' + input);
     const output = convert(input,await readFile(input,'utf8'),new Set(Object.keys(app.refs)),v.binding ?? 'i18n');
     manual.push(...output.manual);

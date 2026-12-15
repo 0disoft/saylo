@@ -272,6 +272,7 @@ export function createMessageRuntime(options: MessageOptions) {
     check(canonical(locale) && new Set(slots).size === slots.length, 'coverage');
     const records = immutableSnapshot(input);
     const renderers = new Map<string, ReturnType<typeof createTranslator>>();
+    const groups = new Map<string,{ bases:Record<string,ParsedMessage>; translations:Record<string,ParsedMessage> }>();
     const used = new Set<string>();
     const unpack = (row: Asset) => {
       const address = addressOf(row.slot,row.locale);
@@ -282,8 +283,17 @@ export function createMessageRuntime(options: MessageOptions) {
       const { base, selected } = needed(slot,locale);
       const catalog = unpack(base);
       check(messageAbi(catalog.messages[slot]!) === slot.slice(65), 'message ABI');
-      renderers.set(slot, createTranslator({ locale: selected.locale, timeZone, baseCatalogs: [catalog],
-        translations: selected === base ? [] : [unpack(selected)] }));
+      const group = groups.get(selected.locale) ?? { bases:Object.create(null), translations:Object.create(null) };
+      group.bases[slot] = catalog.messages[slot]!;
+      if (selected !== base) group.translations[slot] = unpack(selected).messages[slot]!;
+      groups.set(selected.locale,group);
+    }
+    for (const [language, group] of groups) {
+      const source = { namespace:'v2', sourceName:root };
+      const renderer = createTranslator({ locale:language, timeZone,
+        baseCatalogs:[{ ...source, locale:baseLocale, messages:group.bases }],
+        translations:language === baseLocale ? [] : [{ ...source, locale:language, messages:group.translations }] });
+      for (const slot of Object.keys(group.bases)) renderers.set(slot,renderer);
     }
     check(used.size === Object.keys(records).length, 'unexpected boot records');
     const coverage = Object.freeze([...slots].sort());

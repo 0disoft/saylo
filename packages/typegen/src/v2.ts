@@ -40,9 +40,10 @@ export async function buildMessageProject(configFile: string, projectId?: string
   const identity = existing?.document.projectId ?? prior?.projectId ?? projectId;
   if (!identity || projectId && projectId !== identity || prior && prior.projectId !== identity)
     throw new Error('Supply a stable --project-id (64 lowercase hex digits) unless already registered.');
+  if (prior && prior.format !== 'saylo-message-registry/v2') throw new TypeError('Expected a v2 registry.');
   const registry: MessageRegistryV2 = prior ?? { ...(existing?.document ?? planMessageRegistry(identity,keys)),
     format: 'saylo-message-registry/v2' };
-  if (existing && registry.entries.some(e => existing.byId.get(e.messageId) !== e.key))
+  if (existing && (registry.entries.length !== existing.byId.size || registry.entries.some(e => existing.byId.get(e.messageId) !== e.key)))
     throw new Error('Conflicting project identities.');
   const approvals = config.reviews ? (await readReviewApprovals(config.reviews, baseLocale, false, existing)).approvals.entries : [];
   const ledger = new Map(approvals.map(a => [approvalIdentity(a),a]));
@@ -64,7 +65,12 @@ export async function buildMessageProject(configFile: string, projectId?: string
         if (!row || config.requireReviewedTranslations && !row.approval) throw new Error('Incomplete or unapproved ' + slot);
       }
   }
-  return { ...compiled, registry, bindings: generateBindings(compiled,catalogs), reviewed: reviewed.size };
+  const managed = { format:'saylo-review-approvals/v2', projectId:identity, baseLocale, entries:approvals.flatMap(entry => {
+    if (!reviewed.has(approvalIdentity(entry))) return [];
+    const { namespace, id, ...approval } = entry;
+    return [{ ...approval, messageId:compiled.refs[namespace + ':' + id]!.messageId }];
+  }) };
+  return { ...compiled, registry, managed, bindings: generateBindings(compiled,catalogs), reviewed: reviewed.size };
 }
 
 export function moveMessages(registry: MessageRegistryV2, moves: ReadonlyMap<string,string>): MessageRegistryV2 {
