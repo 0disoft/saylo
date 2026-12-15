@@ -1,5 +1,5 @@
 import type { Plugin } from 'vite';
-import { sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
+import { chooseAsset, createMessageRuntime, bundleSource, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
@@ -214,4 +214,78 @@ export async function publishLayout(store: SegmentStore, before: Bundle, after: 
   await store.retain(candidate.plan.root,candidate.retainUntil);
   if (candidate.retainUntil <= Date.now()) throw new Error('Retention expired during staging.');
   return promote(store,after,apps,candidate.plan);
+}
+
+export interface PageInput {
+  readonly app: App;
+  readonly route: string;
+  readonly url: string;
+  readonly html: string;
+  readonly boot: MessageBoot;
+  readonly policies?: MessagePolicies;
+  readonly unresolved?: boolean;
+}
+
+export function capturePage(bundle: Bundle, page: PageInput) {
+  const { app, route, boot, url, policies = {} } = page;
+  const { index, release } = verifyRelease(bundle.release);
+  const runtime = createMessageRuntime({ contract:app.contract, source:bundleSource(bundle),
+    locale:boot.locale,timeZone:boot.timeZone,boot,policies });
+  runtime.dispose();
+  const allowed = app.client.routes[route];
+  const complete = !page.unresolved && Object.hasOwn(app.client.routes,route) &&
+    !!allowed && boot.coverage.every(slot => allowed.includes(slot));
+  // Parser offsets can change when a preceding message is edited. Only the
+  // source, rich contract and ABI affect this page's rendered message.
+  function semantic(row: Asset) {
+    const packed = boot.records[addressOf(row.slot,row.locale)]!;
+    const message = readRecord(row,packed).messages[row.slot]!;
+    return digest([row.slot, message.source, message.richTextTags ?? null]);
+  }
+  const dependencies = boot.coverage.map(slot => {
+    const base = index.get(addressOf(slot,release.baseLocale))!;
+    const selected = chooseAsset(index,slot,boot.locale,release.baseLocale,policies);
+    return { slot, base:semantic(base), selected:selected.locale, content:semantic(selected),
+      approval:selected.approval !== undefined, policy:policies[slot]?.[boot.locale] ?? null };
+  });
+  const proof = { app:app.id, route, url, project:release.projectId, locale:boot.locale,
+    timeZone:boot.timeZone, html:digest(page.html), dependencies, complete };
+  return { ...proof, fingerprint:digest(proof) };
+}
+
+type PageProof = ReturnType<typeof capturePage>;
+export interface PageReceipt {
+  readonly format: 'saylo-page-verification/v2';
+  readonly passed: boolean;
+  readonly root: string;
+  readonly pages: readonly PageProof[];
+}
+export async function verifyPages(bundle: Bundle, pages: readonly PageInput[], previous: PageReceipt | undefined,
+  checks: { live: () => Promise<boolean>; page: (page: PageInput) => Promise<boolean> }) {
+  if (!pages.length) throw new Error('Empty page set.');
+  const apps = new Map<string,App>();
+  for (const {app} of pages) {
+    if (apps.has(app.id) && digest(apps.get(app.id)) !== digest(app)) throw new Error('Conflicting app.');
+    apps.set(app.id,app);
+  }
+  deploymentPlan(bundle,[...apps.values()],null);
+  const proofs = pages.map(page => capturePage(bundle,page));
+  const id = (p: PageProof) => JSON.stringify([p.app,p.url,p.locale]);
+  if (new Set(proofs.map(id)).size !== proofs.length) throw new Error('Duplicate page.');
+  const prior = previous?.format === 'saylo-page-verification/v2' && previous.passed ? previous.pages : [];
+  const old = new Map(prior.map(row => [id(row),row]));
+  const full = old.size !== prior.length || proofs.some(row => !row.complete) || prior.some(row => !row.complete);
+  const checked: string[] = [], inherited: string[] = [];
+  let passed = await checks.live() === true;
+  for (const [i,row] of proofs.entries()) {
+    const priorRow = old.get(id(row));
+    if (!full && priorRow && digest(priorRow) === digest(row)) inherited.push(id(row));
+    else {
+      checked.push(id(row));
+      if (!await checks.page(pages[i]!)) passed = false;
+    }
+    old.delete(id(row));
+  }
+  return { format:'saylo-page-verification/v2' as const, passed, root:bundle.release.root,
+    pages:proofs, checked, inherited, removed:[...old.keys()] };
 }

@@ -164,3 +164,25 @@ test('layout promotion pins old roots and refuses content edits and stale writer
   await api.publishLayout(store,next,f.bundle,apps,api.planRepartition(next,f.bundle,apps,until));
   assert.equal(root,f.bundle.release.root);
 });
+
+test('changed base invalidates dependent translations only, layout changes are transparent',async()=>{
+  const f=fixture(), changed=fixture('Updated {name}');
+  async function pages(app){
+    const bindingInfo=binding(app);
+    return Promise.all([app.hello,app.pay].map(async(ref,i)=>({app:bindingInfo,route:i?'/pay':'/',url:'https://test/'+i,
+      html:'same',boot:(await runtime(app).prepare([ref])).boot()})));
+  }
+  let live=0;
+  const checks={live:async()=>++live>0,page:async()=>true};
+  const first=await api.verifyPages(f.bundle,await pages(f),undefined,checks);
+  const second=await api.verifyPages(changed.bundle,await pages(changed),first,checks);
+  assert.equal(second.checked.length,1);
+  assert.equal(second.inherited.length,1);
+  const packed={...changed,bundle:api.optimizeSegments(changed.bundle,[binding(changed)]).bundle};
+  const next=await api.verifyPages(packed.bundle,await pages(packed),second,checks);
+  assert.equal(next.inherited.length,2);
+  const unclear=await pages(packed);
+  unclear[1].unresolved=true;
+  assert.equal((await api.verifyPages(packed.bundle,unclear,next,checks)).checked.length,2);
+  assert.equal(live,4);
+});
