@@ -1,3 +1,4 @@
+import { previousHtmlObservations } from './html-evidence.mjs';
 import { createCatalogAuditCache } from '../catalog-audit-cache.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -69,7 +70,38 @@ async function planMatrix(sites, concurrency) {
   return { passed: plans.every(site => site.status === 'planned'), sites: plans };
 }
 
-async function verifyMatrix(sites, concurrency, requestConcurrency, share) {
+function resumeIndex(report) {
+  const rows = new Map();
+  if (report?.format !== verificationFormat || !Array.isArray(report.sites)) return rows;
+  for (const row of report.sites) {
+    if (text(row?.id)) rows.set(row.id, rows.has(row.id) ? null : row);
+  }
+  return rows;
+}
+
+// Only HTML observations travel across runs. The current plan must explicitly enable carry.
+function resumeAudit(row, origin, prepared) {
+  const audit = prepared.siteAudit;
+  if (!audit.previousHtml) {
+    if (audit.scope) audit.scope = { ...audit.scope, mode: 'full', urls: [...audit.build.index.seo.keys()] };
+    return;
+  }
+  const prior = row?.verification;
+  const report = prior?.site?.report;
+  const match = row?.origin === origin && row.status === 'passed' &&
+    prior?.format === 'saylo-deployment-verification/v1' && prior.passed === true &&
+    prior.plan?.planId === prepared.approval.planId && prior.plan.sha256 === prepared.approval.sha256 &&
+    prior.catalog?.passed === true && prior.catalog.report?.outcome === 'verified' &&
+    prior.catalog.receiptSha256 === prepared.receipt.sha256 && prior.catalog.endpointsSha256 === prepared.endpoints.sha256 &&
+    prior.site?.passed === true && report?.passed === true && report.origin === origin && report.input === 'http' &&
+    report.build?.publicationApproved === true && report.build.sha256 === audit.build.sha256 &&
+    report.build.expectedPages === audit.build.index.pages.size && report.coverage?.sitemapChecked === true &&
+    report.coverage.html?.unverified === 0 && report.coverage.redirects?.unverified === 0;
+  audit.previousHtml = match ? previousHtmlObservations(prior.htmlEvidence, audit.build, origin) : new Map();
+  audit.resumeHtml = true;
+}
+
+async function verifyMatrix(sites, concurrency, requestConcurrency, share, resume) {
   const started = performance.now();
   const catalogCache = share ? createCatalogAuditCache() : undefined;
   const costs = () => catalogCache ? { catalogMetrics: { ...catalogCache.stats, durationMs: performance.now() - started } } : {};
@@ -85,8 +117,11 @@ async function verifyMatrix(sites, concurrency, requestConcurrency, share) {
   }
   const acquireRequest = requestConcurrency === undefined ? undefined : createRequestLimit(requestConcurrency);
   const reports = await mapConcurrently(approvals, concurrency, async ({ id, origin, values, options, prepared }) => {
+    if (resume) resumeAudit(resume.get(id), origin, prepared);
     const verification = await verifySiteDeployment(values, { ...options, acquireRequest, catalogCache }, prepared);
-    return { id, origin, status: verification.passed ? 'passed' : 'failed', verification };
+    const inherited = verification.site.report?.coverage?.html?.inherited ?? 0;
+    return { id, origin, status: verification.passed ? 'passed' : 'failed', verification,
+      ...(resume ? { htmlReused: inherited, liveChecks: true } : {}) };
   });
   return { passed: reports.every(row => row.verification.passed), sites: reports, ...costs() };
 }
@@ -99,10 +134,10 @@ export async function runSiteDeploymentMatrixCli(args, command = 'verify-site-de
   const planning = command === 'plan-site-deployments';
   const { values } = parseArgs({ args: [...args], options: {
     matrix: { type: 'string' }, concurrency: { type: 'string' }, help: { type: 'boolean', short: 'h' },
-    ...(planning ? {} : { 'share-catalog-artifacts': { type: 'boolean' }, 'request-concurrency': { type: 'string' } }),
+    ...(planning ? {} : { resume: { type: 'string' }, 'share-catalog-artifacts': { type: 'boolean' }, 'request-concurrency': { type: 'string' } }),
   } });
   if (values.help) {
-    console.log(`Usage: saylo-catalog-release ${command} --matrix <file.json> [--concurrency <1-32>]${planning ? '' : ' [--request-concurrency <count>] [--share-catalog-artifacts]'}`);
+    console.log(`Usage: saylo-catalog-release ${command} --matrix <file.json> [--concurrency <1-32>]${planning ? '' : ' [--request-concurrency <count>] [--share-catalog-artifacts] [--resume <trusted-report.json>]'}`);
     return 0;
   }
   if (!text(values.matrix)) throw new TypeError('Supply --matrix <file.json>.');
@@ -114,7 +149,17 @@ export async function runSiteDeploymentMatrixCli(args, command = 'verify-site-de
   const filename = path.resolve(values.matrix);
   const { data, sha256: matrixSha256 } = await readEvidence(filename);
   const sites = readMatrix(data, path.dirname(filename), planning);
-  const report = planning ? await planMatrix(sites, concurrency) : await verifyMatrix(sites, concurrency, requestConcurrency, values['share-catalog-artifacts']);
+  let resume;
+  if (values.resume !== undefined) {
+    if (!text(values.resume)) throw new TypeError('--resume needs a report path.');
+    try { resume = resumeIndex((await readEvidence(values.resume)).data); }
+    catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+      console.error('Resume report missing or invalid. Running all checks.');
+      resume = new Map();
+    }
+  }
+  const report = planning ? await planMatrix(sites, concurrency) : await verifyMatrix(sites, concurrency, requestConcurrency, values['share-catalog-artifacts'], resume);
   console.log(JSON.stringify({ format: planning ? planningFormat : verificationFormat, matrixSha256, ...report }, null, 2));
   return report.passed ? 0 : 1;
 }

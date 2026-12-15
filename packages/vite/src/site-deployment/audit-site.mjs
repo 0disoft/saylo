@@ -77,7 +77,7 @@ export const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolea
 /**
  * @param {Record<string, string | boolean | undefined>} values
  * @param {{ readOrigin: () => string, outDir?: string, localIndex?: ReturnType<typeof readDeploymentBuild>["index"], adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
- * @param {ReturnType<typeof scopeDeploymentBuild> & { previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
+ * @param {ReturnType<typeof scopeDeploymentBuild> & { resumeHtml?: boolean, previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
  */
 export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest, localIndex }, prepared) {
   if (localIndex && (values.live || prepared)) throw new Error("Local index requires offline audit.");
@@ -236,7 +236,7 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
     }
   }
   const carried = inputValid && prepared?.previousHtml
-    ? selectHtmlObservations(expected, htmlByPath, new Set(scope?.urls ?? expected.keys()), prepared.previousHtml, Date.now())
+    ? selectHtmlObservations(expected, htmlByPath, new Set(prepared.resumeHtml ? [] : scope?.urls ?? expected.keys()), prepared.previousHtml, Date.now())
     : undefined;
   const urls = inputValid ? carried?.urls ?? scope?.urls ?? [...new Set([...(expected?.keys() ?? []), ...listed.keys()])] : [];
   const scopedUrls = (scope || carried) && new Set(urls);

@@ -354,7 +354,8 @@ async function matrixFixture(t, controls = {}) {
     } };
   }
   const [alpha, beta] = await Promise.all([createSite('alpha'), createSite('beta')]);
-  matrix.sites = [alpha.entry, beta.entry];
+  const more = await Promise.all(Array.from({ length: controls.additionalSites ?? 0 }, (_, i) => createSite('extra' + i)));
+  matrix.sites = [alpha.entry, beta.entry, ...more.map(item => item.entry)];
   await write('sites.json', matrix);
   const siteKeys = value => value.sites.map(({ id, status }) => [id, status]);
   trace.length = 0;
@@ -712,4 +713,35 @@ test('live audit checks all sitemap entries, only selected HTML, redirects witho
   const exactStale = await run(...exact);
   assert.equal(exactStale.passed, false);
   assert.deepEqual(exactStale.issues.map(issue => [issue.code, issue.url]), [['build-html-mismatch', site + alternatePath]]);
+});
+
+test('matrix resume rechecks failed sites and retains fresh approved HTML only', { timeout: 90000 }, async t => {
+  const { directory, alpha, beta, trace, write, runMatrix } = await matrixFixture(t, { additionalSites: 8 });
+  alpha.site.failSitemap = true;
+  let previous;
+  await assert.rejects(runMatrix('--concurrency','3'), error => {
+    previous = JSON.parse(error.stdout);
+    return error.code === 1 && previous.sites[0].status === 'failed';
+  });
+  alpha.site.failSitemap = false;
+  await write('retry.json', previous);
+  trace.length = 0;
+  const retry = async () => JSON.parse((await runMatrix('--concurrency','3','--resume',path.join(directory,'retry.json'))).stdout);
+  const resumed = await retry();
+  const count = alpha.routeIndexes.before.pages.length;
+  assert.equal(resumed.passed,true);
+  assert.equal(resumed.sites.length,10);
+  assert.equal(resumed.sites[0].htmlReused,0);
+  assert.equal(resumed.sites.reduce((n,row) => n + row.htmlReused,0),9 * count);
+  assert.equal(trace.filter(row => row.url === '/').length,1);
+  for (const url of ['/sitemap.xml','/pointer.json','/boot.json'])
+    assert.equal(new Set(trace.filter(row => row.url === url).map(row => row.id)).size,10);
+  previous.sites[1].verification.htmlEvidence.pages[0].verifiedAt = 0;
+  previous.sites[2].verification.plan.planId = '0'.repeat(64);
+  await write('retry.json',previous);
+  const changed = await retry();
+  assert.equal(changed.sites[1].htmlReused,beta.routeIndexes.before.pages.length - 1);
+  assert.equal(changed.sites[2].htmlReused,0);
+  const missing = JSON.parse((await runMatrix('--resume',path.join(directory,'missing.json'))).stdout);
+  assert.ok(missing.sites.every(row => row.htmlReused === 0 && row.verification.site.report.auditedPages === count));
 });
