@@ -16,7 +16,8 @@ export interface JobEvent {
   elapsedMs:number;
   code?:string;
   routes?:{route:string;locale:string}[];
-  summary?:{requests:number;pages:number;inherited:number};
+  summary?:{requests:number;pages:number;inherited:number;checked?:number;
+    seo?:'passed'|'not-run';auditedPages?:number;segments?:number};
 }
 export interface Job {history?:JobEvent[];executionId?:string;plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
 export const jobFolder='.saylo-jobs';

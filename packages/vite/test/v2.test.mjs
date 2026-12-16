@@ -934,6 +934,15 @@ test('live verification checks actual manifest, segment and SSR boot responses',
   await api.verifyLiveMessages(f.bundle,[app],{...check,reuse:{maxAgeMs:0,previous}});
   assert.equal(htmlReads,3);
   await assert.rejects(api.verifyLiveMessages(f.bundle,[app],check,AbortSignal.abort()),{name:'AbortError'});
+  const store=await mkdtemp(path.join(tmpdir(),'saylo-proof-'));
+  t.after(()=>rm(store,{recursive:true,force:true}));
+  const id=api.deploymentPlan(f.bundle,[app],null).planId;
+  await api.runDeployment(store,f.bundle,[app],id,{live:options});
+  const proof=await api.deploymentReport(store,id,[app]);
+  assert.equal(proof.verification,'live');
+  assert.equal(proof.summary.checked,1);
+  assert.equal(proof.summary.seo,'passed');
+  assert.equal(proof.summary.auditedPages,1);
   options.pages[0].locale='en';
   await assert.rejects(api.verifyLiveMessages(f.bundle,[app],options),/locale/);
 });

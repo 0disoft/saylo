@@ -96,7 +96,11 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   const report=options.live?await verifyLiveMessages(current,apps,options.live):undefined;
   if(report&&!report.passed)throw new Error('Live verification failed.');
   if((await store.current())?.release.root!==plan.root)throw new Error('Deployment superseded.');
-  job=await mark('verified',digest(report??plan),report?{requests:report.requests,pages:report.pages.length,inherited:report.inherited.length}:undefined);
+  job=await mark('verified',digest(report??plan),report?{
+    requests:report.requests,pages:report.pages.length,inherited:report.inherited.length,
+    checked:report.pages.length-report.inherited.length,segments:report.segments,
+    seo:report.seo?'passed':'not-run',auditedPages:report.seo?.auditedPages??0
+  }:undefined);
   return {job,receipt:{format:'saylo-catalog-transition/v2' as const,plan},report};
   }catch(error){
     const code=error instanceof Error && error.name==='AbortError'?'ABORTED':
