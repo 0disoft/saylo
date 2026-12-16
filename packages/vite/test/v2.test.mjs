@@ -555,3 +555,15 @@ test('shared source facts retain optional access locations and destructured shad
   assert.equal(facts.accesses[0].callee,'i18n.t');
   assert.equal(source.slice(facts.accesses[0].start,facts.accesses[0].end),"'shop:pay'");
 });
+
+test('template migration validates Vue and Svelte and refuses ambiguous scopes',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  const convert=(file,source)=>migrateMessageSource(path.resolve(file),source,new Set(['shop:pay']),'i18n','./messages.mjs',true);
+  for(const [file,source] of [['a.vue',"<template>{{ i18n.t('shop:pay') }}</template>"],['a.svelte',"<p>{i18n.t('shop:pay')}</p>"]]){
+    const result=convert(file,source);
+    assert.deepEqual(result.manual,[]);
+    assert.match(result.text,/import \{ messages \}/);
+    assert.ok(result.text.includes('messages["shop"]["pay"]'));
+  }
+  assert.ok(convert('a.vue',`<template><p v-for="i18n in list">{{i18n.t('shop:pay')}}</p></template>`).manual.length);
+});

@@ -8,8 +8,27 @@ import path from 'node:path';
 import { digest } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from './v2.js';
 
-function convert(file: string, source: string, refs: ReadonlySet<string>, binding: string, modulePath:string):{text:string;manual:string[]} {
-  if (/\.(svelte|vue|astro)$/.test(file)) {
+export function checkTemplate(file:string,source:string) {
+  const absolute=path.resolve(file);
+  const load=createRequire(absolute);
+  if(file.endsWith('.vue')){
+    const compiler=load('@vue/compiler-sfc');
+    const {descriptor,errors}=compiler.parse(source,{filename:absolute});
+    if(errors.length)throw errors[0];
+    if(descriptor.scriptSetup)compiler.compileScript(descriptor,{id:'saylo',inlineTemplate:true});
+    if(descriptor.template){
+      const result=compiler.compileTemplate({id:'saylo',source:descriptor.template.content,filename:absolute});
+      if(result.errors.length)throw result.errors[0];
+    }
+  }else if(file.endsWith('.svelte')){
+    load('svelte/compiler').compile(source,{filename:absolute,generate:false});
+  }
+  return messageFacts(sourceTrees(source,absolute));
+}
+
+export function convert(file: string, source: string, refs: ReadonlySet<string>, binding: string, modulePath:string,templates=false):{text:string;manual:string[]} {
+  const framework=/\.(svelte|vue|astro)$/.test(file);
+  if (!templates && /\.(svelte|vue|astro)$/.test(file)) {
     const block = file.endsWith('.astro') ? /^(---\r?\n)([\s\S]*?)(\r?\n---)/ : /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/;
     const match = block.exec(source);
     if (!match) return {text:source,manual:source.includes(binding) ? [file+': template'] : []};
@@ -21,14 +40,34 @@ function convert(file: string, source: string, refs: ReadonlySet<string>, bindin
   let local='messages';
   while (source.includes(local)) local='_'+local;
 
-  const {accesses,shadows}=messageFacts(sourceTrees(source,file));
+  const {accesses,shadows}=framework?checkTemplate(file,source):messageFacts(sourceTrees(source,file));
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];
   if(shadows.has(binding))manual.push(file+': shadowed '+binding);
   for(const {callee,key,start,end,offset} of accesses){
     if(![binding,binding+'.t',binding+'.tParts'].includes(callee))continue;
     if(!key||!refs.has(key))manual.push(file+':'+offset);
+    else if(framework && !["'"+key+"'",JSON.stringify(key)].includes(source.slice(start,end)))manual.push(file+': ambiguous literal at '+offset);
     else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});
+  }
+  if(framework && changes.length){
+    const uncertain=/v-for\s*=|v-slot|#each\s|#snippet\s|let:|<script[^>]*\b(?:module|context|src)\b/i;
+    if(uncertain.test(source)||shadows.has(binding)||(!file.endsWith('.astro')&&(source.match(/<script\b/gi)?.length??0)>1))
+      return {text:source,manual:[file+': ambiguous template scope']};
+    const statement='import { messages'+(local==='messages'?'':' as '+local)+' } from '+JSON.stringify(modulePath)+';\n';
+    const astro=file.endsWith('.astro'),vue=file.endsWith('.vue');
+    const opening=astro?/^---\r?\n/.exec(source):/<script\b[^>]*>/i.exec(source);
+    if(vue && opening && !/\bsetup\b/.test(opening[0]))return {text:source,manual:[file+': requires script setup']};
+    const pos=opening?opening.index+opening[0].length:0;
+    const insertion=opening?'\n'+statement:astro?'---\n'+statement+'---\n':'<script'+(vue?' setup':'')+'>\n'+statement+'</script>\n';
+    for(const change of changes.sort((a,b)=>b.start-a.start)){
+      const attr=vue && /(?:[:@][\w.-]+|v-[\w:.-]+)\s*=\s*"[^"]*$/.test(source.slice(0,change.start));
+      const replacement=attr?change.text.replaceAll('"','&quot;'):change.text;
+      source=source.slice(0,change.start)+replacement+source.slice(change.end);
+    }
+    source=source.slice(0,pos)+insertion+source.slice(pos);
+    checkTemplate(file,source);
+    return {text:source,manual};
   }
   for (const change of changes.sort((a,b)=>b.start-a.start)) source = source.slice(0,change.start) + change.text + source.slice(change.end);
   return { text: (changes.length ? "import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';\n" : '') + source, manual };
@@ -49,7 +88,7 @@ async function collect(root:string, prefix='', dirs:string[]=[]):Promise<string[
 
 export async function runMigrationV2(args: string[]) {
   const { values: v } = parseArgs({ args, options: {
-    project: { type:'boolean' }, 'verify-consumer': { type:'boolean' },
+    templates:{type:'boolean'},project: { type:'boolean' }, 'verify-consumer': { type:'boolean' },
     config: { type: 'string' }, 'project-id': { type: 'string' }, out: { type: 'string' },
     source: { type: 'string', multiple: true }, binding: { type: 'string' },
     check: { type: 'boolean' }, preview: { type: 'boolean' }, apply: { type: 'boolean' },
@@ -72,6 +111,8 @@ export async function runMigrationV2(args: string[]) {
         throw new Error('Modified migration output: ' + name);
     }
     if (v['verify-consumer']) {
+      if(v.templates)for(const name of files.filter(n=>/\.(vue|svelte|astro)$/.test(n)))
+        checkTemplate(path.join(dir,name),await readFile(path.join(dir,name),'utf8'));
       const require=createRequire(path.join(process.cwd(),'package.json'));
       const manifest=require.resolve('typescript/package.json');
       const ts=JSON.parse(await readFile(manifest,'utf8'));
@@ -109,7 +150,13 @@ export async function runMigrationV2(args: string[]) {
     if (!rel.startsWith('.')) rel='./'+rel;
     if (name === 'messages.d.mts') throw new Error('Reserved output.');
     if (!/\.(?:[cm]?[jt]sx?|astro|svelte|vue)$/.test(name) || files.has(name)) throw new Error('Unsupported or duplicate source: ' + input);
-    const output = convert(input,await readFile(input,'utf8'),new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel);
+    let output;
+    try{output=convert(input,await readFile(input,'utf8'),new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel,v.templates);}
+    catch(error){
+      if(!v.templates)throw error;
+      manual.push(input+': '+String(error));
+      continue;
+    }
     manual.push(...output.manual);
     files.set(name,output.text);
   }
