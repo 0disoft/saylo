@@ -76,11 +76,12 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
     }else{
       scriptStart=load('svelte/compiler').parse(source,{modern:true,filename:file}).instance?.content.start;
     }
-    const pos=scriptStart??0;
+    let pos=scriptStart??0;
     const insertion=scriptStart!==undefined?'\n'+statement:astro?'---\n'+statement+'---\n':'<script'+(vue?' setup':'')+'>\n'+statement+'</script>\n';
     for(const change of changes.sort((a,b)=>b.start-a.start)){
       const attr=vue && /(?:[:@][\w.-]+|v-[\w:.-]+)\s*=\s*"[^"]*$/.test(source.slice(0,change.start));
       const replacement=attr?change.text.replaceAll('"','&quot;'):change.text;
+      if(scriptStart!==undefined && change.end<=scriptStart)pos+=replacement.length-(change.end-change.start);
       source=source.slice(0,change.start)+replacement+source.slice(change.end);
     }
     source=source.slice(0,pos)+insertion+source.slice(pos);

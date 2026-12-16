@@ -772,6 +772,23 @@ test('template migration validates Vue and Svelte and refuses ambiguous scopes',
   assert.ok(convert('a.vue',`<template><p v-for="i18n in list">{{i18n.t('shop:pay')}}</p></template>`).manual.length);
 });
 
+test('template migration keeps imports inside a trailing script after earlier replacements',async()=>{
+  const {migrateMessageSource,checkTemplate}=await import('@0disoft/saylo-typegen/v2');
+  for(const [file,markup,opening] of [
+    ['a.vue',"<template><p>{{i18n.t('shop:pay')}}</p></template>",'<script setup>'],
+    ['a.svelte',"<p>{i18n.t('shop:pay')}</p>",'<script>']
+  ]){
+    const script="const label = i18n.t('shop:pay');";
+    const source=markup+'\n'+opening+script+'</script>';
+    const result=migrateMessageSource(file,source,new Set(['shop:pay']),'i18n','./messages.mjs',true);
+    assert.deepEqual(result.manual,[]);
+    const converted=text=>text.replace("'shop:pay'",'messages["shop"]["pay"]');
+    assert.ok(result.text.startsWith(converted(markup)+'\n'+opening));
+    assert.ok(result.text.endsWith(converted(script)+'</script>'));
+    assert.ok(checkTemplate(file,result.text).imports.some(row=>row.importing && row.id==='messages' && row.spec==='./messages.mjs'));
+  }
+});
+
 test('template imports are live even when a comment contains a script example',async()=>{
   const {migrateMessageSource,checkTemplate}=await import('@0disoft/saylo-typegen/v2');
   const comment='<!-- <script setup>example</script> -->';
