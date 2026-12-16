@@ -76,6 +76,12 @@ async function request(path,body,signal,send=fetch){
 }
 const editable=()=>!!selected&&selected.editable!==false;
 const importedDraft=()=>selected?.workDraft;
+let uneditedDraft;
+function setDraft(text){
+ // A textarea normalizes CR and CRLF to LF even before the first edit.
+ uneditedDraft=text;
+ element('draft').value=text;
+}
 const canResumeBatch=()=>['partially-applied','not-applied'].includes(state?.batchCheckpointStatus);
 function controls(){for(const id of ['validate','save','draft'])element(id).disabled=busy||!editable();
  element('approve').disabled=busy||!editable()||dirty||selected.originalTranslation===null||!!selected.conflict;
@@ -116,7 +122,7 @@ function showSelection(){sendPreview('saylo:reset');const row=selected,previous=
  element('work-draft').textContent=importedDraft()??'No draft translation';
  const usages=row?.usages??[];element('usages').hidden=!usages.length;
  element('usages').textContent=usages.map(({location})=>location.file+(location.line?':'+location.line:'')+(location.column?':'+location.column:'')).join('\\n');
- element('draft').value=row?.originalTranslation??'';controls();}
+ setDraft(row?.originalTranslation??'');controls();}
 function select(row){if(busy||dirty&&!confirm('Discard this unsaved draft?'))return;
  selected=row;selectedRevision=state.revision;dirty=false;editGeneration++;
  element('result').textContent='';showSelection();}
@@ -152,19 +158,21 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  }
  }catch(error){if(activeRead===read)element('status').textContent=String(error);}
  finally{if(activeRead===read)activeRead=undefined;}}
-element('draft').oninput=()=>{dirty=true;editGeneration++;controls();};
+function markDirty(){dirty=true;editGeneration++;controls();}
+element('draft').oninput=()=>{uneditedDraft=undefined;markDirty();};
 element('reload').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and refresh?'))void load();};
 for(const id of ['filter','locale-filter','namespace-filter'])element(id).onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
 element('previous').onclick=()=>{page--;void load({preserveSelection:true,reuseSnapshot:true});};
 element('next').onclick=()=>{page++;void load({preserveSelection:true,reuseSnapshot:true});};
 element('use-draft').onclick=()=>{if(dirty&&!confirm('Replace this unsaved draft with the work-file draft?'))return;
- element('draft').value=importedDraft();element('draft').oninput();element('draft').focus();};
+ setDraft(importedDraft());markDirty();element('draft').focus();};
 element('keep-current').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and keep the current translation?'))void action('resolve','keep');};
 element('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(!dirty||confirm('Discard this unsaved draft and search?')){page=1;void load({reuseSnapshot:true});}},200);};
 async function action(kind,choice){if(!selected||busy)return;busy=true;clearTimeout(searchTimer);cancelRead();controls();
- try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation:element('draft').value},reviewer:element('reviewer').value,...(choice?{choice}:{})});
+ const translation=uneditedDraft??element('draft').value;
+ try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation},reviewer:element('reviewer').value,...(choice?{choice}:{})});
  element('result').textContent=JSON.stringify(result,null,2);
- if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',element('draft').value);
+ if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',translation);
  if(kind!=='preview'&&!result.blocked){dirty=false;await load();}
  }catch(error){element('result').textContent=String(error)+'; refresh before retrying a stale draft.';}
  finally{busy=false;controls();}}

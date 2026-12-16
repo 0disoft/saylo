@@ -387,6 +387,35 @@ test('Alt-click selects the page containing the exact key among substring matche
   assert.equal(f.element('list').children.length,200);
 });
 
+test('review preserves saved line endings when saving and approving an untouched textarea',async t=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),'saylo-review-lines-'));
+  let server;
+  t.after(async()=>{await server?.close();await rm(root,{recursive:true,force:true});});
+  const localesDir=path.join(root,'locales');
+  const saved='First\r\nSecond\rThird';
+  for(const locale of ['en','ko']){
+    await mkdir(path.join(localesDir,locale),{recursive:true});
+    await writeFile(path.join(localesDir,locale,'demo.json'),JSON.stringify({title:locale==='ko'?saved:'Source'}));
+  }
+  server=await startReviewServer({localesDir,baseLocale:'en',checkLocales:['ko']});
+  const html=await (await fetch(server.url)).text();
+  const f=mount(t,html,(url,options)=>fetch(new URL(url,server.url),{
+    ...options,headers:{...options.headers,Origin:server.url}
+  }),undefined,server.launchUrl);
+  await wait(()=>f.element('list').children.length===1);
+  f.element('list').firstChild.click();
+  assert.equal(f.element('draft').value,'First\nSecond\nThird');
+  f.element('save').click();
+  await wait(()=>f.element('list').firstChild?.getAttribute('aria-current')==='false');
+  assert.deepEqual(JSON.parse(f.element('result').textContent).changes,[]);
+  assert.equal(JSON.parse(await readFile(path.join(localesDir,'ko/demo.json'),'utf8')).title,saved);
+  f.element('list').firstChild.click();
+  f.element('approve').click();
+  await wait(()=>f.element('result').textContent!=='');
+  assert.equal(JSON.parse(f.element('result').textContent).blocked,false);
+  await wait(()=>f.element('list').firstChild?.textContent.includes('approved'));
+});
+
 test('preserved drafts still conflict with external catalog changes instead of overwriting them', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-review-page-'));
   let server;
