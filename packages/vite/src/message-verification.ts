@@ -27,8 +27,7 @@ export function routeEvidence(contract: MessageContract, routes: Readonly<Record
   return { format: 'saylo-route-scope-evidence/v2' as const, contract: digest(contract),
     routes: Object.fromEntries(Object.keys(routes).sort().map(id => {
       const slots = [...new Set(routes[id]!.map(ref => slotOf(ref,contract.projectId)))].sort();
-      const allowed = new Set(contract.slots);
-    if (!id.trim() || slots.some(slot => !allowed.has(slot))) throw new Error('Unbound route.');
+      if (!id.trim() || slots.some(slot => !allowed.has(slot))) throw new Error('Unbound route.');
       return [id,slots];
     })) };
 }
