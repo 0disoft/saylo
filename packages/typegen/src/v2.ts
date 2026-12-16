@@ -3,6 +3,7 @@ import type { ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, planMessageRegistry, readMessageRegistry } from './message-registry.js';
 import { approvalIdentity, readReviewApprovals, reviewApprovalStatus } from './catalog-approvals.js';
 import { catalogSourceHashes,createCatalogWorkIndex } from './catalog-work-index.js';
+import {createHash} from 'node:crypto';
 import { stat,realpath } from 'node:fs/promises';
 import {readCatalogFile,type CatalogInspection} from './catalog-files.js';
 import { analyzeCatalogs,inspectProject } from './catalog-audit.js';
@@ -133,12 +134,12 @@ export async function buildMessageProject(configFile: string, projectId?: string
     throw new Error('Conflicting project identities.');
   const approvals = config.reviews ? (await readReviewApprovals(config.reviews, baseLocale, false, existing)).approvals.entries : [];
   const ledger = new Map(approvals.map(a => [approvalIdentity(a),a]));
-  const hashes = createCatalogWorkIndex(inspection.files,baseLocale,session?.cache.hash).sourceHashes();
+  const hashes = !approvals.length?{}:createCatalogWorkIndex(inspection.files,baseLocale,session?.cache.hash).sourceHashes();
   const catalogs = inspection.files.map(f => f.catalog);
   const reviewed = new Set<string>();
   const bases=new Map(catalogs.filter(c=>c.locale===baseLocale).map(c=>[c.namespace,c]));
   const ledgerId=digest(approvals);
-  if(!prior||existing||!prior.entries.some(e=>e.key===null))for(const catalog of catalogs){
+  if(approvals.length&&(!prior||existing||!prior.entries.some(e=>e.key===null)))for(const catalog of catalogs){
     const {locale,namespace}=catalog,base=bases.get(namespace)!;
     const hit=session?.cache.approvals.get(catalog);
     if(hit && hit.base===base && hit.ledger===ledgerId){
@@ -168,7 +169,7 @@ export async function buildMessageProject(configFile: string, projectId?: string
     const { namespace, id, ...approval } = entry;
     return [{ ...approval, messageId:compiled.refs[namespace + ':' + id]!.messageId }];
   }) };
-  const signature=digest(compiled.refs);
+  const signature=createHash('sha256').update(JSON.stringify(compiled.refs)).digest('hex');
   const bindings=session?.cache.bindings.get(signature)??generateBindings(compiled,catalogs);
   session?.cache.bindings.clear();
   session?.cache.bindings.set(signature,Object.freeze(bindings));

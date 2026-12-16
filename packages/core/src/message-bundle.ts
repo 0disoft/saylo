@@ -96,14 +96,19 @@ export function verifyRelease(input: Release) {
   const { root, ...payload } = release;
   check(release.format === 'saylo-catalog-release-v4' && hex.test(release.projectId) &&
     canonical(release.baseLocale) && digest(payload) === root && Array.isArray(release.assets), 'release');
+  check(release.layout === digest(release.assets.map(a => [a.slot, a.locale, a.segment])), 'layout');
+  return indexRelease(release);
+}
+function indexRelease(release:Release) {
+  const locales=new Set<string>();
   const index = new Map<string, Asset>();
   for (const row of release.assets) {
     const address = addressOf(row.slot, row.locale);
-    check(/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(row.slot) && canonical(row.locale) && hex.test(row.segment) &&
+    check(/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(row.slot) && (locales.has(row.locale)||canonical(row.locale)) && hex.test(row.segment) &&
       hex.test(row.digest) && !index.has(address), 'asset');
+    locales.add(row.locale);
     index.set(address, row);
   }
-  check(release.layout === digest(release.assets.map(a => [a.slot, a.locale, a.segment])), 'layout');
   for (const row of release.assets) {
     const base = index.get(addressOf(row.slot, release.baseLocale));
     check(base && (row.approval === undefined || row.approval === approvalDigest(release.projectId, base.digest, row)), 'approval or base');
@@ -114,13 +119,13 @@ export function approvalDigest(projectId: string, base: string, row: Pick<Asset,
   return digest(['saylo-message-approval/v1', projectId, row.slot, row.locale, base, row.digest]);
 }
 export function sealRelease(projectId: string, baseLocale: string, rows: readonly Asset[]): Release {
-  const assets = [...rows].sort((a,b) => {
-    const x = addressOf(a.slot,a.locale), y = addressOf(b.slot,b.locale);
-    return x === y ? 0 : x < y ? -1 : 1;
-  });
+  check(hex.test(projectId)&&canonical(baseLocale),'release');
+  const assets = [...immutableSnapshot(rows)].sort((a,b) => a.slot===b.slot?
+    (a.locale===b.locale?0:a.locale<b.locale?-1:1):a.slot<b.slot?-1:1);
   const payload = { format: 'saylo-catalog-release-v4' as const, projectId, baseLocale, assets,
     layout: digest(assets.map(a => [a.slot, a.locale, a.segment])) };
-  return verifyRelease({ ...payload, root: digest(payload) }).release;
+  // The hashes were just computed over immutable rows. External inputs still use verifyRelease.
+  return indexRelease(immutableSnapshot({ ...payload, root: digest(payload) })).release;
 }
 export function readRecord(asset: Asset, packed: CompactCatalog) {
   check(packed && digest(packed) === asset.digest && packed.locale === asset.locale &&

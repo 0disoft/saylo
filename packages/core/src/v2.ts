@@ -10,7 +10,7 @@ export * from './message-runtime.js';
 export { createMessageSession } from './message-session.js';
 export type { SessionOptions, RouteTarget } from './message-session.js';
 
-import { immutableSnapshot } from './diagnostics.js';
+import { immutableSnapshot,isDeepFrozen } from './diagnostics.js';
 import { encodeCatalog, type CompactCatalog } from './catalog-codec.js';
 import { createBaseSchema, validateTranslation } from './schema.js';
 import type { ParsedCatalog, ParsedMessage } from './types.js';
@@ -81,6 +81,15 @@ export function compileMessages(registry: MessageRegistryV2, baseLocale: string,
 
 /** One successful generation per namespace. Invalidations include approvals and the base ABI. */
 export function createIncrementalCompiler(){
+  const fingerprints=new WeakMap<ParsedCatalog,string>();
+  function fingerprint(file:ParsedCatalog){
+    if(!isDeepFrozen(file))return digest(file);
+    const cached=fingerprints.get(file);
+    if(cached)return cached;
+    const hash=digest(file);
+    fingerprints.set(file,hash);
+    return hash;
+  }
   let previous=new Map<string,{key:string;output:ReturnType<typeof compileMessages>}>();
   function group<T>(items:readonly T[],key:(item:T)=>string){
     const map=new Map<string,T[]>();
@@ -104,8 +113,8 @@ export function createIncrementalCompiler(){
     const refs:Record<string,MessageRef>={},rows:Asset[]=[],segments:Record<string,Segment>={};
     for(const [name,files] of groups){
       const subset={...registry,entries:entries.get(name)!.map(([key,messageId])=>({key,messageId}))};
-      const approvals=files.flatMap(f=>Object.keys(f.messages).map(id=>JSON.stringify([f.locale,name,id])).filter(id=>reviewed.has(id)));
-      const key=digest([subset,base,files,approvals]);
+      const approvals=!reviewed.size?[]:files.flatMap(f=>Object.keys(f.messages).map(id=>JSON.stringify([f.locale,name,id])).filter(id=>reviewed.has(id)));
+      const key=digest([subset,base,files.map(fingerprint),approvals]);
       const old=previous.get(name);
       const output=old?.key===key?old.output:compileMessages(subset,base,files,reviewed);
       if(output===old?.output)reused++;
