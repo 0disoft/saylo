@@ -296,3 +296,20 @@ test('selector SSR isolates requests/providers with no subscriptions and enforce
   ui.app.use(bindings.createPlugin(ko.instance)); ui.start();
   assert.match(errors[0].message, /same createSayloVue factory/);
 });
+
+test('v2 message selection ignores unrelated language edits',async t=>{
+  const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
+  const {live,title,unrelated,related}=await messageFixture(t);
+  const {useMessage}=await import('@0disoft/saylo-vue');
+  let renders=0;
+  const ui=mount(t,{setup(){
+    const value=useMessage(live,title);
+    return ()=>{renders++;return h('p',value.value);};
+  }});
+  ui.start();
+  assert.equal(ui.root.children[0].text,'Hello');
+  await unrelated();await nextTick();
+  assert.equal(renders,1);
+  await related();await nextTick();
+  assert.equal(ui.root.children[0].text,'Changed');
+});

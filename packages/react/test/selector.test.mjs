@@ -138,3 +138,21 @@ test('selectors require the matching provider and surface selection failures', t
   const instance = { ...store, getServerSnapshot: store.getSnapshot };
   assert.throws(() => renderToString(h(first.SayloProvider, { instance }, h(Broken))), /Unknown message/);
 });
+
+test('v2 message selection ignores unrelated language edits',async t=>{
+  const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
+  const {live,title,unrelated,related}=await messageFixture(t);
+  const {useMessage}=await import('@0disoft/saylo-react');
+  let renders=0;
+  function Title(){renders++;return h('p',null,useMessage(live,title));}
+  const host=document.createElement('div'),root=createRoot(host);
+  try{
+    await act(async()=>root.render(h(Title)));
+    assert.equal(host.textContent,'Hello');
+    const count=renders;
+    await act(unrelated);
+    assert.equal(renders,count);
+    await act(related);
+    assert.equal(host.textContent,'Changed');
+  }finally{await act(async()=>root.unmount());}
+});

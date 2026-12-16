@@ -198,3 +198,16 @@ test('default reporting and a throwing reporter preserve the Svelte notification
   assert.deepEqual(first, ['ko', 'en']);
   assert.deepEqual(second, first);
 });
+
+test('v2 message selection ignores unrelated language edits',async t=>{
+  const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
+  const {live,title,unrelated,related}=await messageFixture(t);
+  const {selectMessage}=await import('@0disoft/saylo-svelte');
+  const values=[];
+  const stop=selectMessage(live,title).subscribe(value=>values.push(value));
+  await unrelated();
+  assert.deepEqual(values,['Hello']);
+  await related();
+  assert.deepEqual(values,['Hello','Changed']);
+  stop();
+});
