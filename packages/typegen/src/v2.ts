@@ -154,5 +154,5 @@ export * from './auto-key-sources.js';
 export * from './auto-key-astro.js';
 export * from './auto-key-svelte.js';
 export * from './message-facts.js';
-export {convert as migrateMessageSource,checkTemplate} from './migration-v2.js';
+export {convert as migrateMessageSource,checkTemplate} from './message-migration.js';
 export {routeReviewImpact,routeReviewChanges,routeReviewKeys} from './route-review.js';
