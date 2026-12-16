@@ -76,10 +76,10 @@ export const auditOptions = { live: { type: 'boolean' }, strict: { type: 'boolea
 
 /**
  * @param {Record<string, string | boolean | undefined>} values
- * @param {{ readOrigin: () => string, outDir?: string, localIndex?: ReturnType<typeof readDeploymentBuild>["index"], adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
+ * @param {{ readOrigin: () => string, sharedReader?: ReturnType<typeof createAuditReaderWithLimit>, outDir?: string, localIndex?: ReturnType<typeof readDeploymentBuild>["index"], adsConfig?: () => object | undefined, acquireRequest?: import('../scheduling.js').AcquireRequestSlot }} options
  * @param {ReturnType<typeof scopeDeploymentBuild> & { resumeHtml?: boolean, previousHtml?: Map<string, {url: string, htmlSha256: string, verifiedAt: number}> }} [prepared]
  */
-export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest, localIndex }, prepared) {
+export async function auditSite(values, { readOrigin, outDir, adsConfig, acquireRequest, localIndex, sharedReader }, prepared) {
   if (localIndex && (values.live || prepared)) throw new Error("Local index requires offline audit.");
   function budgetOption(name) {
     const [fallback, maximum] = numericOptions[name];
@@ -161,7 +161,7 @@ export async function auditSite(values, { readOrigin, outDir, adsConfig, acquire
   }
   const inputValid = changed ? scope !== undefined : (!exactBuild && values['site-index'] === undefined) || expected !== undefined;
   const http = values.live && inputValid
-    ? createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, undefined, acquireRequest) : undefined;
+    ? sharedReader ?? createAuditReaderWithLimit({ maxRequests, maxDurationMs, maxResponseBytes, maxTotalBytes }, undefined, acquireRequest) : undefined;
   const indexReport = localIndex || (changed && !exactBuild) || values['site-index'] !== undefined ? { expectedPages: expected?.size ?? 0 } : {};
 
   async function readOutput(url, file, type, reportIssue, fingerprint = false) {

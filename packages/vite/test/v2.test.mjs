@@ -606,6 +606,8 @@ test('v2 review selects changed route slots and refuses stale ABI or contract ev
 test('live verification checks actual manifest, segment and SSR boot responses',async t=>{
   const {createServer}=await import('node:http');
   const f=fixture(),app=binding(f),state=await runtime(f).prepare([f.hello]);
+  let htmlReads=0;
+  const page=()=>'<script type="application/json" id="saylo-boot">'+JSON.stringify(state.boot())+'</script>';
   const manifest='releases/'+f.bundle.release.root+'/manifest.json';
   const server=createServer((req,res)=>{
     const file=req.url.slice(1);
@@ -614,7 +616,13 @@ test('live verification checks actual manifest, segment and SSR boot responses',
       res.setHeader('Content-Type','application/xml');
       return res.end('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"><url><loc>'+origin+'</loc><xhtml:link rel="alternate" hreflang="fr" href="'+origin+'"/></url></urlset>');
     }
+    if(file==='bare'){
+      htmlReads++;
+      res.setHeader('Content-Type','text/html');
+      return res.end(page());
+    }
     if(!file){
+      htmlReads++;
       res.setHeader('Content-Type','text/html');
       return res.end('<html lang="fr"><head><link rel="canonical" href="'+origin+'"><link rel="alternate" hreflang="fr" href="'+origin+'"></head><script type="application/json" id="saylo-boot">'+JSON.stringify(state.boot())+'</script>');
     }
@@ -628,6 +636,16 @@ test('live verification checks actual manifest, segment and SSR boot responses',
   assert.equal(report.seo.auditedPages,1);
   assert.deepEqual(report.seo.issues,[]);
   assert.ok(report.passed && report.pages[0].complete);
+  assert.equal(htmlReads,1);
+  const {createHash}=await import('node:crypto');
+  const check={...options,seo:false,pages:[{...options.pages[0],url:'/bare',htmlSha256:createHash('sha256').update(page()).digest('hex')}]};
+  const previous=await api.verifyLiveMessages(f.bundle,[app],check);
+  const cached=await api.verifyLiveMessages(f.bundle,[app],{...check,reuse:{maxAgeMs:60000,previous}});
+  assert.equal(cached.inherited.length,1);
+  assert.equal(htmlReads,2);
+  await api.verifyLiveMessages(f.bundle,[app],{...check,reuse:{maxAgeMs:0,previous}});
+  assert.equal(htmlReads,3);
+  await assert.rejects(api.verifyLiveMessages(f.bundle,[app],check,AbortSignal.abort()),{name:'AbortError'});
   options.pages[0].locale='en';
   await assert.rejects(api.verifyLiveMessages(f.bundle,[app],options),/locale/);
 });
