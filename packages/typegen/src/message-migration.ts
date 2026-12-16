@@ -63,7 +63,11 @@ function convertBody(file:string,source:string,refs:ReadonlySet<string>,binding:
         ...(key?{candidate:key}:{})});
       manual.push(file+':'+(prefix.length+offset)+' '+code);
     }
-    else if(framework && !["'"+key+"'",JSON.stringify(key)].includes(source.slice(start,end)))manual.push(file+': ambiguous literal at '+offset);
+    else if(framework && !["'"+key+"'",JSON.stringify(key)].includes(source.slice(start,end))){
+      const expression=file+': ambiguous literal at '+offset;
+      manual.push(expression);
+      diagnostics.push({file,code:'AMBIGUOUS_TEMPLATE_SCOPE',line:1,column:1,expression});
+    }
     else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});
   }
   if(framework && changes.length){

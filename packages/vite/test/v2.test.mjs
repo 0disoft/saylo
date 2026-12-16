@@ -773,6 +773,30 @@ test('script-only migration reports call diagnostics at original component posit
   }
 });
 
+test('migration preview reports ambiguous literals and dynamic keys once in either order',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const cwd=await mkdtemp(path.join(tmpdir(),'saylo-mixed-diagnostics-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  await mkdir(path.join(cwd,'locales/en'),{recursive:true});
+  await writeFile(path.join(cwd,'saylo.config.json'),'{"localesDir":"locales","baseLocale":"en"}');
+  await writeFile(path.join(cwd,'locales/en/shop.json'),'{"pay":"Pay"}');
+  const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
+  const env={...process.env,NODE_PATH:fileURLToPath(new URL('../../../node_modules',import.meta.url))};
+  const literal="{{ i18n.t('shop:\\u0070ay') }}",dynamic='{{ i18n.t(key) }}';
+  for(const calls of [[literal,dynamic],[dynamic,literal]]){
+    const source='<template>'+calls.join('\n')+'</template>';
+    await writeFile(path.join(cwd,'a.vue'),source);
+    const result=spawnSync(process.execPath,[cli,'migrate','v2','--project-id',projectId,
+      '--templates','--source','a.vue','--preview'],{cwd,encoding:'utf8',env});
+    assert.equal(result.status,1,result.stderr);
+    const {manual,diagnostics}=JSON.parse(result.stdout);
+    assert.equal(manual.length,2);
+    assert.deepEqual(diagnostics.map(d=>d.code),calls.map(c=>c===literal?'AMBIGUOUS_TEMPLATE_SCOPE':'DYNAMIC_MESSAGE_KEY'));
+    assert.equal(diagnostics[calls.indexOf(literal)].expression,'a.vue: ambiguous literal at '+source.indexOf("i18n.t('"));
+    assert.equal(diagnostics[calls.indexOf(dynamic)].line,calls.indexOf(dynamic)+1);
+  }
+});
+
 test('template migration validates Vue and Svelte and refuses ambiguous scopes',async()=>{
   const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
   const convert=(file,source)=>migrateMessageSource(path.resolve(file),source,new Set(['shop:pay']),'i18n','./messages.mjs',true);
