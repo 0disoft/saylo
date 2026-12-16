@@ -523,6 +523,39 @@ test('verify-consumer invokes installed TypeScript against the generated declara
 });
 
 import {createMessageSession} from '@0disoft/saylo-core/v2';
+test('navigation rejects a corrupt segment without committing or caching it and retries the same route',async t=>{
+  const f=fixture(), physical=bundleSource(f.bundle);
+  const french=f.bundle.release.assets.find(row=>row.locale==='fr' && row.slot===slotOf(f.pay,projectId)).segment;
+  let reads=0;
+  const source={...physical,async load(id,signal){
+    const segment=await physical.load(id,signal);
+    if(id===french && ++reads===1)return {...segment,records:{}};
+    return segment;
+  }};
+  const session=await createMessageSession({route:'/',locale:'en',resolve:async route=>({
+    source,contract:f.contract,refs:[route==='/'?f.hello:f.pay]
+  })});
+  t.after(()=>session.dispose());
+  const initial=session.getSnapshot(), before=session.stats(), seen=[];
+  session.subscribe(()=>seen.push(session.getSnapshot()));
+  await assert.rejects(session.navigate('/pay','fr'),/Invalid cached segment/);
+  assert.strictEqual(session.getSnapshot(),initial);
+  assert.equal(initial.t(f.hello,{name:'Ada'}),'Hello Ada');
+  const failed=session.stats();
+  assert.equal(failed.route,'/');
+  assert.equal(failed.locale,'en');
+  assert.equal(failed.entries,before.entries);
+  assert.equal(failed.bytes,before.bytes);
+  assert.deepEqual(seen,[]);
+  const next=await session.navigate('/pay','fr');
+  assert.equal(reads,2);
+  assert.equal(seen.length,1);
+  assert.strictEqual(seen[0],next);
+  assert.equal(session.stats().route,'/pay');
+  assert.equal(next.resolution(f.pay).locale,'fr');
+  assert.equal(next.has(f.hello),false);
+});
+
 test('navigation reuses prefetched segments, aborts superseded work and retains the last good page',async()=>{
   const f=fixture(), gate=Promise.withResolvers();
   const session=await createMessageSession({route:'/',locale:'fr',maxEntries:4,async resolve(route,locale){
