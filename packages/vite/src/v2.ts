@@ -14,6 +14,11 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
   let identity:string|undefined;
   return {
     name: 'saylo-v2',
+    configureServer(server) {
+      const project=loadProjectConfig(config);
+      for (const file of [path.resolve(config),project.localesDir,project.reviews,project.messageRegistry])
+        if (file) server.watcher.add(file);
+    },
     resolveId(id) { if (id === name) return '\0' + name; },
     async hotUpdate({file}) {
       if (!active || this.environment.name!=='client') return;
@@ -42,10 +47,8 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
       if (this.environment.mode !== 'build') {
         active=loadProjectConfig(config);
         identity=digest(project.refs);
-        for (const file of [path.resolve(config),active.localesDir,active.reviews,active.messageRegistry])
-          if(file) this.addWatchFile(file);
-        return project.bindings.code + '\\nexport const developmentBundle = JSON.parse(' +
-          JSON.stringify(JSON.stringify(project.bundle)) + ');\\n' +
+        return project.bindings.code + '\nexport const developmentBundle = JSON.parse(' +
+          JSON.stringify(JSON.stringify(project.bundle)) + ');\n' +
           'export function connectMessages(runtime,onError=console.error){' +
           'const event='+JSON.stringify(event)+';const listener=msg=>msg.error?onError(msg.error):runtime.update(msg.bundle).catch(onError);' +
           'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';

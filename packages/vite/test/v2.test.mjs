@@ -467,3 +467,35 @@ test('retention protects shared segments, pinned and active roots and rechecks i
   assert.equal((await store.current()).release.root,next.bundle.release.root);
   assert.equal((await api.planMessageRetention(cwd,policy)).candidates.length,0);
 });
+
+test('Vite dev server transforms the live module and sends validated updates',async t=>{
+  const {createServer}=await import('vite');
+  const root=await mkdtemp(path.join(tmpdir(),'message-hmr-'));
+  const config=path.join(root,'saylo.config.json'),file=path.join(root,'locales/en/shop.json');
+  await mkdir(path.dirname(file),{recursive:true});
+  await writeFile(config,JSON.stringify({baseLocale:'en',localesDir:'locales'}));
+  const save=hello=>writeFile(file,JSON.stringify({hello,pay:'{amount, number}'}));
+  await save('Before');
+  const server=await createServer({root,configFile:false,plugins:[api.sayloMessages(config,registry)],
+    server:{middlewareMode:true,hmr:{port:0},ws:false},optimizeDeps:{noDiscovery:true},logLevel:'silent'});
+  t.after(async()=>{await server.close();await rm(root,{recursive:true,force:true});});
+  const mod=await server.transformRequest('virtual:saylo/messages');
+  assert.match(mod.code,/developmentBundle/);
+  assert.match(mod.code,/connectMessages/);
+  const delivered=Promise.withResolvers();
+  const event='saylo:messages:'+registry.projectId;
+  const client=server.environments.client;
+  const send=client.hot.send.bind(client.hot);
+  t.mock.method(client.hot,'send',(...args)=>{
+    if(args[0]===event)delivered.resolve(args[1]);
+    else if(args[0]?.event===event)delivered.resolve(args[0].data);
+    return send(...args);
+  });
+  await save('After');
+  server.watcher.emit('change',file);
+  const timeout=setTimeout(()=>delivered.reject(Error('No HMR notification')),8000);
+  t.after(()=>clearTimeout(timeout));
+  const update=await delivered.promise;
+  assert.ok(update.bundle,update.error);
+  api.verifyBundle(update.bundle);
+});

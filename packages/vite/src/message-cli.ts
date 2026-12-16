@@ -23,7 +23,7 @@ export async function runMessageCli(args:readonly string[]){
   const command=positionals[0];
   if(v.help || !command){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
-      'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\\n'+
+      'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
       'build --config file [--registry file] [--out-file new.json]\n'+
       'optimize --apps file --bundle file --budget file [--compare previous.json]\n'+
       'plan|publish|verify --apps file --store dir --bundle file (publish requires --expect-plan id)\n'+
