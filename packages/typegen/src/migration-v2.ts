@@ -31,7 +31,8 @@ export function checkTemplate(file:string,source:string) {
   return {...messageFacts(sourceTrees(source,absolute)),diagnostics};
 }
 
-export function convert(file: string, source: string, refs: ReadonlySet<string>, binding: string, modulePath:string,templates=false):{text:string;manual:string[]} {
+interface Diagnostic {file:string;line:number;column:number;code:string;expression:string;candidate?:string}
+export function convert(file: string, source: string, refs: ReadonlySet<string>, binding: string, modulePath:string,templates=false):{text:string;manual:string[];diagnostics?:Diagnostic[]} {
   const framework=/\.(svelte|vue|astro)$/.test(file);
   if (!templates && /\.(svelte|vue|astro)$/.test(file)) {
     const block = file.endsWith('.astro') ? /^(---\r?\n)([\s\S]*?)(\r?\n---)/ : /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/;
@@ -49,10 +50,16 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
   const {accesses,shadows}=prior??messageFacts(sourceTrees(source,file));
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];
-  if(shadows.has(binding))manual.push(file+': shadowed '+binding);
-  for(const {callee,key,start,end,offset} of accesses){
+  const diagnostics:Diagnostic[]=[];
+  for(const {callee,key,start,end,offset,shadowed} of accesses){
     if(![binding,binding+'.t',binding+'.tParts'].includes(callee))continue;
-    if(!key||!refs.has(key))manual.push(file+':'+offset);
+    if(shadowed||!key||!refs.has(key)){
+      const lines=source.slice(0,offset).split('\n');
+      const code=shadowed?'SHADOWED_BINDING':key?'UNKNOWN_MESSAGE_KEY':'DYNAMIC_MESSAGE_KEY';
+      diagnostics.push({file,line:lines.length,column:lines.at(-1)!.length+1,code,expression:source.slice(offset,end),
+        ...(key?{candidate:key}:{})});
+      manual.push(file+':'+offset+' '+code);
+    }
     else if(framework && !["'"+key+"'",JSON.stringify(key)].includes(source.slice(start,end)))manual.push(file+': ambiguous literal at '+offset);
     else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});
   }
@@ -79,10 +86,10 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
       if(previous<0)manual.push(file+': new compiler diagnostic: '+warning);
       else existing.splice(previous,1);
     }
-    return {text:source,manual};
+    return {text:source,manual,diagnostics};
   }
   for (const change of changes.sort((a,b)=>b.start-a.start)) source = source.slice(0,change.start) + change.text + source.slice(change.end);
-  return { text: (changes.length ? "import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';\n" : '') + source, manual };
+  return { text: (changes.length ? "import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';\n" : '') + source, manual,diagnostics };
 }
 
 async function collect(root:string, prefix='', dirs:string[]=[]):Promise<string[]> {
@@ -146,6 +153,7 @@ export async function runMigrationV2(args: string[]) {
   const files = new Map([['messages.mjs',app.bindings.code],['messages.d.mts',app.bindings.types],
     ['registry.json',JSON.stringify(app.registry)],['reviews.json',JSON.stringify(app.managed)],['release.json',JSON.stringify(app.bundle.release)]]);
   for (const [hash,data] of Object.entries(app.bundle.segments)) files.set(hash + '.json',JSON.stringify(data));
+  const diagnostics:Diagnostic[]=[];
   const manual: string[] = [];
   const inputs:string[]=[];
   for(const item of v.source ?? (v.project ? ['src'] : [])) {
@@ -169,6 +177,7 @@ export async function runMigrationV2(args: string[]) {
       manual.push(input+': '+String(error));
       continue;
     }
+    diagnostics.push(...(output.diagnostics??output.manual.map(expression=>({file:input,code:'AMBIGUOUS_TEMPLATE_SCOPE',line:1,column:1,expression}))));
     manual.push(...output.manual);
     files.set(name,output.text);
   }
@@ -194,6 +203,6 @@ export async function runMigrationV2(args: string[]) {
       throw error;
     }
   }
-  console.log(JSON.stringify({ planId, manual, reviewed: app.reviewed, files: [...files.keys()] }));
+  console.log(JSON.stringify({ planId, manual, diagnostics, reviewed: app.reviewed, files: [...files.keys()] }));
   if (manual.length) process.exitCode = 1;
 }

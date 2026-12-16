@@ -17,18 +17,51 @@ export function messageFacts(trees:readonly SourceTree[]) {
   const calls:{offset:number;parts:string[]}[]=[];
   const imports:{spec:string;original:string;id:string;importing:boolean}[]=[];
   const shadows=new Set<string>();
-  const accesses:{callee:string;key?:string;start:number;end:number;offset:number}[]=[];
+  type Scope={parent?:Scope;names:Map<string,string>;fn:boolean};
+  const global:Scope={names:new Map(),fn:true};
+  const scopes=new WeakMap<SourceNode,Scope>();
+  let serial=0;
+  function resolve(n:SourceNode,id:string){
+    for(let s=scopes.get(n);s;s=s.parent)if(s.names.has(id))return s.names.get(id)!;
+    return id;
+  }
+  function bind(pattern:unknown,s:Scope){
+    const p=node(pattern);
+    if(!p)return;
+    if(p.type==='Identifier'){
+      const id=name(p);
+      if(!s.names.has(id))s.names.set(id,s===global?id:'#'+(++serial)+':'+id);
+      scopes.set(p,s);
+    }else if(p.type==='ObjectPattern')for(const item of nodes(p.properties))bind(item.value??item.argument,s);
+    else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))bind(item,s);
+    else if(p.type==='AssignmentPattern'||p.type==='RestElement')bind(p.left??p.argument,s);
+  }
+  for(const tree of trees)visit(tree.root,(n,parent)=>{
+    let s=parent?scopes.get(parent)??global:global;
+    if(n.type==='FunctionDeclaration'||n.type==='ClassDeclaration')bind(n.id,s);
+    const fn=Array.isArray(n.params);
+    if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn};
+    scopes.set(n,s);
+    if(n.type==='FunctionExpression'||n.type==='ClassExpression')bind(n.id,s);
+    if(fn)for(const p of nodes(n.params))bind(p,s);
+    if(n.type==='CatchClause')bind(n.param,s);
+    if(n.type==='VariableDeclarator'){
+      while(parent?.kind==='var'&&!s.fn&&s.parent)s=s.parent;
+      bind(n.id,s);
+    }
+  });
+  const accesses:{shadowed:boolean;callee:string;key?:string;start:number;end:number;offset:number}[]=[];
   const exportedDeclarations=new Set<SourceNode>();
   function declare(pattern:unknown,parts:string[],external=false) {
     const n=node(pattern);
     if (n?.type==='Identifier') {
-      declarations.push({id:name(n),parts,external});
+      declarations.push({id:resolve(n,name(n)),parts,external});
     } else if (n?.type==='ObjectPattern') for(const prop of nodes(n.properties))
       declare(prop.value,[...parts,name(prop.key)],external);
   }
   const expression=(v:unknown)=>{
     const [head,...tail]=chain(v);
-    return head ? [head,...tail] : [];
+    return head && node(v) ? [resolve(node(v)!,head),...tail] : [];
   };
   for(const tree of trees) {
     const links:SourceNode[]=[];
@@ -41,7 +74,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
-        accesses.push({callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
+        const head=chain(n.callee)[0]??'';
+        accesses.push({shadowed:resolve(n,head)!==head,callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
         if (['t','tParts'].includes(chain(n.callee).at(-1) ?? ''))

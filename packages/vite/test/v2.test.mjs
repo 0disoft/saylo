@@ -699,3 +699,13 @@ test('multiple production scopes emit a single directory and separate bindings',
   assert.equal(chunks.length,2);
   for(const chunk of chunks)assert.equal(registry.entries.filter(e=>chunk.code.includes(e.messageId)).length,1);
 });
+
+test('migration keeps nested bindings separate from global translation calls',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  const inner="function show(){ const i18n={t:k=>k}; return i18n.t('shop:pay') }";
+  const result=migrateMessageSource('app.ts',inner+"\ni18n.t('shop:pay')",new Set(['shop:pay']),'i18n','./messages.mjs');
+  assert.ok(result.text.includes(inner));
+  assert.ok(result.text.includes('i18n.t(messages["shop"]["pay"])'));
+  assert.equal(result.diagnostics[0].code,'SHADOWED_BINDING');
+  assert.equal(result.diagnostics[0].line,1);
+});
