@@ -166,3 +166,5 @@ export function applyMessagePatch(previous:Bundle,patch:MessageReleasePatch){
   check(release.root===patch.nextRoot,'patch root');
   return applyMessageDelta(previous,{parent:patch.parentRoot,release,segments:patch.segments});
 }
+
+export * from './route-assets.js';

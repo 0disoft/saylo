@@ -1428,3 +1428,31 @@ test('message options and positional plugin generate identical development modul
     assert.equal(code,await load(api.sayloMessages(config,registry,{},updates)));
   }
 });
+
+test('route asset resolver hydrates from emitted files, prefetches and rejects mixed releases',async()=>{
+  const {createRouteAssetResolver,createMessageSession,renderMessageRequest}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),out=await api.buildRouteAssets(f,{...binding(f),locales:['en','fr']});
+  let loads=0;
+  const options={index:'https://test/saylo/routes.json',app:'shop',projectId,fetch:async url=>{
+    const file=url.pathname.slice(7);
+    if(!file.includes('/')&&file!=='routes.json')loads++;
+    return new Response(out.files.get(file));
+  }};
+  const signal=new AbortController().signal;
+  const target=await createRouteAssetResolver(options).resolve('/','fr',signal);
+  const page=await renderMessageRequest({...target,locale:'fr'},target.refs,s=>s.t(f.hello,{name:'Ada'}));
+  const initial=loads;
+  const {resolve}=createRouteAssetResolver({...options,boot:page.boot});
+  const session=await createMessageSession({route:'/',locale:'fr',resolve});
+  assert.equal(session.getSnapshot().t(f.hello,{name:'Ada'}),page.value);
+  assert.equal(loads,initial);
+  await session.prefetch('/pay');
+  const prefetched=loads;
+  await session.navigate('/pay');
+  assert.equal(loads,prefetched);
+  await session.setLocale('en');
+  assert.equal(session.getSnapshot().locale,'en');
+  session.dispose();
+  await assert.rejects(resolve('/bad','fr',signal),/variant/);
+  await assert.rejects(createRouteAssetResolver({...options,parentRoot:'bad'}).resolve('/','fr',signal),/index/);
+});
