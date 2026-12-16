@@ -216,7 +216,19 @@ export async function publishLayout(store: SegmentStore, before: Bundle, after: 
   return promote(store,after,apps,candidate.plan);
 }
 
+export interface RouteProjectionEvidence {
+  readonly format:'saylo-route-projection/v1';
+  readonly app:string;
+  readonly parentRoot:string;
+  readonly parentContract:string;
+  readonly projectedRoot:string;
+  readonly projectedContract:string;
+  readonly route:string;
+  readonly locale:string;
+  readonly policyDigest:string;
+}
 export interface PageInput {
+  readonly projection?: RouteProjectionEvidence;
   readonly app: App;
   readonly route: string;
   readonly url: string;
@@ -229,8 +241,10 @@ export interface PageInput {
 export function capturePage(bundle: Bundle, page: PageInput) {
   const { app, route, boot, url, policies = {} } = page;
   const { index, release } = verifyRelease(bundle.release);
-  const runtime = createMessageRuntime({ contract:app.contract, source:bundleSource(bundle),
-    locale:boot.locale,timeZone:boot.timeZone,boot,policies });
+  const view = page.projection && projectRoute(bundle,app,route,boot.locale,policies);
+  if (view && digest(view.evidence) !== digest(page.projection)) throw new Error('Projection evidence mismatch.');
+  const runtime = createMessageRuntime({ contract:view?.contract ?? app.contract, source:bundleSource(view?.bundle ?? bundle),
+    locale:boot.locale,timeZone:boot.timeZone,boot,policies:view?.policies ?? policies });
   runtime.dispose();
   const allowed = app.client.routes[route];
   const complete = !page.unresolved && Object.hasOwn(app.client.routes,route) &&
@@ -383,7 +397,10 @@ export function projectRoute(bundle: Bundle, app: App, route: string, locale: st
   const scoped = repack(bundle,[...groups.values()]);
   const active = Object.fromEntries(slots.flatMap(slot => policies[slot]?.[locale]
     ? [[slot,{ [locale]:policies[slot]![locale]! }]] : []));
-  return { parent:release.root, locale, refs, contract, bundle:scoped, policies:active };
+  const evidence: RouteProjectionEvidence = { format:'saylo-route-projection/v1', app:app.id,
+    parentRoot:release.root, parentContract:digest(app.contract), projectedRoot:scoped.release.root,
+    projectedContract:digest(contract), route, locale, policyDigest:digest(active) };
+  return { parent:release.root, locale, refs, contract, bundle:scoped, policies:active, evidence };
 }
 
 export { createMessageFileStore } from './message-store.js';

@@ -290,3 +290,17 @@ test('ICU plural, rich tags and legacy formatting agree after a wire roundtrip',
   for (const n of [0,1,3]) assert.equal(hydrated.t(compiled.refs['shop:pay'],{n}),legacy.t('shop:pay',{n}));
   assert.equal(hydrated.has(f.hello),false);
 });
+
+async function projectedPage(f,app=binding(f)) {
+  const view=api.projectRoute(f.bundle,app,'/','fr');
+  const boot=(await runtime(view).prepare(view.refs)).boot();
+  return {app,boot,route:'/',html:'page',url:'https://test/',projection:view.evidence};
+}
+test('verify projected SSR under the original app and reject substituted evidence',async()=>{
+  const f=fixture(),page=await projectedPage(f);
+  assert.equal(api.capturePage(f.bundle,page).complete,true);
+  assert.equal((await api.verifyPages(f.bundle,[page],undefined,{live:async()=>true,page:async()=>true})).passed,true);
+  for(const field of Object.keys(page.projection))
+    assert.throws(()=>api.capturePage(f.bundle,{...page,projection:{...page.projection,[field]:'bad'}}));
+  assert.throws(()=>api.capturePage(f.bundle,{...page,app:binding(f,'other')}));
+});
