@@ -230,3 +230,4 @@ export async function publishMessages(store: SegmentStore, bundle: Bundle, apps:
   await stageBundle(store,bundle);
   return promote(store,bundle,apps,approved);
 }
+export { inspectMessageRoutes, createMessageAnalysisSession } from './message-analysis.js';

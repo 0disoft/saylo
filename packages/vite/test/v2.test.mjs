@@ -329,3 +329,22 @@ test('stable records isolate source positions without losing the position map',(
   assert.notEqual(a.bundle.release.root,b.bundle.release.root);
   api.verifyBundle(b.bundle);
 });
+
+test('generated reference aliases, destructuring and unresolved calls produce guarded evidence',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'refs-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await mkdir(path.join(root,'src'));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hello {name}","pay":"{amount,number}"}');
+  await writeFile(path.join(root,'src/m.ts'),"import {messages as m} from 'virtual:saylo/messages'; export const {hello:h}=m.shop;");
+  const file=path.join(root,'src/view.ts');
+  await writeFile(file,"import {h} from './m'; view.t(h,{name:'T'});");
+  const analyze=api.createMessageAnalysisSession();
+  const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':['src/view.ts']}}};
+  const f=fixture();
+  const result=await analyze(input,f);
+  assert.deepEqual(result.issues,[]);
+  assert.deepEqual(result.evidence,api.routeEvidence(f.contract,{'/':[f.hello]}));
+  await writeFile(file,"view.t(keys[i]);");
+  assert.equal((await analyze(input,f)).blocked,true);
+});

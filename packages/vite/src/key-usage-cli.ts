@@ -24,6 +24,7 @@ const help = `Usage: saylo-key-usage --from <path> [options]
   --alias <name=path>        Map an import alias to a file or directory within the root. Repeat as needed.
   --discover-routes sveltekit|astro  Discover pages under src/routes or src/pages with --from src. Compare with --route-entries.
   --emit-route-entries      Print a clean discovery draft for review. Requires --discover-routes.
+  --emit-message-routes     Analyze v2 refs with --route-entries and optional --message-registry <file>.
   --route-entries <file>     Recommend catalog scopes from explicit route entry files and their imports.
   --explain-route <id>       Explain one exact route ID from --route-entries, including usage locations.
   --check-scopes             Compare configured scopes with observed imports. Add --text for human output.
@@ -91,7 +92,7 @@ async function run() {
     config: { type: 'string' }, 'locales-dir': { type: 'string' }, 'base-locale': { type: 'string' },
     'dynamic-key': { type: 'string', multiple: true }, alias: { type: 'string', multiple: true },
     'check-scopes': { type: 'boolean' }, 'fail-missing': { type: 'boolean' }, text: { type: 'boolean' },
-    astro: { type: 'boolean' },
+    astro: { type: 'boolean' }, 'message-registry': { type: 'string' }, 'emit-message-routes': { type:'boolean' },
     'discover-routes': { type: 'string' }, 'emit-route-entries': { type: 'boolean' },
     'route-entries': { type: 'string' }, 'emit-route-scopes': { type: 'boolean' }, 'explain-route': { type: 'string' },
     'draft-registration': { type: 'boolean' }, register: { type: 'string' }, apply: { type: 'boolean' }, 'expect-plan': { type: 'string' },
@@ -159,6 +160,17 @@ async function run() {
       ...(values['dynamic-key'] ? { dynamicKeys: values['dynamic-key'] } : {}) },
     ...(values.alias ? { resolveImport: aliasResolver(root, values.alias) } : {}),
   };
+  if(values['emit-message-routes'] || values['message-registry']) {
+    if(!routeEntries || !values['emit-message-routes'] || emitRouteScopes || explainRoute || values['check-scopes'] || values.register)
+      throw new TypeError('Use --emit-message-routes with --route-entries.');
+    const {buildMessageProject}=await import('@0disoft/saylo-typegen/v2');
+    const {inspectMessageRoutes}=await import('./message-analysis.js');
+    const registry=values['message-registry'] ? JSON.parse(await readFile(path.resolve(root,values['message-registry']),'utf8')) : undefined;
+    const result=await inspectMessageRoutes({...options,routeEntries:await loadEntries(root,routeEntries)},await buildMessageProject(configPath,undefined,registry));
+    console.log(JSON.stringify(result.evidence ?? result));
+    process.exitCode=result.blocked ? 1 : 0;
+    return;
+  }
   if (values['draft-registration']) {
     const { entries, diagnostics, blocked } = await draftKeyRegistration(options);
     if (diagnostics.length) console.error(JSON.stringify({ format: 'saylo-key-registration-draft/v1', blocked, diagnostics }));

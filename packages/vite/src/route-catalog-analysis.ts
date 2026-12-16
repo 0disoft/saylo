@@ -49,7 +49,7 @@ export interface RouteCatalogAnalysisReport {
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-const virtualCatalogModules = new Set(['virtual:saylo', 'virtual:saylo/lazy', 'virtual:saylo/server',
+const virtualCatalogModules = new Set(['virtual:saylo/messages','virtual:saylo', 'virtual:saylo/lazy', 'virtual:saylo/server',
   'virtual:saylo/route-catalog-scopes', 'virtual:saylo/catalog-release-contract']);
 const passiveAsset = /\.(?:css|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|webmanifest)$/i;
 
