@@ -277,6 +277,24 @@ test('selection changes during a read survive its response and older errors cann
   assert.equal(f.protectedDraft(), true);
 });
 
+test('a selection made during the search debounce survives the filtered response', async t => {
+  const clock = scheduler();
+  const f = mount(t, reviewPage('fixture-nonce'), async url => {
+    const q = new URL(url, 'http://localhost').searchParams.get('q');
+    return response(q ? state('original', [row('title')]) : state());
+  }, clock);
+  await settle();
+  f.input('search', 'title');
+  clock.tick(199);
+  f.element('list').lastChild.click();
+  assert.equal(f.element('draft').value, 'Saved other');
+  clock.tick(1);
+  await settle();
+  assert.equal(f.element('list').children.length, 1);
+  assert.equal(f.element('draft').value, 'Saved other');
+  assert.match(f.element('identity').textContent, /ko demo:other /);
+});
+
 test('a new search cancels the previous read at the debounce boundary', async t => {
   const clock = scheduler(), reads = [];
   let active = 0, peak = 0;

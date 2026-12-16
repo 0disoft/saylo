@@ -167,7 +167,15 @@ element('next').onclick=()=>{page++;void load({preserveSelection:true,reuseSnaps
 element('use-draft').onclick=()=>{if(dirty&&!confirm('Replace this unsaved draft with the work-file draft?'))return;
  setDraft(importedDraft());markDirty();element('draft').focus();};
 element('keep-current').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and keep the current translation?'))void action('resolve','keep');};
-element('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(!dirty||confirm('Discard this unsaved draft and search?')){page=1;void load({reuseSnapshot:true});}},200);};
+element('search').oninput=()=>{
+ clearTimeout(searchTimer);
+ const editAtInput=editGeneration;
+ searchTimer=setTimeout(()=>{
+   const preserveSelection=editAtInput!==editGeneration;
+   if(!preserveSelection&&dirty&&!confirm('Discard this unsaved draft and search?'))return;
+   page=1;void load({reuseSnapshot:true,preserveSelection});
+ },200);
+};
 async function action(kind,choice){if(!selected||busy)return;busy=true;clearTimeout(searchTimer);cancelRead();controls();
  const translation=uneditedDraft??element('draft').value;
  try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation},reviewer:element('reviewer').value,...(choice?{choice}:{})});
