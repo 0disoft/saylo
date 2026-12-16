@@ -148,6 +148,10 @@ async function createDeploymentBuild(args: readonly string[]) {
 }
 
 async function main(args: readonly string[]) {
+  if (args[0] === 'v2') {
+    await (await import('./message-cli.js')).runMessageCli(args.slice(1));
+    return;
+  }
   if (args[0] === 'create-deployment-targets') { await createDeploymentTargets(args.slice(1)); return; }
   if (args[0] === 'audit-deployment-output') {
     const { values } = parseArgs({ args: args.slice(1), options: { build: { type: 'string' }, 'output-dir': { type: 'string' } } });

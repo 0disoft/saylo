@@ -429,3 +429,19 @@ test('weighted compressed budgets preserve warm caches and flag unsatisfiable li
     assert.equal(api.optimizeDelivery(f.bundle,apps,{...budget,maxRequests:1}).passed,false);
   }
 });
+
+test('v2 deployment CLI validates the plan before publishing a receipt',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'messages-cli-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const f=fixture();
+  await writeFile(path.join(cwd,'bundle.json'),JSON.stringify(f.bundle));
+  await writeFile(path.join(cwd,'apps.json'),JSON.stringify([binding(f)]));
+  await mkdir(path.join(cwd,'store'));
+  const cli=fileURLToPath(new URL('../dist/catalog-promotion-cli.js',import.meta.url));
+  const run=(cmd,...args)=>JSON.parse(execFileSync(process.execPath,[cli,'v2',cmd,'--store','store','--apps','apps.json','--bundle','bundle.json',...args],{cwd,encoding:'utf8',stdio:'pipe'}));
+  const plan=run('plan');
+  assert.throws(()=>run('publish','--expect-plan','0'.repeat(64)));
+  const receipt=run('publish','--expect-plan',plan.planId);
+  assert.equal(receipt.after,f.bundle.release.root);
+  assert.equal(run('verify').passed,true);
+});

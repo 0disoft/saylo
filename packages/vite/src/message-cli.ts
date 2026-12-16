@@ -1,0 +1,86 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
+import { digest, type Bundle } from '@0disoft/saylo-core/v2';
+import { deploymentPlan, type App } from './message-verification.js';
+import { createMessageFileStore } from './message-store.js';
+import { optimizeDelivery } from './message-optimizer.js';
+import { applyRecovery, planRecovery, planRepartition, publishLayout, publishMessages } from './message-deployment.js';
+
+async function json(file:string|undefined,label:string) {
+  if (!file) throw new Error('Supply --'+label);
+  return JSON.parse(await readFile(file,'utf8'));
+}
+
+export async function runMessageCli(args:readonly string[]){
+  const {values:v,positionals}=parseArgs({args:[...args],allowPositionals:true,options:{
+    config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
+    store:{type:'string'},budget:{type:'string'},compare:{type:'string'},receipt:{type:'string'},
+    selection:{type:'string'},'retain-until':{type:'string'},'expect-plan':{type:'string'},
+    'out-file':{type:'string'},help:{type:'boolean'},
+  }});
+  const command=positionals[0];
+  if(v.help || !command){
+    console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
+      'build --config file [--registry file] [--out-file new.json]\n'+
+      'optimize --apps file --bundle file --budget file [--compare previous.json]\n'+
+      'plan|publish|verify --apps file --store dir --bundle file (publish requires --expect-plan id)\n'+
+      'repartition --apps file --store dir --bundle file --retain-until UTC [--expect-plan id]\n'+
+      'recover --apps file --store dir --compare prior.json --receipt file --selection file --retain-until UTC [--expect-plan id]');
+    return;
+  }
+  if(positionals.length!==1)throw new Error('Choose one command.');
+  const expected=v['expect-plan'];
+  if(expected!==undefined && !/^[0-9a-f]{64}$/.test(expected))throw new Error('Invalid approval digest.');
+  const emit=async(data:unknown)=>{
+    const output=JSON.stringify(data);
+    if(v['out-file'])await writeFile(v['out-file'],output,{flag:'wx'});
+    else console.log(output);
+  };
+  if(command==='build'){
+    const project=await buildMessageProject(v.config??'saylo.config.json',undefined,v.registry?await json(v.registry,'registry'):undefined);
+    return emit(project.bundle);
+  }
+  const apps:App[]=await json(v.apps,'apps');
+  const previous:Bundle|undefined=v.compare?await json(v.compare,'compare'):undefined;
+  if(command==='optimize'){
+    const report=optimizeDelivery(await json(v.bundle,'bundle'),apps,await json(v.budget,'budget'),previous);
+    if(!report.passed)process.exitCode=1;
+    return emit(report);
+  }
+  if(!v.store)throw new Error('Supply --store.');
+  const store=await createMessageFileStore(v.store);
+  const current=await store.current();
+  const until=Date.parse(v['retain-until']??'');
+  if(v['out-file'] && (command==='publish'||expected))throw new Error('Capture mutation receipts on stdout.');
+  const record=(receipt:Awaited<ReturnType<typeof publishMessages>>)=>{
+    const event={command,projectId:current?.release.projectId??bundle.release.projectId,approval:expected,
+      before:current?.release.root??null,after:receipt.plan.root,bindings:receipt.plan.bindings,receipt};
+    return emit({...event,eventId:digest(event)});
+  };
+  if(command==='recover'&&!previous)throw new Error('Supply --compare.');
+  const bundle:Bundle=command==='recover'?previous!:await json(v.bundle,'bundle');
+  if(command==='recover'){
+    if(!current || !previous || apps.length!==1)throw new Error('Recovery requires one app and both roots.');
+    const prior=await json(v.receipt,'receipt');
+    const input={app:apps[0]!,current,previous,receipt:prior.receipt??prior,selection:await json(v.selection,'selection'),retainUntil:until};
+    const plan=planRecovery(input);
+    return expected?record(await applyRecovery(()=>store,input,expected)):emit(plan);
+  }
+  if(command==='repartition'){
+    if(!current)throw new Error('Missing active root.');
+    const plan=planRepartition(current,bundle,apps,until);
+    if(!expected)return emit(plan);
+    if(expected!==plan.approval)throw new Error('Layout approval changed.');
+    return record(await publishLayout(store,current,bundle,apps,plan));
+  }
+  const plan=deploymentPlan(bundle,apps,current?.release.root??null);
+  if(command==='plan')return emit(plan);
+  if(command==='verify'){
+    const passed=plan.root===current?.release.root;
+    if(!passed)process.exitCode=1;
+    return emit({passed,plan});
+  }
+  if(command!=='publish'||expected!==plan.planId)throw new Error('Expected publish --expect-plan matching planId.');
+  return record(await publishMessages(store,bundle,apps,plan));
+}

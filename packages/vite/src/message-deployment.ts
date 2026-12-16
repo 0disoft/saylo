@@ -1,0 +1,160 @@
+import { digest, addressOf, sealRelease, type MessageContract, type Bundle, type Asset, type MessageRef, slotOf } from '@0disoft/saylo-core/v2';
+import { verifyBundle, deploymentPlan, repack, type App } from './message-verification.js';
+export interface RootStore {
+  compareAndSwap(expected: string | null, root: string): Promise<boolean>;
+}
+export async function promote(store: RootStore, bundle: Bundle, apps: readonly App[], approved: ReturnType<typeof deploymentPlan>) {
+  const plan = deploymentPlan(bundle,apps,approved.expected);
+  if (digest(plan) !== digest(approved)) throw new Error('Deployment plan changed.');
+  if (!await store.compareAndSwap(plan.expected,plan.root)) throw new Error('Stale deployment pointer.');
+  return { format: 'saylo-catalog-transition/v2' as const, plan };
+}
+
+export function retainGenerations(current: Bundle, previous: Bundle, pinned: readonly MessageContract[]): Bundle {
+  const { release } = verifyBundle(current);
+  const old = verifyBundle(previous);
+  const { projectId, baseLocale } = release;
+  if (previous.release.projectId !== projectId || previous.release.baseLocale !== baseLocale ||
+    pinned.some(c => c.projectId !== projectId || c.baseLocale !== baseLocale)) throw new Error('Unrelated generation.');
+  const wanted = new Set(pinned.flatMap(c => c.slots));
+  for (const row of release.assets) wanted.delete(row.slot);
+  for (const slot of wanted) if (!old.index.has(addressOf(slot,baseLocale))) throw new Error('Missing retained message.');
+  const retained = previous.release.assets.filter(row => wanted.has(row.slot));
+  const segments = { ...current.segments };
+  for (const row of retained) segments[row.segment] = previous.segments[row.segment]!;
+  return { release:sealRelease(projectId,baseLocale,[...release.assets,...retained]),segments };
+}
+
+export function serveContracts(current: Bundle, history: readonly Bundle[], apps: readonly App[]) {
+  if (!apps.length) throw new Error('No consumers.');
+  const consumers = new Map<string,string[]>();
+  for (const app of apps) for (const slot of app.contract.slots) {
+    const ids = consumers.get(slot) ?? [];
+    ids.push(app.id);
+    consumers.set(slot,ids);
+  }
+  let bundle = current;
+  const retirement = new Set<string>();
+  for (const previous of history) {
+    const available = new Set(previous.release.assets.map(row => row.slot));
+    for (const slot of available) if (!consumers.has(slot)) retirement.add(slot);
+    bundle = retainGenerations(bundle,previous,apps.map(({contract}) =>
+      ({ ...contract, slots: contract.slots.filter(slot => available.has(slot)) })));
+  }
+  deploymentPlan(bundle,apps,null);
+  for (const row of bundle.release.assets) retirement.delete(row.slot);
+  return { bundle, consumers:Object.fromEntries(consumers), retirement:[...retirement].sort() };
+}
+
+
+export interface SegmentStore extends RootStore {
+  putImmutable(path: string, bytes: string): Promise<void>;
+  retain(root: string, until: number): Promise<void>;
+}
+
+export function planRepartition(before: Bundle, after: Bundle, apps: readonly App[], retainUntil: number) {
+  const current = deploymentPlan(before,apps,null);
+  const next = deploymentPlan(after,apps,current.root);
+  const logical = (bundle: Bundle) => digest(bundle.release.assets.map(row =>
+    [row.slot,row.locale,row.digest,row.approval ?? null]));
+  if (logical(before) !== logical(after)) throw new Error('Repartition changed message data or approvals.');
+  if (!Number.isSafeInteger(retainUntil) || retainUntil <= Date.now()) throw new Error('Require future retention.');
+  const change = { plan:next, retainUntil, previous:current.root };
+  return { ...change, approval:digest(change) };
+}
+
+async function stageBundle(store: SegmentStore, bundle: Bundle) {
+  const ids = new Set(bundle.release.assets.map(a => a.segment));
+  for (const id of ids) await store.putImmutable(id + '.json', JSON.stringify(bundle.segments[id]));
+  await store.putImmutable(bundle.release.root + '.json', JSON.stringify(bundle.release));
+}
+
+export async function publishLayout(store: SegmentStore, before: Bundle, after: Bundle, apps: readonly App[],
+  reviewed: ReturnType<typeof planRepartition>) {
+  const candidate = planRepartition(before,after,apps,reviewed.retainUntil);
+  if (digest(candidate) !== digest(reviewed)) throw new Error('Layout approval changed.');
+  await stageBundle(store,after);
+  await store.retain(candidate.previous,candidate.retainUntil);
+  await store.retain(candidate.plan.root,candidate.retainUntil);
+  if (candidate.retainUntil <= Date.now()) throw new Error('Retention expired during staging.');
+  return promote(store,after,apps,candidate.plan);
+}
+
+export interface RecoveryInput {
+  readonly app: App;
+  readonly current: Bundle;
+  readonly previous: Bundle;
+  readonly receipt: Awaited<ReturnType<typeof promote>>;
+  readonly selection: readonly { ref: MessageRef; locale: string }[];
+  readonly retainUntil: number;
+}
+export function planRecovery(input: RecoveryInput) {
+  const { app,current,previous,receipt,selection,retainUntil } = input;
+  const { release,index } = verifyBundle(current);
+  const old = verifyBundle(previous);
+  const { projectId,baseLocale } = release;
+  const { plan } = receipt;
+  const { planId,...body } = plan;
+  if (receipt.format !== 'saylo-catalog-transition/v2' || plan.format !== 'saylo-deployment-plan/v3' ||
+      plan.root !== old.release.root || digest(body) !== planId || !plan.bindings.some(b => b.id === app.id) ||
+      old.release.projectId !== projectId || old.release.baseLocale !== baseLocale)
+    throw new Error('Unrelated recovery receipt.');
+  if (!selection.length || !Number.isSafeInteger(retainUntil) || retainUntil <= Date.now())
+    throw new Error('Recovery requires selection and future retention.');
+  const selected = new Set<string>();
+  const changedBases = new Set<string>();
+  for (const { ref,locale } of selection) {
+    const slot = slotOf(ref,projectId), address = addressOf(slot,locale);
+    const target = old.index.get(address);
+    if (!target || !index.has(address) || !app.contract.slots.includes(slot) || selected.has(address) ||
+        !plan.bindings.some(b => b.id === app.id && b.contract === digest(app.contract)))
+      throw new Error('Unbound or missing recovery target.');
+    if (locale !== baseLocale && !target.approval) throw new Error('Unapproved historical translation.');
+    if (locale === baseLocale && target.digest !== index.get(address)!.digest) changedBases.add(slot);
+    selected.add(address);
+  }
+  const segments = { ...current.segments };
+  const rows = release.assets.map(row => {
+    const address = addressOf(row.slot,row.locale);
+    if (!selected.has(address)) {
+      if (changedBases.has(row.slot)) throw new Error('Restore dependent locales with the base message.');
+      return row;
+    }
+    const target = old.index.get(address)!;
+    segments[target.segment] = previous.segments[target.segment]!;
+    return target;
+  });
+  const combined = { release:sealRelease(projectId,baseLocale,rows),segments };
+  // Avoid publishing unrelated records from historical segments.
+  const groups = new Map<string,Asset[]>();
+  for (const row of rows) {
+    const group = groups.get(row.segment) ?? [];
+    group.push(row);
+    groups.set(row.segment,group);
+  }
+  const bundle = repack(combined,[...groups.values()]);
+  const deployment = deploymentPlan(bundle,[app],release.root);
+  const change = { previousPlan:planId, app:app.id, selected:[...selected].sort(), retainUntil, deployment };
+  return { ...change, bundle, approval:digest(change) };
+}
+
+export async function applyRecovery(storeFor: (id: string) => SegmentStore, input: RecoveryInput, approval: string) {
+  const candidate = planRecovery(input);
+  if (candidate.approval !== approval) throw new Error('Recovery plan changed.');
+  const store = storeFor(candidate.app);
+  await stageBundle(store,candidate.bundle);
+  await store.retain(input.current.release.root,candidate.retainUntil);
+  await store.retain(candidate.deployment.root,candidate.retainUntil);
+  if (candidate.retainUntil <= Date.now()) throw new Error('Recovery retention expired.');
+  return promote(store,candidate.bundle,[input.app],candidate.deployment);
+}
+
+
+export async function publishMessages(store: SegmentStore, bundle: Bundle, apps: readonly App[],
+  approved: ReturnType<typeof deploymentPlan>) {
+  const plan = deploymentPlan(bundle,apps,approved.expected);
+  if (digest(plan) !== digest(approved)) throw new Error('Deployment plan changed.');
+  await stageBundle(store,bundle);
+  return promote(store,bundle,apps,approved);
+}
+export { inspectMessageRoutes, createMessageAnalysisSession } from './message-analysis.js';
