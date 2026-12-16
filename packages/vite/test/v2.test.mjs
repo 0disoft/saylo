@@ -417,3 +417,15 @@ test('navigation reuses prefetched segments, aborts superseded work and retains 
   assert.equal(session.getSnapshot().locale,'en');
   session.dispose();assert.equal(session.stats().bytes,0);
 });
+
+test('weighted compressed budgets preserve warm caches and flag unsatisfiable limits',()=>{
+  const f=fixture(),apps=[binding(f)];
+  for(const compression of ['brotli','gzip','raw']){
+    const budget={compression,locales:{fr:1},routes:{'/':3},changeCost:100000};
+    const result=api.optimizeDelivery(f.bundle,apps,budget,f.bundle);
+    assert.equal(result.before.warmBytes,0);
+    assert.equal(result.before.requests,8);
+    assert.equal(result.selected,false);
+    assert.equal(api.optimizeDelivery(f.bundle,apps,{...budget,maxRequests:1}).passed,false);
+  }
+});

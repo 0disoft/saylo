@@ -104,53 +104,7 @@ export function serveContracts(current: Bundle, history: readonly Bundle[], apps
   return { bundle, consumers:Object.fromEntries(consumers), retirement:[...retirement].sort() };
 }
 
-export function optimizeSegments(bundle: Bundle, apps: readonly App[], maxBytes = 65536, requestCost = 1024) {
-  deploymentPlan(bundle,apps,null);
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || !Number.isSafeInteger(requestCost) || requestCost < 0)
-    throw new RangeError('Invalid packing budget.');
-  const membership = new Map<string,number[]>();
-  const routes = apps.flatMap(app => Object.values(app.client.routes));
-  routes.forEach((slots,i) => {
-    for (const slot of new Set(slots)) {
-      const list = membership.get(slot) ?? [];
-      list.push(i);
-      membership.set(slot,list);
-    }
-  });
-  const bins = new Map<string,{ group:Asset[]; bytes:number }>();
-  const groups: Asset[][] = [];
-  for (const row of bundle.release.assets) {
-    const signature = JSON.stringify([row.locale,membership.get(row.slot) ?? []]);
-    const key = addressOf(row.slot,row.locale);
-    const size = Buffer.byteLength(JSON.stringify({[key]:bundle.segments[row.segment]!.records[key]})) - 1;
-    let bin = bins.get(signature);
-    if (!bin || bin.bytes + size > maxBytes) {
-      bin = { group:[], bytes:Buffer.byteLength(JSON.stringify({format:'saylo-message-segment/v1',records:{}})) - 1 };
-      bins.set(signature,bin);
-      groups.push(bin.group);
-    }
-    bin.group.push(row);
-    bin.bytes += size;
-  }
-  const candidate = repack(bundle,groups);
-  function estimate(input: Bundle) {
-    const touches = new Map<string,Set<number>>();
-    for (const row of input.release.assets) {
-      const used = touches.get(row.segment) ?? new Set<number>();
-      for (const route of membership.get(row.slot) ?? []) used.add(route);
-      touches.set(row.segment,used);
-    }
-    let bytes = 0, requests = 0;
-    for (const [id,used] of touches) {
-      bytes += Buffer.byteLength(JSON.stringify(input.segments[id])) * used.size;
-      requests += used.size;
-    }
-    return { bytes,requests,cost:bytes + requestCost * requests };
-  }
-  const before = estimate(bundle), after = estimate(candidate);
-  const selected = after.cost < before.cost;
-  return { before,after,selected,bundle:selected ? candidate : bundle };
-}
+export { optimizeSegments, optimizeDelivery, type DeliveryBudget } from './message-optimizer.js';
 
 export interface SegmentStore extends RootStore {
   putImmutable(path: string, bytes: string): Promise<void>;
