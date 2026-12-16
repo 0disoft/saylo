@@ -71,10 +71,18 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
       return {text:source,manual:[file+': ambiguous template scope']};
     const statement='import { messages'+(local==='messages'?'':' as '+local)+' } from '+JSON.stringify(modulePath)+';\n';
     const astro=file.endsWith('.astro'),vue=file.endsWith('.vue');
-    const opening=astro?/^---\r?\n/.exec(source):/<script\b[^>]*>/i.exec(source);
-    if(vue && opening && !/\bsetup\b/.test(opening[0]))return {text:source,manual:[file+': requires script setup']};
-    const pos=opening?opening.index+opening[0].length:0;
-    const insertion=opening?'\n'+statement:astro?'---\n'+statement+'---\n':'<script'+(vue?' setup':'')+'>\n'+statement+'</script>\n';
+    const load=createRequire(path.resolve(file));
+    let scriptStart:number|undefined;
+    if(astro)scriptStart=/^---\r?\n/.exec(source)?.[0].length;
+    else if(vue){
+      const {descriptor}=load('@vue/compiler-sfc').parse(source,{filename:path.resolve(file),ignoreEmpty:false});
+      if(descriptor.script && !descriptor.scriptSetup)return {text:source,manual:[file+': requires script setup']};
+      scriptStart=descriptor.scriptSetup?.loc.start.offset;
+    }else{
+      scriptStart=load('svelte/compiler').parse(source,{modern:true,filename:file}).instance?.content.start;
+    }
+    const pos=scriptStart??0;
+    const insertion=scriptStart!==undefined?'\n'+statement:astro?'---\n'+statement+'---\n':'<script'+(vue?' setup':'')+'>\n'+statement+'</script>\n';
     for(const change of changes.sort((a,b)=>b.start-a.start)){
       const attr=vue && /(?:[:@][\w.-]+|v-[\w:.-]+)\s*=\s*"[^"]*$/.test(source.slice(0,change.start));
       const replacement=attr?change.text.replaceAll('"','&quot;'):change.text;

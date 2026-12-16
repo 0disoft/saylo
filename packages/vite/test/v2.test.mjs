@@ -586,6 +586,18 @@ test('template migration validates Vue and Svelte and refuses ambiguous scopes',
   assert.ok(convert('a.vue',`<template><p v-for="i18n in list">{{i18n.t('shop:pay')}}</p></template>`).manual.length);
 });
 
+test('template imports are live even when a comment contains a script example',async()=>{
+  const {migrateMessageSource,checkTemplate}=await import('@0disoft/saylo-typegen/v2');
+  const comment='<!-- <script setup>example</script> -->';
+  for(const [file,markup] of [['a.vue',"<template>{{i18n.t('shop:pay')}}</template>"],['a.svelte',"<p>{i18n.t('shop:pay')}</p>"]]){
+    const result=migrateMessageSource(file,comment+'\n'+markup,new Set(['shop:pay']),'i18n','./messages.mjs',true);
+    assert.deepEqual(result.manual,[]);
+    assert.ok(result.text.includes(comment));
+    assert.ok(result.text.includes('messages["shop"]["pay"]'));
+    assert.ok(checkTemplate(file,result.text).imports.some(row=>row.importing && row.id==='messages' && row.spec==='./messages.mjs'));
+  }
+});
+
 test('incremental compiler reuses unaffected namespaces and deltas reject stale clients',async()=>{
   const {createIncrementalCompiler,messageDelta,applyMessageDelta}=await import('@0disoft/saylo-core/v2');
   const other=parseCatalog('{"a":"B"}',{locale:'en',namespace:'other'});
