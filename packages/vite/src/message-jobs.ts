@@ -14,6 +14,7 @@ type Plan=ReturnType<typeof deploymentPlan>;
 const closed=(phase:Phase)=>phase==='cancelled'||phase==='superseded';
 export const newExecutionId=()=>digest(randomUUID());
 interface JobEvent {
+  attempt?:string;
   phase:Phase;
   at:number;
   elapsedMs:number;
@@ -115,11 +116,12 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   const liveDigest=options.live?digest(options.live):null;
   if(existing && existing.liveDigest!==liveDigest)throw new Error('Live checks changed.');
   let phase:Phase=existing?.phase??'planned';
+  const attempt=randomUUID();
   let started=performance.now();
   function event(step:Phase):JobEvent{
     const elapsedMs=Math.round(performance.now()-started);
     started=performance.now();
-    return {phase:step,at:Date.now(),elapsedMs};
+    return {attempt,phase:step,at:Date.now(),elapsedMs};
   }
   const mark=async(step:Phase,proof?:string,summary?:JobEvent['summary'])=>{
     phase=step;
@@ -164,6 +166,7 @@ export async function diagnoseDeployment(directory:string,protection?:import('./
   const active=(await store.current())?.release.root??null;
   const pending=jobs.filter(j=>!closed(j.phase)&&j.phase!=='verified').map(job=>({
     executionId:job.executionId??job.plan.planId,phase:job.phase,
+    attempts:new Set(job.history?.map(e=>e.attempt).filter(Boolean)).size,
     lastEvent:job.history?.at(-1),
     action:job.plan.root===active?'verify':job.plan.expected===active&&job.phase!=='committed'?'resume':'inspect'
   }));
