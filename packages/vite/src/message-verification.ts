@@ -111,13 +111,14 @@ export function createVerificationSession(input:Bundle, bindings:readonly App[])
   const apps = structuredClone(bindings);
   const verified = verifyBundle(bundle);
   planVerified(verified,apps,null);
-  const byId = new Map(apps.map(app=>[app.id,app]));
+  const byId = new Map<string,{app:App;hash?:string}>(apps.map(app=>[app.id,{app}]));
   const hashes = new Map<string,string>();
   const projections = new Map<string,ReturnType<typeof projectVerified>>();
   function capture(page:PageInput) {
   const { route, boot, url, policies = {} } = page;
-  const app = byId.get(page.app.id);
-  if (!app || digest(page.app)!==digest(app)) throw new Error('Conflicting app.');
+  const binding = byId.get(page.app.id);
+  if (!binding || digest(page.app)!==(binding.hash ??= digest(binding.app))) throw new Error('Conflicting app.');
+  const app = binding.app;
   const { index,release } = verified;
   if (typeof boot.locale !== 'string' || Intl.getCanonicalLocales(boot.locale)[0] !== boot.locale ||
       typeof boot.timeZone !== 'string') throw new Error('Invalid boot locale or time zone.');
@@ -132,7 +133,8 @@ export function createVerificationSession(input:Bundle, bindings:readonly App[])
   if (view && digest(view.evidence)!==digest(page.projection)) throw new Error('Projection evidence mismatch.');
   const active = view?.policies ?? policies;
   const contract = view?.contract ?? app.contract;
-  const contractId = digest(Object.keys(active).length ? [contract,active] : contract);
+  const contractId = Object.keys(active).length ? digest([contract,active]) :
+    view?.evidence.projectedContract ?? app.client.contract;
   if (boot.format !== 'saylo-boot-v3' || boot.root !== (view?.bundle.release.root ?? release.root) ||
       boot.contract !== contractId || !Array.isArray(boot.coverage) || new Set(boot.coverage).size !== boot.coverage.length ||
       !boot.coverage.every(slot=>contract.slots.includes(slot)))
