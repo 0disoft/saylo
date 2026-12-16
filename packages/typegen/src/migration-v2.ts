@@ -90,10 +90,12 @@ export async function runMigrationV2(args: string[]) {
     }
     if (v['verify-consumer']) {
       const require=createRequire(path.join(process.cwd(),'package.json'));
-      const tsc=require.resolve('typescript/bin/tsc');
+      const manifest=require.resolve('typescript/package.json');
+      const ts=require(manifest);
+      const tsc=path.resolve(path.dirname(manifest),ts.bin.tsc);
       const sources=files.filter(n=>/\.[cm]?[jt]sx?$/.test(n) && n!=='messages.mjs');
-      execFileSync(process.execPath,[tsc,'--ignoreConfig','--noEmit','--strict','--allowJs','--checkJs','--jsx','preserve',
-        '--module','NodeNext','--target','ES2022', ...sources.map(n=>path.join(dir,n))],{windowsHide:true});
+      execFileSync(process.execPath,[tsc,...(parseInt(ts.version)>=6 ? ['--ignoreConfig'] : []),'--noEmit','--strict','--allowJs','--checkJs','--jsx','preserve',
+        '--module','NodeNext','--target','ES2022', ...sources.map(n=>path.join(dir,n))],{windowsHide:true,stdio:['ignore',2,2]});
     }
     if (v.rollback) {
       for (const name of files) await unlink(path.join(dir,name));

@@ -377,3 +377,22 @@ test('live runtime commits edits once and preserves the previous snapshot after 
   assert.equal(old.t(f.hello,{name:'A'}),'Hello A');
   live.dispose();
 });
+
+test('verify-consumer invokes installed TypeScript against the generated declarations',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'consumer-check-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const {symlink,unlink}=await import('node:fs/promises');
+  const modules=path.join(cwd,'node_modules');
+  await symlink(fileURLToPath(new URL('../../../node_modules',import.meta.url)),modules,process.platform==='win32'?'junction':'dir');
+  try {
+    await mkdir(path.join(cwd,'locales/en'),{recursive:true});
+    await writeFile(path.join(cwd,'saylo.config.json'),'{"baseLocale":"en","localesDir":"locales"}');
+    await writeFile(path.join(cwd,'locales/en/shop.json'),'{"hello":"Hello {name}"}');
+    await writeFile(path.join(cwd,'app.mts'),"declare const i18n:import('@0disoft/saylo-core/v2').MessageSnapshot; i18n.t('shop:hello',{name:'Ada'})");
+    const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
+    const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'migrate','v2','--project-id',projectId,'--source','app.mts',...args],{cwd,encoding:'utf8'}));
+    const {planId}=run('--preview');
+    run('--apply','--expect-plan',planId);
+    assert.equal(run('--verify-consumer').planId,planId);
+  } finally { await unlink(modules); }
+});
