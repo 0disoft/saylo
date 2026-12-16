@@ -1552,3 +1552,19 @@ test('route asset resolver hydrates policy-bound SSR records only for the matchi
   const mismatch=createRouteAssetResolver({...options,boot:{...page.boot,contract:digest(target.contract)}});
   assert.equal((await mismatch.resolve('/','fr',signal)).boot,undefined);
 });
+
+test('disposed runtimes and sessions reject indexed subscriptions even before deferred cleanup',async()=>{
+  const {subscribeMessages,createMessageSession}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),options={source:bundleSource(f.bundle),contract:f.contract,locale:'en'};
+  const session=await createMessageSession({route:'/',locale:'en',resolve:async()=>({...options,refs:[f.hello]})});
+  for(const reader of [runtime(f),createLiveMessages(options),session]){
+    const stop=subscribeMessages(reader,[f.hello,f.pay],()=>{});
+    const other=subscribeMessages(reader,[f.hello],()=>{});
+    const dispose=reader.dispose;
+    dispose();
+    assert.throws(()=>reader.subscribe(()=>{}),/abort|disposed/i);
+    assert.throws(()=>subscribeMessages(reader,[f.hello],()=>{}),/abort|disposed/i);
+    stop();other();stop();
+    assert.throws(()=>subscribeMessages(reader,[f.pay],()=>{}),/abort|disposed/i);
+  }
+});

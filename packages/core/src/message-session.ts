@@ -1,3 +1,4 @@
+import {releaseSubscriptions} from './message-subscriptions.js';
 import { createMessageRuntime, type MessageOptions, type MessageRuntime } from './message-runtime.js';
 import { digest, type MessageRef, type Segment } from './message-bundle.js';
 import { CatalogLoadQueue } from './loading-queue.js';
@@ -109,7 +110,7 @@ export async function createMessageSession(options:SessionOptions) {
   }
   await navigate(route,locale);
   const initial=active!.getServerSnapshot();
-  return {
+  const session={
     navigate,
     setLocale:(next:string,signal?:AbortSignal)=>navigate(route,next,signal),
     async prefetch(path:string,language=locale,signal?:AbortSignal){
@@ -119,6 +120,7 @@ export async function createMessageSession(options:SessionOptions) {
     getSnapshot:()=>active!.getSnapshot(),
     getServerSnapshot:()=>initial,
     subscribe(fn:()=>void){life.signal.throwIfAborted();listeners.add(fn);return ()=>{listeners.delete(fn);};},
-    dispose(){life.abort();active?.dispose();listeners.clear();cache.clear();bytes=0;},
+    dispose():void{life.abort();releaseSubscriptions(session);active?.dispose();listeners.clear();cache.clear();bytes=0;},
   };
+  return session;
 }

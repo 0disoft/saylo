@@ -1,3 +1,4 @@
+import {subscriptions,releaseSubscriptions} from './message-subscriptions.js';
 import { immutableSnapshot } from './diagnostics.js';
 import { createTranslator } from './translator.js';
 import type { ParsedMessage, RichTextPart } from './types.js';
@@ -164,7 +165,7 @@ export function createMessageRuntime(options: MessageOptions) {
   const initial = snapshot(options.locale, boot?.coverage ?? [], boot?.records ?? {});
   let current = initial, ticket = 0;
   const listeners = new Set<() => void>();
-  return Object.freeze({
+  const runtime=Object.freeze({
     getSnapshot: () => current,
     getServerSnapshot: () => boot ? initial : current,
     subscribe(listener: () => void) {
@@ -192,8 +193,9 @@ export function createMessageRuntime(options: MessageOptions) {
       for (const listener of [...listeners]) listener();
       return current;
     },
-    dispose() { lifetime.abort(); listeners.clear(); cache.clear(); },
+    dispose():void { lifetime.abort(); releaseSubscriptions(runtime); listeners.clear(); cache.clear(); },
   });
+  return runtime;
 }
 export type MessageRuntime = ReturnType<typeof createMessageRuntime>;
 
@@ -222,7 +224,7 @@ export function createLiveMessages(options:MessageOptions) {
   const initial=current.getServerSnapshot();
   let disposed=false, generation=0;
   function notify(){for(const fn of [...listeners]) fn();}
-  return {
+  const live={
     getSnapshot:()=>current.getSnapshot(),
     getServerSnapshot:()=>options.boot ? initial : current.getSnapshot(),
     subscribe(fn:()=>void){
@@ -248,19 +250,15 @@ export function createLiveMessages(options:MessageOptions) {
       current.subscribe(notify);
       notify();
     },
-    dispose(){disposed=true;generation++;stop();current.dispose();listeners.clear();},
+    dispose():void{disposed=true;generation++;releaseSubscriptions(live);stop();current.dispose();listeners.clear();},
   };
+  return live;
 }
 
 export type MessageReader=Pick<MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>;
 const fingerprints=new WeakMap<MessageSnapshot,(ref:MessageRef)=>string>();
 const slotVersions=new WeakMap<MessageSnapshot,ReadonlyMap<string,string>>();
 type Listener=()=>void;
-interface SubscriptionIndex {
-  slots:Map<string,Set<Listener>>;
-  stop:Listener;
-}
-const subscriptions=new WeakMap<MessageReader,SubscriptionIndex>();
 function indexFor(runtime:MessageReader,initial:ReadonlyMap<string,string>){
   const found=subscriptions.get(runtime);
   if(found)return found;
@@ -306,6 +304,7 @@ export function subscribeMessages(runtime:MessageReader,refs:readonly MessageRef
   return ()=>{
     if(!active)return;
     active=false;
+    if(subscriptions.get(runtime)!==index)return;
     for(const key of keys){
       const group=index.slots.get(key)!;
       group.delete(notify);
