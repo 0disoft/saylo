@@ -615,3 +615,20 @@ test('live verification checks actual manifest, segment and SSR boot responses',
   options.pages[0].locale='en';
   await assert.rejects(api.verifyLiveMessages(f.bundle,[app],options),/locale/);
 });
+
+test('journal resumes after staging and pointer commit, refuses stale replay and prepares rollback',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-job-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const a=fixture(),b=fixture('Updated {name}'),apps=[binding(a)];
+  const first=api.deploymentPlan(a.bundle,apps,null);
+  const stop=phase=>({progress:p=>{if(p===phase)throw Error('interrupted')}});
+  await assert.rejects(api.runDeployment(root,a.bundle,apps,first.planId,stop('staged')),/interrupted/);
+  assert.equal((await api.deploymentStatus(root,first.planId)).job.phase,'staged');
+  await api.runDeployment(root,a.bundle,apps,first.planId);
+  const next=api.deploymentPlan(b.bundle,apps,first.root);
+  await assert.rejects(api.runDeployment(root,b.bundle,apps,next.planId,stop('committed')),/interrupted/);
+  const resumed=await api.runDeployment(root,b.bundle,apps,next.planId);
+  assert.equal(resumed.job.phase,'verified');
+  assert.equal((await api.deploymentRollback(root,next.planId,apps)).plan.root,first.root);
+  await assert.rejects(api.runDeployment(root,a.bundle,apps,first.planId),/Stale/);
+});

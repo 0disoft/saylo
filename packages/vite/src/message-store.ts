@@ -65,20 +65,24 @@ export async function createMessageFileStore(directory: string) {
       return true;
     },
   };
+  async function readBundle(id:string):Promise<Bundle>{
+    const release=await readRelease(id);
+    const segments:Record<string,Segment>={};
+    for(const hash of new Set(release.assets.map(row=>row.segment))){
+      const data=JSON.parse(await readFile(resolve(hash+'.json'),'utf8'));
+      if(digest(data)!==hash)throw new Error('Mismatched stored segment.');
+      segments[hash]=data;
+    }
+    return {release,segments};
+  }
   return {
+    readBundle,
     putImmutable:(name:string,data:string)=>lockedStore(root,()=>store.putImmutable(name,data)),
     retain:(id:string,until:number)=>lockedStore(root,()=>store.retain(id,until)),
     compareAndSwap:(expected:string|null,id:string)=>lockedStore(root,()=>store.compareAndSwap(expected,id)),
     async current(): Promise<Bundle | undefined> {
     const { manifest } = await pointer.readPointer();
     if (!manifest) return;
-    const release = await readRelease(releaseManifestDigest(manifest)!);
-    const segments: Record<string,Segment> = {};
-    for (const id of new Set(release.assets.map(row => row.segment))) {
-      const data = JSON.parse(await readFile(resolve(id + '.json'),'utf8'));
-      if (digest(data) !== id) throw new Error('Mismatched stored segment.');
-      segments[id] = data;
-    }
-    return { release,segments };
+    return readBundle(releaseManifestDigest(manifest)!);
   } };
 }

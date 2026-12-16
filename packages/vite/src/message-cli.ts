@@ -15,7 +15,7 @@ async function json(file:string|undefined,label:string) {
 
 export async function runMessageCli(args:readonly string[]){
   const {values:v,positionals}=parseArgs({args:[...args],allowPositionals:true,options:{
-    live:{type:'string'},policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
+    job:{type:'string'},live:{type:'string'},policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
     store:{type:'string'},budget:{type:'string'},compare:{type:'string'},receipt:{type:'string'},
     selection:{type:'string'},'retain-until':{type:'string'},'expect-plan':{type:'string'},
     'out-file':{type:'string'},help:{type:'boolean'},
@@ -23,6 +23,8 @@ export async function runMessageCli(args:readonly string[]){
   const command=positionals[0];
   if(v.help || !command){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
+      'deploy|resume --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
+      'status|rollback-plan --store dir --job id (rollback-plan requires --apps)\n'+
       'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
       'build --config file [--registry file] [--out-file new.json]\n'+
       'optimize --apps file --bundle file --budget file [--compare previous.json] [--policies rules.json]\n'+
@@ -52,6 +54,11 @@ export async function runMessageCli(args:readonly string[]){
     }
     return emit(await planMessageRetention(v.store,policy));
   }
+  if(command==='status'||command==='rollback-plan'){
+    if(!v.store||!v.job)throw new Error('Supply --store and --job.');
+    const {deploymentStatus,deploymentRollback}=await import('./message-jobs.js');
+    return emit(command==='status'?await deploymentStatus(v.store,v.job):await deploymentRollback(v.store,v.job,await json(v.apps,'apps')));
+  }
   const apps:App[]=await json(v.apps,'apps');
   const previous:Bundle|undefined=v.compare?await json(v.compare,'compare'):undefined;
   if(command==='optimize'){
@@ -60,6 +67,12 @@ export async function runMessageCli(args:readonly string[]){
     const report=optimizeDelivery(await json(v.bundle,'bundle'),apps,budget,previous);
     if(!report.passed)process.exitCode=1;
     return emit(report);
+  }
+  if(command==='deploy'||command==='resume'){
+    if(!v.store||!expected||v['out-file'])throw new Error('Supply --store and --expect-plan and capture stdout.');
+    const {runDeployment,deploymentStatus}=await import('./message-jobs.js');
+    if(command==='resume')await deploymentStatus(v.store,expected);
+    return emit(await runDeployment(v.store,await json(v.bundle,'bundle'),apps,expected,v.live?{live:await json(v.live,'live')}:{}));
   }
   if(v.live){
     if(command!=='verify')throw new Error('--live requires verify.');

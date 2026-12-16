@@ -97,3 +97,4 @@ export * from './message-optimizer.js';
 export { createMessageFileStore } from './message-store.js';
 export { planMessageRetention, applyMessageRetention, type Protection } from './message-retention.js';
 export * from './message-live.js';
+export {deploymentStatus,deploymentRollback,runDeployment} from './message-jobs.js';

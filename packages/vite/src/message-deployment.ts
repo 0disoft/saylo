@@ -63,7 +63,7 @@ export function planRepartition(before: Bundle, after: Bundle, apps: readonly Ap
   return { ...change, approval:digest(change) };
 }
 
-async function stageBundle(store: SegmentStore, bundle: Bundle) {
+export async function stageBundle(store: SegmentStore, bundle: Bundle) {
   const ids = new Set(bundle.release.assets.map(a => a.segment));
   for (const id of ids) await store.putImmutable(id + '.json', JSON.stringify(bundle.segments[id]));
   await store.putImmutable(bundle.release.root + '.json', JSON.stringify(bundle.release));
