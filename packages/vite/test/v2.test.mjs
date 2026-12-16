@@ -1218,7 +1218,9 @@ test('route projections include adapter selector refs and respect import identit
     const result=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
     assert.deepEqual(result.index.routes[0].bindings.sort(),['shop:hello','shop:pay'],init);
   }
-  for(const call of ['view.t!(', '(view.t as typeof view.t)(', 'view.tParts!(', 'ui!.useMessage!(runtime,']){
+  for(const call of ['view.t!(', '(view.t as typeof view.t)(', 'view.tParts!(', 'ui!.useMessage!(runtime,',
+    'view[`t`](', "view['t' as const](", 'getSnapshot()[`tParts`](', 'ui[`useMessage`](runtime,',
+    'const {[`useMessage`]:useLabel}=ui; useLabel(runtime,']){
     await writeFile(file,prefix+"import * as ui from '@0disoft/saylo-react'; "+
       "view.t(messages.shop.hello,{name:'A'}); "+call+"messages.shop.pay,{amount:2});");
     const output=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});

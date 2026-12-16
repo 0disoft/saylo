@@ -8,14 +8,25 @@ function runtimeCallee(v:unknown) {
     n=node(n.expression);
   return n;
 }
+function propertyName(key:unknown,computed:unknown):string|undefined {
+  if(!computed)return name(key);
+  const literal=runtimeCallee(key);
+  if(literal?.type==='StringLiteral'||literal?.type==='Literal')return name(literal);
+  if(literal?.type==='TemplateLiteral'&&Array.isArray(literal.expressions)&&!literal.expressions.length){
+    const value=nodes(literal.quasis)[0]?.value;
+    if(value&&typeof value==='object'&&'cooked' in value&&typeof value.cooked==='string')return value.cooked;
+  }
+  return undefined;
+}
 function chain(v:unknown,callee=false):string[] {
   const n=callee?runtimeCallee(v):node(v);
   if (!n) return [];
   if (n.type==='Identifier') return [name(n)];
   if (n.type==='MemberExpression'||n.type==='OptionalMemberExpression') {
-    if (n.computed && !['StringLiteral','Literal'].includes(node(n.property)?.type ?? '')) return [];
+    const key=propertyName(n.property,n.computed);
+    if(key===undefined)return [];
     const receiver=chain(n.object,callee);
-    return receiver.length?[...receiver,name(n.property)]:[];
+    return receiver.length?[...receiver,key]:[];
   }
   return [];
 }
@@ -34,8 +45,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
     if (n?.type==='Identifier') {
       declarations.push({id:resolve(n,name(n)),parts,external});
     } else if (n?.type==='ObjectPattern') for(const prop of nodes(n.properties)) {
-      const dynamic=prop.computed && !['StringLiteral','Literal'].includes(node(prop.key)?.type ?? '');
-      declare(prop.value,parts.length && !dynamic ? [...parts,name(prop.key)] : [],external);
+      const key=propertyName(prop.key,prop.computed);
+      declare(prop.value,parts.length && key!==undefined ? [...parts,key] : [],external);
     }
   }
   const expression=(v:unknown,callee=false)=>{
@@ -69,8 +80,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
         const callee=runtimeCallee(n.callee);
         const target=expression(callee,true);
         // A method can still consume a message ref even when its receiver is not a named binding.
-        const method=callee && (callee.type==='MemberExpression'||callee.type==='OptionalMemberExpression') &&
-          (!callee.computed||node(callee.property)?.type==='StringLiteral')?name(callee.property):chain(callee).at(-1);
+        const method=callee && (callee.type==='MemberExpression'||callee.type==='OptionalMemberExpression')
+          ?propertyName(callee.property,callee.computed):chain(callee).at(-1);
         accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:path.join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
