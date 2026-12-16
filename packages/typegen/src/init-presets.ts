@@ -51,6 +51,11 @@ export const initPresets = {
       'For your application, use createAppI18n from src/saylo/i18n.ts and app.use(createPlugin(store)) from src/saylo/vue.ts; dispose when the app unmounts.',
     ],
   },
+  svelte: {
+    config:'vite', adapter:'svelte', includeStore:false, bilingual:false,
+    validate(dependencies){if(!dependencies.svelte)throw new Error('Expected Svelte in dependencies.');},
+    files:()=>({}),steps:[]
+  },
   sveltekit: {
     config: 'vite', adapter: 'svelte', includeStore: false, bilingual: true,
     validate(dependencies, root) {

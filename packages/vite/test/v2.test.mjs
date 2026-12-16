@@ -475,7 +475,9 @@ test('project migration keeps duplicate basenames and nested imports',async t=>{
   for(const sub of ['a','b'])await write('src/'+sub+'/page.ts',"const messages=0; i18n.t('shop:pay')");
   const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
   const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'migrate','v2','--project','--project-id',projectId,...args],{cwd,encoding:'utf8'}));
-  const {planId}=run('--preview');
+  await write('routes.json',JSON.stringify({'/':['src/a/page.ts','src/b/page.ts']}));
+  const {planId,routes}=run('--preview','--compare-routes','routes.json');
+  assert.deepEqual(routes['/'],{before:['shop:pay'],after:['shop:pay'],matched:true});
   run('--apply','--expect-plan',planId);
   for(const sub of ['a','b'])assert.match(await readFile(path.join(cwd,'saylo-v2/src/'+sub+'/page.ts'),'utf8'),/messages as _messages .*\.\.\/\.\.\/messages.mjs/);
   assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);

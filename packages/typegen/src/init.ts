@@ -6,6 +6,7 @@ import { resolveProjectConfig } from './config.js';
 import { initFrameworks, initPresets, type InitFramework, type InitPreset } from './init-presets.js';
 import { astroConfig } from './init-astro.js';
 import { connectVite } from './init-vite.js';
+import {v2Starter} from './init-v2.js';
 import { renderTypes } from './render.js';
 
 export const initFrameworkError = `init framework must be ${initFrameworks.slice(0, -1).join(', ')} or ${initFrameworks.at(-1)}.`;
@@ -13,7 +14,7 @@ export function isInitFramework(value: string): value is InitFramework {
   return initFrameworks.some(framework => framework === value);
 }
 
-export interface InitOptions { readonly framework?: InitFramework }
+export interface InitOptions { readonly v2?:boolean; readonly framework?: InitFramework }
 
 export interface InitChange { readonly file: string; readonly before: string | null; readonly after: string }
 export interface InitPlan {
@@ -37,6 +38,7 @@ export function readInitFile(root: string, file: string): string | null {
 export function planInit(directory: string, baseLocale = 'en', options: InitOptions = {}): InitPlan {
   const framework = options.framework ?? 'vite';
   if (!isInitFramework(framework)) throw new TypeError(initFrameworkError);
+  if(framework==='svelte'&&!options.v2)throw new Error('Use --v2 for standalone Svelte.');
   const root = realpathSync(directory);
   const base = resolveProjectConfig({ localesDir: 'locales', baseLocale }, root).baseLocale;
   const packageSource = readInitFile(root, 'package.json');
@@ -72,6 +74,11 @@ export function planInit(directory: string, baseLocale = 'en', options: InitOpti
   const catalog = JSON.stringify({ greeting: preset.bilingual && base.split('-')[0] === 'ko'
     ? '안녕하세요 {name}' : 'Hello {name}' }, null, 2) + '\n';
   const parsed = parseCatalog(catalog, { locale: base, namespace: 'saylo' });
+  if(options.v2){
+    if(astro)throw new Error('Use the Astro content preset without --v2.');
+    add('locales/'+base+'/saylo.json',catalog);
+    v2Starter(root,parsed,readInitFile(root,'saylo.registry.json'),add,preset.adapter);
+  }else{
   add('saylo.config.json', JSON.stringify({ format: 'saylo-project/v1', localesDir: 'locales', baseLocale: base,
     timeZone: 'UTC', typegen: { outFile: 'src/saylo/generated.d.ts' } }, null, 2) + '\n');
   add(`locales/${base}/saylo.json`, catalog);
@@ -106,6 +113,7 @@ export function createAppI18n(locale = initialLocale) {
   return { store, dispose };
 }
 `);
+  }
   const config = astro ? astroConfig(viteFile, viteSource) : { after: connectVite(viteSource!) };
   if ('blocked' in config && config.blocked) return { root, changes, guards, blocked: true, nextSteps: config.blocked };
   const patched = config.after;
@@ -120,7 +128,7 @@ export function createAppI18n(locale = initialLocale) {
   return { root, changes, guards, nextSteps: [
     `${install} @0disoft/saylo-core@latest${adapter === undefined ? '' : ` @0disoft/saylo-${adapter}@latest`}`,
     `${install} -D @0disoft/saylo-vite@latest @0disoft/saylo-typegen@latest`,
-    ...preset.steps,
+    ...(options.v2?['Open /saylo.html and edit locales/'+base+'/saylo.json. Import createAppI18n from src/saylo/i18n.ts and dispose on unmount.']:preset.steps),
     'Run your existing dev/build commands. No route, provider, URL, or SEO code was rewritten.',
   ] };
 }

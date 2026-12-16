@@ -3,6 +3,9 @@ import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, open, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
+import {messageFacts} from './message-facts.js';
+import {sourceTrees} from './auto-key-sources.js';
+import {node,visit} from './auto-key-ast.js';
 import { digest } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from './v2.js';
 import { checkTemplate, convert, type Diagnostic } from './message-migration.js';
@@ -20,9 +23,28 @@ async function collect(root:string, prefix='', dirs:string[]=[]):Promise<string[
   return files.sort();
 }
 
+function compareReferences(file:string,before:string,after:string,binding:string){
+  const accepts=(callee:string)=>[binding,binding+'.t',binding+'.tParts'].includes(callee);
+  const source=messageFacts(sourceTrees(before,file)).accesses.filter(a=>accepts(a.callee));
+  const trees=sourceTrees(after,file);
+  const result=messageFacts(trees);
+  const roots=new Set(result.imports.filter(i=>i.importing&&i.original==='messages'&&i.spec.endsWith('messages.mjs')).map(i=>i.id));
+  const converted=new Map<number,string>();
+  for(const tree of trees)visit(tree.root,n=>{
+    if(!['CallExpression','OptionalCallExpression'].includes(n.type)||!Array.isArray(n.arguments))return;
+    const arg=node(n.arguments[0]),group=node(arg?.object),root=node(group?.object);
+    const ns=node(group?.property),id=node(arg?.property);
+    if(root?.type==='Identifier'&&roots.has(String(root.name))&&ns?.type==='StringLiteral'&&id?.type==='StringLiteral')
+      converted.set(tree.offsetAt(Number(n.start)),String(ns.value)+':'+String(id.value));
+  });
+  const prior=source.map(a=>a.key??null);
+  const next=result.accesses.filter(a=>accepts(a.callee)).map(a=>converted.get(a.offset)??null);
+  return {before:prior,after:next,matched:!prior.includes(null)&&digest(prior)===digest(next)};
+}
+
 export async function runMigrationV2(args: string[]) {
   const { values: v } = parseArgs({ args, options: {
-    templates:{type:'boolean'},project: { type:'boolean' }, 'verify-consumer': { type:'boolean' },
+    'compare-routes':{type:'string'},templates:{type:'boolean'},project: { type:'boolean' }, 'verify-consumer': { type:'boolean' },
     config: { type: 'string' }, 'project-id': { type: 'string' }, out: { type: 'string' },
     source: { type: 'string', multiple: true }, binding: { type: 'string' },
     check: { type: 'boolean' }, preview: { type: 'boolean' }, apply: { type: 'boolean' },
@@ -70,6 +92,7 @@ export async function runMigrationV2(args: string[]) {
   for (const [hash,data] of Object.entries(app.bundle.segments)) files.set(hash + '.json',JSON.stringify(data));
   const diagnostics:Diagnostic[]=[];
   const manual: string[] = [];
+  const comparisons=new Map<string,ReturnType<typeof compareReferences>>();
   const inputs:string[]=[];
   for(const item of v.source ?? (v.project ? ['src'] : [])) {
     const info=await lstat(item);
@@ -86,7 +109,15 @@ export async function runMigrationV2(args: string[]) {
     if (name === 'messages.d.mts') throw new Error('Reserved output.');
     if (!/\.(?:[cm]?[jt]sx?|astro|svelte|vue)$/.test(name) || files.has(name)) throw new Error('Unsupported or duplicate source: ' + input);
     let output;
-    try{output=convert(input,await readFile(input,'utf8'),new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel,v.templates);}
+    try{
+      const text=await readFile(input,'utf8');
+      output=convert(input,text,new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel,v.templates);
+      if(v['compare-routes']){
+        const comparison=compareReferences(input,text,output.text,v.binding??'i18n');
+        comparisons.set(path.resolve(input),comparison);
+        if(!comparison.matched)manual.push(input+': reference comparison failed');
+      }
+    }
     catch(error){
       if(!v.templates)throw error;
       diagnostics.push({file:input,line:1,column:1,expression:String(error),code:'UNSUPPORTED_EXPRESSION'});
@@ -97,6 +128,22 @@ export async function runMigrationV2(args: string[]) {
     diagnostics.push(...output.manual.slice(output.diagnostics?.length??0).map(expression=>({file:input,code:'AMBIGUOUS_TEMPLATE_SCOPE',line:1,column:1,expression})));
     manual.push(...output.manual);
     files.set(name,output.text);
+  }
+  const routes:Record<string,{before:string[];after:string[];matched:boolean}>=Object.create(null);
+  if(v['compare-routes']){
+    const routeFiles=JSON.parse(await readFile(v['compare-routes'],'utf8'));
+    if(!routeFiles||typeof routeFiles!=='object'||Array.isArray(routeFiles)||!Object.keys(routeFiles).length)
+      throw new Error('Expected route to source file lists.');
+    for(const [route,list] of Object.entries(routeFiles)){
+      if(!Array.isArray(list)||!list.length)throw new Error('Expected route source files.');
+      const entries=list.map(file=>{
+        const pair=typeof file==='string'?comparisons.get(path.resolve(file)):undefined;
+        if(!pair)throw new Error('Missing migration input for '+route);
+        return pair;
+      });
+      const keys=(side:'before'|'after')=>[...new Set(entries.flatMap(item=>item[side].filter((k):k is string=>k!==null)))].sort();
+      routes[route]={before:keys('before'),after:keys('after'),matched:entries.every(item=>item.matched)};
+    }
   }
   const hashes = Object.fromEntries([...files].map(([name,body]) => [name,digest(body)]));
   const planId = digest(hashes);
@@ -130,6 +177,6 @@ export async function runMigrationV2(args: string[]) {
       throw error;
     }
   }
-  console.log(JSON.stringify({ planId, manual, diagnostics, reviewed: app.reviewed, files: [...files.keys()] }));
+  console.log(JSON.stringify({ planId, manual, diagnostics,...(v['compare-routes']?{routes,typesDigest:digest(app.bindings.types),contract:digest(app.contract)}:{}), reviewed: app.reviewed, files: [...files.keys()] }));
   if (manual.length) process.exitCode = 1;
 }

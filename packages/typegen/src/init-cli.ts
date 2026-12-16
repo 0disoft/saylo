@@ -6,7 +6,7 @@ import { initFrameworkError, isInitFramework, planInit } from './init.js';
 import { applyInit } from './init-write.js';
 import { InitApplyError } from './init-error.js';
 
-const help = `Usage: saylo init [--framework ${initFrameworks.join('|')}] [--base-locale en] [--dry-run | --apply] [--json]
+const help = `Usage: saylo init [--v2] [--preview] [--framework ${initFrameworks.join('|')}] [--base-locale en] [--dry-run | --apply] [--json]
 
 Preview by default. --apply creates catalogs, types, a per-owner store factory,
 and connects a static ESM Vite config. Existing integration files are never replaced.
@@ -25,15 +25,15 @@ Install @0disoft/saylo-typegen@latest for stable 0.1.0.`;
 
 export async function runInit(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: {
-    'base-locale': { type: 'string' }, 'dry-run': { type: 'boolean' }, apply: { type: 'boolean' },
+    v2:{type:'boolean'},preview:{type:'boolean'},'base-locale': { type: 'string' }, 'dry-run': { type: 'boolean' }, apply: { type: 'boolean' },
     framework: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(help); return; }
-  if (values.apply && values['dry-run']) throw new CatalogUsageError('Choose --dry-run or --apply, not both.');
+  if (values.apply && (values.preview||values['dry-run'])) throw new CatalogUsageError('Choose --dry-run or --apply, not both.');
   if (values.framework !== undefined && !isInitFramework(values.framework))
     throw new CatalogUsageError(initFrameworkError);
   const plan = planInit(process.cwd(), values['base-locale'],
-    values.framework === undefined ? {} : { framework: values.framework });
+    {v2:!!values.v2,...(values.framework === undefined ? {} : { framework: values.framework })});
   const cancellation = values.apply ? createCliCancellation() : undefined;
   try {
     const writtenFiles = values.apply ? await applyInit(plan, cancellation!.signal) : [];

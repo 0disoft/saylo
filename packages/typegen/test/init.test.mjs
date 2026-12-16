@@ -363,3 +363,32 @@ const app = createAppI18n(); document.body.textContent = app.store.getSnapshot()
   assert.equal(second.store.getSnapshot().t('saylo:greeting', { name: 'Second' }), 'Hello Second');
   second.dispose();
 });
+
+test('v2 init previews, applies, typechecks and builds real virtual bindings',async t=>{
+  const f=await fixture(t);
+  const before=await f.snapshot();
+  const preview=f.run(['--v2','--preview','--json']);
+  assert.equal(preview.status,0,preview.stderr);
+  assert.deepEqual(await f.snapshot(),before);
+  const applied=f.run(['--v2','--apply','--json']);
+  assert.equal(applied.status,0,applied.stderr);
+  assert.deepEqual(planInit(f.root,'en',{v2:true}).changes,[]);
+  await writeFile(path.join(f.root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'ESNext',moduleResolution:'Bundler',target:'ES2022',strict:true,noEmit:true},include:['src']}));
+  const check=spawnSync(process.execPath,[path.join(repository,'node_modules/typescript/bin/tsc'),'-p',f.root],{encoding:'utf8'});
+  assert.equal(check.status,0,check.stdout+check.stderr);
+  const result=await build({root:f.root,logLevel:'silent',build:{write:false,rollupOptions:{input:path.join(f.root,'saylo.html')}}});
+  assert.ok(result.output.some(row=>row.fileName==='saylo/release.json'));
+});
+
+test('v2 framework presets generate matching typed selector adapters',async t=>{
+  for(const framework of ['react','vue','svelte']){
+    const f=await fixture(t);
+    await writeFile(path.join(f.root,'package.json'),JSON.stringify({type:'module',dependencies:{vite:'8',react:'19','react-dom':'19',vue:'3','@vitejs/plugin-vue':'6',svelte:'5'}}));
+    await applyInit(planInit(f.root,'en',{v2:true,framework}));
+    const adapter=await readFile(path.join(f.root,'src/saylo/adapter.ts'),'utf8');
+    assert.ok(adapter.includes('@0disoft/saylo-'+framework));
+    await writeFile(path.join(f.root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'ESNext',moduleResolution:'Bundler',target:'ES2022',strict:true,noEmit:true},include:['src']}));
+    const check=spawnSync(process.execPath,[path.join(repository,'node_modules/typescript/bin/tsc'),'-p',f.root],{encoding:'utf8'});
+    assert.equal(check.status,0,check.stdout+check.stderr);
+  }
+});
