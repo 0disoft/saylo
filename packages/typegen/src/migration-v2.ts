@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { parse } from '@babel/parser';
+import {messageFacts} from './message-facts.js';
+import {sourceTrees} from './auto-key-sources.js';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,34 +21,16 @@ function convert(file: string, source: string, refs: ReadonlySet<string>, bindin
   let local='messages';
   while (source.includes(local)) local='_'+local;
 
-  const tree = parse(source, { sourceType: 'module', plugins: ['typescript', ...(file.endsWith('.ts') ? [] : ['jsx' as const])] });
-  const changes: { start: number; end: number; text: string }[] = [];
-  const manual: string[] = [];
-  function walk(node: unknown) {
-    if (!node || typeof node !== 'object') return;
-    if ('type' in node && (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') && 'callee' in node && 'arguments' in node) {
-      const callee = node.callee;
-      if (callee && typeof callee === 'object' && 'start' in callee && 'end' in callee && Array.isArray(node.arguments)) {
-        const name = source.slice(Number(callee.start), Number(callee.end));
-        if (name === binding || name.replaceAll('?.','.') === binding + '.t' || name.replaceAll('?.','.') === binding + '.tParts') {
-          const arg = node.arguments[0];
-          if (arg?.type !== 'StringLiteral' || !refs.has(arg.value)) manual.push(file + ':' + callee.start);
-          else changes.push({ start: arg.start, end: arg.end,
-            text: local + arg.value.split(':').map((v: string) => '[' + JSON.stringify(v) + ']').join('') });
-        }
-      }
-    }
-    for (const child of Object.values(node)) walk(child);
+  const {accesses,shadows}=messageFacts(sourceTrees(source,file));
+  const changes:{start:number;end:number;text:string}[]=[];
+  const manual:string[]=[];
+  if(shadows.has(binding))manual.push(file+': shadowed '+binding);
+  for(const {callee,key,start,end,offset} of accesses){
+    if(![binding,binding+'.t',binding+'.tParts'].includes(callee))continue;
+    if(!key||!refs.has(key))manual.push(file+':'+offset);
+    else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});
   }
-  function checkBindings(value:unknown) {
-    if (!value || typeof value !== 'object') return;
-    if ('params' in value && Array.isArray(value.params) && value.params.some(p=>p.name===binding))
-      manual.push(file+': shadowed '+binding);
-    for(const child of Object.values(value)) checkBindings(child);
-  }
-  checkBindings(tree.program);
-  walk(tree.program);
-  for (const change of changes.reverse()) source = source.slice(0,change.start) + change.text + source.slice(change.end);
+  for (const change of changes.sort((a,b)=>b.start-a.start)) source = source.slice(0,change.start) + change.text + source.slice(change.end);
   return { text: (changes.length ? "import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';\n" : '') + source, manual };
 }
 

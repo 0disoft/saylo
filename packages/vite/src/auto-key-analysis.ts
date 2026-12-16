@@ -1,3 +1,4 @@
+import {messageFacts} from '@0disoft/saylo-typegen/v2';
 import { node, visit } from './auto-key-ast.js';
 import type { SourceNode, SourceTree } from './auto-key-ast.js';
 import { sourceTrees } from './auto-key-sources.js';
@@ -11,6 +12,7 @@ export type SourceRegistrationDeclaration = { readonly offset: number } & (
   { readonly code: 'DYNAMIC_DECLARATION' | 'INVALID_DECLARATION_KEY'; readonly message: string }
 );
 export interface SourceFacts {
+  messages?:ReturnType<typeof messageFacts>;
   readonly file: string;
   readonly edges: [string, string][];
   readonly seeds: string[];
@@ -119,6 +121,7 @@ export function analyzeSource(source: string, file: string, collectRegistration 
     ...(collectDependencies ? { dependencies: [] } : {}) };
   const bindings = new WeakSet<SourceNode>();
   const trees = sourceTrees(source, file), namespaces = new Map<string, string>();
+  if(collectDependencies)facts.messages=messageFacts(trees);
   const collect = collectRegistration && /\.[cm]?[jt]sx?$/.test(file);
   for (const tree of trees) for (const offset of tree.opaqueScripts ?? []) facts.opaqueScripts.push(offset);
   // Imports are hoisted: an earlier use must also recognize a later declaration.

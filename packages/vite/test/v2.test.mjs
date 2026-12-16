@@ -546,3 +546,12 @@ test('bounded batch projections isolate cached results and scoped modules omit u
   assert.deepEqual(module.contract.slots,app.client.routes['/']);
   assert.throws(()=>api.scopedBindings(f,['shop:bad']));
 });
+
+test('shared source facts retain optional access locations and destructured shadowing',async()=>{
+  const {messageFacts,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
+  const source="const run=({i18n})=>i18n?.t('shop:pay')";
+  const facts=messageFacts(sourceTrees(source,'a.ts'));
+  assert.ok(facts.shadows.has('i18n'));
+  assert.equal(facts.accesses[0].callee,'i18n.t');
+  assert.equal(source.slice(facts.accesses[0].start,facts.accesses[0].end),"'shop:pay'");
+});

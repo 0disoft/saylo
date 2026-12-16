@@ -139,8 +139,7 @@ export async function explainRouteCatalogScope(options: KeyUsageOptions, entries
 }
 
 /** Only module-mode facts are retained. Always resolve imports and scopes again. */
-export function createRouteAnalysisSession() {
-  const cache = new KeySourceCache();
+export function createRouteAnalysisSession(cache = new KeySourceCache()) {
   let busy = false;
   return {
     async inspect(options: RouteCatalogAnalysisOptions) {

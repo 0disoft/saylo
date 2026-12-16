@@ -96,3 +96,8 @@ export function replaceGeneration(registry: MessageRegistryV2, key: string): Mes
   const retired = planMessageRegistry(registry.projectId,keys.filter(k => k !== key),prior,new Map(),new Set([key]));
   return { ...planMessageRegistry(registry.projectId,keys,retired), format:registry.format };
 }
+export * from './auto-key-ast.js';
+export * from './auto-key-sources.js';
+export * from './auto-key-astro.js';
+export * from './auto-key-svelte.js';
+export * from './message-facts.js';
