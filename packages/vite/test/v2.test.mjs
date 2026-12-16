@@ -1148,6 +1148,27 @@ test('migration never matches a translator by a truncated receiver suffix',async
   assert.deepEqual(facts.calls[0].parts,['messages','shop','hello']);
 });
 
+test('explicit CommonJS migrations execute with the generated ESM bindings',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'saylo-commonjs-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  await mkdir(path.join(cwd,'locales/en'),{recursive:true});
+  await writeFile(path.join(cwd,'saylo.config.json'),'{"localesDir":"locales","baseLocale":"en"}');
+  await writeFile(path.join(cwd,'locales/en/shop.json'),'{"pay":"Pay"}');
+  const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
+  const files=['app.cjs','app.cts'];
+  for(const file of files)await writeFile(path.join(cwd,file),
+    '"use strict"; const messages=0; const i18n=require("./i18n.cjs"); console.log(i18n.t("shop:pay"));');
+  await writeFile(path.join(cwd,'i18n.cjs'),'exports.t=ref=>ref.messageId;');
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'migrate','v2','--project-id',projectId,
+    ...[...files,'i18n.cjs'].flatMap(file=>['--source',file]),...args],{cwd,encoding:'utf8'}));
+  const {planId}=run('--preview');
+  run('--apply','--expect-plan',planId);
+  const out=path.join(cwd,'saylo-v2');
+  const {entries}=JSON.parse(await readFile(path.join(out,'registry.json'),'utf8'));
+  const expected=entries.find(entry=>entry.key==='shop:pay').messageId;
+  for(const file of files)assert.equal(execFileSync(process.execPath,[file],{cwd:out,encoding:'utf8'}).trim(),expected);
+});
+
 test('migration preserves the module specifier across JS and TS parsing',async()=>{
   const {migrateMessageSource,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
   for(const file of ['app.js','app.ts'])for(const spec of ["./team's/messages.mjs","./a\\test/messages.mjs"]){

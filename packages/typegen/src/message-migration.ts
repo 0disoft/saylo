@@ -101,7 +101,10 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
     const last=Array.isArray(directives)?node(directives.at(-1)):undefined;
     const end=Number(last?.end??node(program?.interpreter)?.end??0);
     const specifier=/['\\\r\n]/.test(modulePath)?JSON.stringify(modulePath):"'"+modulePath+"'";
-    const statement="import { messages"+(local==='messages'?'':' as '+local)+" } from "+specifier+";";
+    const annotation=file.endsWith('.cts')?': typeof import('+specifier+').messages':'';
+    const statement=/\.c[jt]s$/.test(file)
+      ? 'const '+local+annotation+' = require('+specifier+').messages;'
+      : "import { messages"+(local==='messages'?'':' as '+local)+" } from "+specifier+";";
     const newline=source.includes('\r\n')?'\r\n':'\n';
     const rest=source.slice(end);
     source=source.slice(0,end)+(end?newline:'')+statement+(rest.startsWith(newline)?'':newline)+rest;
