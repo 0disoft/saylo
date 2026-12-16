@@ -1,3 +1,4 @@
+import {messageSelection,subscribeMessages,type MessageReader,type MessageRef,type Call} from '@0disoft/saylo-core/v2';
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import type { Schema, Store, StoreSnapshot } from '@0disoft/saylo-core';
@@ -83,4 +84,10 @@ export function createSayloReact<S extends Schema = Schema>(): SayloReactBinding
 
 export function useMessageSnapshot(runtime: Pick<import('@0disoft/saylo-core/v2').MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>) {
   return useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getServerSnapshot);
+}
+
+export function useMessage<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
+  const selection=messageSelection(runtime,ref,...args);
+  const subscribe=useMemo(()=> (notify:()=>void)=>subscribeMessages(runtime,[ref],notify),[runtime,ref]);
+  return useSyncExternalStore(subscribe,selection.getSnapshot,selection.getServerSnapshot);
 }

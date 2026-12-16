@@ -783,3 +783,23 @@ test('sparse metadata patches round-trip removals, reject stale parents and corr
   assert.throws(()=>applyMessagePatch(a.bundle,{...p,nextRoot:'bad'}),/root/);
   assert.deepEqual(applyMessagePatch(b.bundle,messagePatch(b.bundle,a.bundle)),a.bundle);
 });
+
+test('message subscribers ignore unrelated locales and react to changes and disposal',async()=>{
+  const {messageSelection,createLiveMessages}=await import('@0disoft/saylo-core/v2');
+  const a=fixture(),b=fixture('Hey {name}');
+  const live=createLiveMessages({source:bundleSource(a.bundle),contract:a.contract,locale:'en'});
+  await live.prepare([a.hello,a.pay]);
+  const selection=messageSelection(live,a.hello,{name:'A'});
+  let changes=0;
+  const stop=selection.subscribe(()=>changes++);
+  const fr=parseCatalog('{"hello":"Salut {name}","pay":"{amount, number}"}',{locale:'fr',namespace:'shop'});
+  await live.update(compileMessages(registry,'en',[a.catalogs[0],fr]).bundle);
+  assert.equal(changes,0);
+  await live.update(b.bundle);
+  assert.equal(changes,1);
+  assert.equal(selection.getSnapshot(),'Hey A');
+  stop();
+  await live.update(a.bundle);
+  assert.equal(changes,1);
+  live.dispose();
+});

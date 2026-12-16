@@ -1,3 +1,4 @@
+import {messageSelection,type MessageReader,type MessageRef,type Call} from '@0disoft/saylo-core/v2';
 import { getContext, setContext } from 'svelte';
 import { derived, readable } from 'svelte/store';
 import type { Readable } from 'svelte/store';
@@ -129,5 +130,14 @@ export function messageStore(runtime: Pick<import('@0disoft/saylo-core/v2').Mess
   return readable(runtime.getSnapshot(), set => {
     set(runtime.getSnapshot());
     return runtime.subscribe(() => set(runtime.getSnapshot()));
+  });
+}
+
+export function selectMessage<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
+  const selection=messageSelection(runtime,ref,...args);
+  return readable(selection.getSnapshot(),set=>{
+    const update=()=>set(selection.getSnapshot());
+    update();
+    return selection.subscribe(update);
   });
 }

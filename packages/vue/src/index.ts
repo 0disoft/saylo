@@ -1,3 +1,4 @@
+import {subscribeMessages,type MessageReader,type MessageRef,type Call} from '@0disoft/saylo-core/v2';
 import { computed, getCurrentInstance, inject, onMounted, onScopeDispose, provide, shallowReadonly, shallowRef } from 'vue';
 import type { App, ComputedRef, InjectionKey, ObjectPlugin, ShallowRef } from 'vue';
 import type { Schema, Store, StoreSnapshot } from '@0disoft/saylo-core';
@@ -121,4 +122,10 @@ export function useMessageSnapshot(runtime: Pick<import('@0disoft/saylo-core/v2'
   const value = shallowRef(runtime.getSnapshot());
   onScopeDispose(runtime.subscribe(() => { value.value = runtime.getSnapshot(); }));
   return shallowReadonly(value);
+}
+
+export function useMessage<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
+  const generation=shallowRef(0);
+  onScopeDispose(subscribeMessages(runtime,[ref],()=>{generation.value++;}));
+  return computed(()=>{void generation.value;return runtime.getSnapshot().t(ref,...args);});
 }

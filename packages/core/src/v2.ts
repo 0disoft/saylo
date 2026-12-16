@@ -210,7 +210,7 @@ export function compileMessages(registry: MessageRegistryV2, baseLocale: string,
     bundle: { release: sealRelease(registry.projectId, baseLocale, rows), segments } });
 }
 
-type Call<A extends Record<string,unknown>> = keyof A extends never ? [] : [args: NoInfer<A>];
+export type Call<A extends Record<string,unknown>> = keyof A extends never ? [] : [args: NoInfer<A>];
 export interface MessageSnapshot {
   readonly locale: string;
   readonly coverage: readonly string[];
@@ -342,6 +342,18 @@ export function createMessageRuntime(options: MessageOptions) {
       },
       boot: () => ({ format: 'saylo-boot-v3', root, contract: contractId, timeZone, locale, coverage, records }),
     };
+    const meanings=new Map<string,string>();
+    fingerprints.set(value,ref=>{
+      const slot=slotOf(ref,projectId);
+      if(!renderers.has(slot))return 'absent';
+      const hit=meanings.get(slot);
+      if(hit)return hit;
+      const {base,selected}=needed(slot,locale);
+      const meaning=(row:Asset)=>messageMeaning(slot,row.locale,unpack(row).messages[slot]!);
+      const result=digest([locale,timeZone,value.resolution(ref),meaning(base),selected===base?null:meaning(selected)]);
+      meanings.set(slot,result);
+      return result;
+    });
     return Object.freeze(value);
   }
   const boot = options.boot;
@@ -526,4 +538,28 @@ export function applyMessagePatch(previous:Bundle,patch:MessageReleasePatch){
   const release=sealRelease(projectId,baseLocale,[...rows.values()]);
   check(release.root===patch.nextRoot,'patch root');
   return applyMessageDelta(previous,{parent:patch.parentRoot,release,segments:patch.segments});
+}
+
+export type MessageReader=Pick<MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>;
+const fingerprints=new WeakMap<MessageSnapshot,(ref:MessageRef)=>string>();
+export function subscribeMessages(runtime:MessageReader,refs:readonly MessageRef[],listener:()=>void){
+  const scope=[...refs];
+  function signatures(){
+    const snapshot=runtime.getSnapshot(),fingerprint=fingerprints.get(snapshot);
+    return fingerprint?scope.map(fingerprint):[snapshot];
+  }
+  let previous=signatures();
+  return runtime.subscribe(()=>{
+    const next=signatures();
+    if(next.length===previous.length&&next.every((item,i)=>item===previous[i]))return;
+    previous=next;
+    listener();
+  });
+}
+export function messageSelection<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
+  return {
+    subscribe:(listener:()=>void)=>subscribeMessages(runtime,[ref],listener),
+    getSnapshot:()=>runtime.getSnapshot().t(ref,...args),
+    getServerSnapshot:()=>runtime.getServerSnapshot().t(ref,...args)
+  };
 }
