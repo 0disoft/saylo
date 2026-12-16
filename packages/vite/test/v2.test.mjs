@@ -1473,3 +1473,26 @@ test('emitted delivery budget counts projected files once and compares cache con
   assert.equal(again.report.before.rows[0].warmBytes,0);
   await assert.rejects(api.buildRouteAssets(f,{...options,budget:{maxRequests:2}}),/exceeds/);
 });
+
+test('message index shares subscriptions, deduplicates multiple changed slots and releases the last listener',async()=>{
+  const {subscribeMessages}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),r=runtime(f);
+  await r.prepare([f.hello,f.pay]);
+  let reads=0,count=0,events=0;
+  const reader={...r,getSnapshot(){reads++;return r.getSnapshot();},subscribe(fn){
+    count++;const stop=r.subscribe(fn);return ()=>{stop();count--;};
+  }};
+  const stops=Array.from({length:10000},()=>subscribeMessages(reader,[f.pay],()=>events++));
+  const stop=subscribeMessages(reader,[f.pay,f.hello],()=>events++);
+  assert.equal(count,1);
+  reads=0;
+  await r.prepare([f.pay]);
+  assert.equal(events,1);
+  assert.ok(reads<10);
+  for(const off of stops)off();
+  await r.prepare([f.hello]);
+  assert.equal(events,2);
+  stop();stop();
+  assert.equal(count,0);
+  r.dispose();
+});

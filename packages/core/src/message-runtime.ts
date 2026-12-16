@@ -92,6 +92,7 @@ export function createMessageRuntime(options: MessageOptions) {
     const renderers = new Map<string, ReturnType<typeof createTranslator>>();
     const groups = new Map<string,{ bases:Record<string,ParsedMessage>; translations:Record<string,ParsedMessage> }>();
     const used = new Set<string>();
+    const versions=new Map<string,string>();
     const unpack = (row: Asset) => {
       const address = addressOf(row.slot,row.locale);
       used.add(address);
@@ -99,6 +100,7 @@ export function createMessageRuntime(options: MessageOptions) {
     };
     for (const slot of slots) {
       const { base, selected } = needed(slot,locale);
+      versions.set(slot,JSON.stringify([locale,timeZone,base.digest,selected.digest,selected.locale,!!selected.approval,!!policies[slot]?.[locale]]));
       const catalog = unpack(base);
       check(messageAbi(catalog.messages[slot]!) === slot.slice(65), 'message ABI');
       const group = groups.get(selected.locale) ?? { bases:Object.create(null), translations:Object.create(null) };
@@ -142,6 +144,7 @@ export function createMessageRuntime(options: MessageOptions) {
       boot: () => ({ format: 'saylo-boot-v3', root, contract: contractId, timeZone, locale, coverage, records }),
     };
     const meanings=new Map<string,string>();
+    slotVersions.set(value,versions);
     fingerprints.set(value,ref=>{
       const slot=slotOf(ref,projectId);
       if(!renderers.has(slot))return 'absent';
@@ -251,6 +254,32 @@ export function createLiveMessages(options:MessageOptions) {
 
 export type MessageReader=Pick<MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>;
 const fingerprints=new WeakMap<MessageSnapshot,(ref:MessageRef)=>string>();
+const slotVersions=new WeakMap<MessageSnapshot,ReadonlyMap<string,string>>();
+type Listener=()=>void;
+interface SubscriptionIndex {
+  slots:Map<string,Set<Listener>>;
+  stop:Listener;
+}
+const subscriptions=new WeakMap<MessageReader,SubscriptionIndex>();
+function indexFor(runtime:MessageReader,initial:ReadonlyMap<string,string>){
+  const found=subscriptions.get(runtime);
+  if(found)return found;
+  const slots=new Map<string,Set<Listener>>();
+  let previous:ReadonlyMap<string,string>|undefined=initial;
+  const stop=runtime.subscribe(()=>{
+    const next=slotVersions.get(runtime.getSnapshot());
+    const pending=new Set<Listener>();
+    for(const [slot,entries] of slots){
+      if(previous&&next&&previous.get(slot)===next.get(slot))continue;
+      for(const entry of entries)pending.add(entry);
+    }
+    previous=next;
+    for(const notify of pending)notify();
+  });
+  const index={slots,stop};
+  subscriptions.set(runtime,index);
+  return index;
+}
 export function subscribeMessages(runtime:MessageReader,refs:readonly MessageRef[],listener:()=>void){
   const scope=[...refs];
   function signatures(){
@@ -258,12 +287,32 @@ export function subscribeMessages(runtime:MessageReader,refs:readonly MessageRef
     return fingerprint?scope.map(fingerprint):[snapshot];
   }
   let previous=signatures();
-  return runtime.subscribe(()=>{
+  const notify=()=>{
     const next=signatures();
     if(next.length===previous.length&&next.every((item,i)=>item===previous[i]))return;
     previous=next;
     listener();
-  });
+  };
+  const versions=slotVersions.get(runtime.getSnapshot());
+  if(!versions||!scope.length)return runtime.subscribe(notify);
+  const keys=new Set(scope.map(ref=>slotOf(ref,ref.projectId)));
+  const index=indexFor(runtime,versions);
+  for(const key of keys){
+    const group=index.slots.get(key)??new Set<Listener>();
+    group.add(notify);
+    index.slots.set(key,group);
+  }
+  let active=true;
+  return ()=>{
+    if(!active)return;
+    active=false;
+    for(const key of keys){
+      const group=index.slots.get(key)!;
+      group.delete(notify);
+      if(!group.size)index.slots.delete(key);
+    }
+    if(!index.slots.size){subscriptions.delete(runtime);index.stop();}
+  };
 }
 export function messageSelection<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
   return {
