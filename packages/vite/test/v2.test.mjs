@@ -509,3 +509,26 @@ test('delivery includes actual policy fallback and rejects unavailable approvals
   budget.policies[slot]['fr-CA'].approvedOnly=true;
   assert.throws(()=>api.optimizeDelivery(f.bundle,[app],budget),/eligible/);
 });
+
+test('a foreground navigation keeps a shared load alive after prefetch cancellation',async()=>{
+  const {createMessageSession}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(), physical=bundleSource(f.bundle), gate=Promise.withResolvers();
+  let requests=0;
+  const source={...physical,async load(id,signal){
+    requests++;
+    if(requests>1)await gate.promise;
+    signal.throwIfAborted();
+    return physical.load(id,signal);
+  }};
+  const session=await createMessageSession({route:'/',locale:'en',resolve:async()=>({contract:f.contract,refs:[f.hello],source})});
+  const controller=new AbortController();
+  const background=session.prefetch('/','fr',controller.signal);
+  const next=session.navigate('/','fr');
+  await new Promise(resolve=>setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(background,{name:'AbortError'});
+  gate.resolve();
+  assert.equal((await next).t(f.hello,{name:'A'}),'Bonjour A');
+  assert.equal(requests,2);
+  session.dispose();
+});
