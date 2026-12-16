@@ -15,6 +15,7 @@ export function createMessageAnalysisSession() {
     const files=new Map(report.routes.flatMap(r=>r.files.map(file=>[moduleId(path.resolve(options.root ?? '.',file)),file] as const)));
     const names=new Map<string,string[]>();
     const calls=new Map<string,{file:string;offset:number;parts:string[]}[]>();
+    const selections:{file:string;offset:number;callee:string[];parts:string[]}[]=[];
     const entries=cache.snapshot();
     const bind=(key:string,parts:string[])=>{
       if (names.has(key)) names.set(key,[]);
@@ -30,15 +31,37 @@ export function createMessageAnalysisSession() {
         if(external)bind(exported(file,id),[local(file,id)]);
       }
       calls.set(file,data.calls.map(call=>({file,offset:call.offset,parts:qualify(call.parts)})));
+      for(const {offset,callee,parts} of data.selections)
+        selections.push({file,offset,callee:qualify(callee),parts:qualify(parts)});
       for(const {spec,original,id,importing} of data.imports){
         const alias=spec && await options.resolveImport?.(spec,absolute);
         const target=alias ? files.get(moduleId(alias)) : findRelativeModule(absolute,spec,files);
         const key=importing ? local(file,id) : exported(file,id);
         const generated=spec==='virtual:saylo/messages'||spec.startsWith('virtual:saylo/messages/')||/(^|\/)messages\.mjs$/.test(spec);
-        if(generated && original==='messages')bind(key,['@']);
+        const selector=spec==='@0disoft/saylo-svelte'?'selectMessage':
+          spec==='@0disoft/saylo-react'||spec==='@0disoft/saylo-vue'?'useMessage':
+          spec==='@0disoft/saylo-core/v2'?'messageSelection':undefined;
+        if(selector && original===selector)bind(key,['@selector']);
+        else if(selector && importing && !original)bind(key,['@adapter',selector]);
+        else if(generated && original==='messages')bind(key,['@']);
         else if(!spec)bind(key,[local(file,original)]);
         else if(target)bind(key,[exported(target,original)]);
       }
+    }
+    function resolve(parts:string[]){
+      const seen=new Set<string>();
+      while(parts[0] && names.has(parts[0]) && !seen.has(parts[0])){
+        seen.add(parts[0]);
+        const next=names.get(parts[0])!;
+        parts=next.length?[...next,...parts.slice(1)]:[];
+      }
+      return parts;
+    }
+    for(const {file,offset,callee,parts} of selections){
+      const path=resolve(callee);
+      if((path.length===1 && path[0]==='@selector')||
+         (path.length===3 && path[0]==='@adapter' && path[1]===path[2]))
+        calls.get(file)!.push({file,offset,parts});
     }
     const routes:Record<string,MessageRef[]>=Object.create(null);
     const locations:{route:string;key:string;file:string;offset:number}[]=[];
@@ -52,13 +75,7 @@ export function createMessageAnalysisSession() {
         issues.push({route:row.routeId,file:d.location?.file ?? '',offset:0,reason:d.code});
       }
       for(const call of row.files.flatMap(file=>calls.get(file)??[])) {
-        let parts=call.parts;
-        const seen=new Set<string>();
-        while(parts[0] && names.has(parts[0]) && !seen.has(parts[0])) {
-          seen.add(parts[0]);
-          const next=names.get(parts[0])!;
-          parts=next.length ? [...next,...parts.slice(1)] : [];
-        }
+        const parts=resolve(call.parts);
         const ref=parts.length===3 && parts[0]==='@' ? project.refs[parts[1]+':'+parts[2]] : undefined;
         if(ref){
           uses.push(ref);

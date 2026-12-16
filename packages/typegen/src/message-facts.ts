@@ -15,6 +15,7 @@ function chain(v:unknown):string[] {
 export function messageFacts(trees:readonly SourceTree[]) {
   const declarations:{id:string;parts:string[];external:boolean}[]=[];
   const calls:{offset:number;parts:string[]}[]=[];
+  const selections:{offset:number;callee:string[];parts:string[]}[]=[];
   const imports:{spec:string;original:string;id:string;importing:boolean}[]=[];
   const shadows=new Set<string>();
   type Scope={parent?:Scope;names:Map<string,string>;fn:boolean};
@@ -81,8 +82,10 @@ export function messageFacts(trees:readonly SourceTree[]) {
         accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
+        const offset=tree.offsetAt(Number(n.start));
         if (['t','tParts'].includes(chain(n.callee).at(-1) ?? ''))
-          calls.push({offset:tree.offsetAt(Number(n.start)),parts:expression(nodes(n.arguments)[0])});
+          calls.push({offset,parts:expression(arg)});
+        else if(head)selections.push({offset,callee:expression(n.callee),parts:expression(nodes(n.arguments)[1])});
       }
       if(Array.isArray(n.params))for(const p of nodes(n.params)){
         visit(p,child=>{if(child.type==='Identifier')shadows.add(name(child));});
@@ -95,5 +98,5 @@ export function messageFacts(trees:readonly SourceTree[]) {
         id:name(importing?item.local:item.exported)});
     }
   }
-  return {declarations,calls,imports,accesses,shadows};
+  return {declarations,calls,selections,imports,accesses,shadows};
 }

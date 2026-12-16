@@ -883,3 +883,24 @@ test('review DOM adapter is dev-only and validates parent and origin',async()=>{
   stop();assert.equal(el.textContent,'bonjour');
   r.dispose();dom.window.close();
 });
+
+test('route projections include adapter selector refs and respect import identity',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'selector-scope-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await mkdir(path.join(root,'src'));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hello {name}","pay":"{amount,number}"}');
+  const file=path.join(root,'src/view.ts');
+  const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':['src/view.ts']}}};
+  const f=fixture();
+  const prefix="import {messages} from 'virtual:saylo/messages'; ";
+  for(const [pkg,imports,fn] of [['react','{useMessage}','useMessage'],['vue','{useMessage as label}','label'],['svelte','* as ui','ui.selectMessage']]){
+    await writeFile(file,prefix+"import "+imports+" from '@0disoft/saylo-"+pkg+"'; "+
+      "export function title(r){return "+fn+"(r,messages.shop.hello,{name:'A'})} "+
+      "function local("+fn.split('.')[0]+"){return "+fn+"(r,messages.shop.pay)}");
+    const output=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
+    assert.deepEqual(output.index.routes[0].bindings,['shop:hello'],pkg);
+  }
+  await writeFile(file,prefix+"import {useMessage} from '@0disoft/saylo-react'; useMessage(r,messages.shop[key])");
+  assert.equal((await api.inspectMessageRoutes(input,f)).blocked,true);
+});
