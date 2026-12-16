@@ -15,7 +15,7 @@ export function createMessageAnalysisSession() {
     const files=new Map(report.routes.flatMap(r=>r.files.map(file=>[moduleId(path.resolve(options.root ?? '.',file)),file] as const)));
     const names=new Map<string,string[]>();
     const calls=new Map<string,{file:string;offset:number;parts:string[]}[]>();
-    const selections:{file:string;offset:number;callee:string[];parts:string[]}[]=[];
+    const selections:{callIndex?:number;file:string;offset:number;callee:string[];parts:string[]}[]=[];
     const entries=cache.snapshot();
     const bind=(key:string,parts:string[])=>{
       if (names.has(key)) names.set(key,[]);
@@ -31,8 +31,8 @@ export function createMessageAnalysisSession() {
         if(external)bind(exported(file,id),[local(file,id)]);
       }
       calls.set(file,data.calls.map(call=>({file,offset:call.offset,parts:qualify(call.parts)})));
-      for(const {offset,callee,parts} of data.selections)
-        selections.push({file,offset,callee:qualify(callee),parts:qualify(parts)});
+      for(const selection of data.selections)
+        selections.push({...selection,file,callee:qualify(selection.callee),parts:qualify(selection.parts)});
       for(const {spec,original,id,importing} of data.imports){
         const alias=spec && await options.resolveImport?.(spec,absolute);
         const target=alias ? files.get(moduleId(alias)) : findRelativeModule(absolute,spec,files);
@@ -57,11 +57,14 @@ export function createMessageAnalysisSession() {
       }
       return parts;
     }
-    for(const {file,offset,callee,parts} of selections){
+    for(const {file,offset,callee,parts,callIndex} of selections){
       const path=resolve(callee);
       if((path.length===1 && path[0]==='@selector')||
-         (path.length===3 && path[0]==='@adapter' && path[1]===path[2]))
-        calls.get(file)!.push({file,offset,parts});
+         (path.length===3 && path[0]==='@adapter' && path[1]===path[2])){
+        const fileCalls=calls.get(file)!;
+        if(callIndex===undefined)fileCalls.push({file,offset,parts});
+        else fileCalls[callIndex]!.parts=parts;
+      }
     }
     const routes:Record<string,MessageRef[]>=Object.create(null);
     const locations:{route:string;key:string;file:string;offset:number}[]=[];

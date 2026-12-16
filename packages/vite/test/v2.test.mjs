@@ -1027,3 +1027,24 @@ test('route weights use only explicit entries even for Object prototype names',(
     assert.equal(measure(route,{[route]:2}).before.bytes,2*reference.before.bytes);
   }
 });
+
+test('selector imports aliased to t or tParts use the ref argument alongside ordinary calls',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-selector-alias-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await mkdir(path.join(root,'src'));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hello {name}","pay":"{amount,number}"}');
+  const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':['src/view.ts']}}};
+  const f=fixture();
+  for(const [pkg,fn,alias] of [['react','useMessage','t'],['vue','useMessage','tParts'],['svelte','selectMessage','t']]){
+    await writeFile(path.join(root,'src/view.ts'),`
+      import {messages} from 'virtual:saylo/messages';
+      import {${fn} as ${alias}} from '@0disoft/saylo-${pkg}';
+      export function useTitle(runtime){
+        const price=runtime.getSnapshot().t(messages.shop.pay,{amount:2});
+        return [price,${alias}(runtime,messages.shop.hello,{name:'Ada'})];
+      }`);
+    const output=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
+    assert.deepEqual(output.index.routes[0].bindings.sort(),['shop:hello','shop:pay'],pkg);
+  }
+});

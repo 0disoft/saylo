@@ -16,7 +16,7 @@ function chain(v:unknown):string[] {
 export function messageFacts(trees:readonly SourceTree[]) {
   const declarations:{id:string;parts:string[];external:boolean}[]=[];
   const calls:{offset:number;parts:string[]}[]=[];
-  const selections:{offset:number;callee:string[];parts:string[]}[]=[];
+  const selections:{callIndex?:number;offset:number;callee:string[];parts:string[]}[]=[];
   const imports:{spec:string;original:string;id:string;importing:boolean}[]=[];
   const shadows=new Set<string>();
   type Scope={parent?:Scope;names:Map<string,string>;fn:boolean};
@@ -89,9 +89,12 @@ export function messageFacts(trees:readonly SourceTree[]) {
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
         const offset=tree.offsetAt(Number(n.start));
-        if (['t','tParts'].includes(method ?? ''))
-          calls.push({offset,parts:expression(arg)});
-        else if(head)selections.push({offset,callee:expression(n.callee),parts:expression(nodes(n.arguments)[1])});
+        const direct=['t','tParts'].includes(method ?? '');
+        // An imported selector may itself be named t or tParts. Keep both argument
+        // positions until route analysis resolves the callee's binding.
+        if(head)selections.push({offset,callee:expression(n.callee),parts:expression(nodes(n.arguments)[1]),
+          ...(direct?{callIndex:calls.length}:{})});
+        if(direct)calls.push({offset,parts:expression(arg)});
       }
       if(Array.isArray(n.params))for(const p of nodes(n.params)){
         visit(p,child=>{if(child.type==='Identifier')shadows.add(name(child));});
