@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import {messageFacts} from './message-facts.js';
+import {node} from './auto-key-ast.js';
 import {sourceTrees} from './auto-key-sources.js';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
@@ -47,7 +48,8 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
   while (source.includes(local)) local='_'+local;
 
   const prior=framework?checkTemplate(file,source):undefined;
-  const {accesses,shadows}=prior??messageFacts(sourceTrees(source,file));
+  const trees=framework?[]:sourceTrees(source,file);
+  const {accesses,shadows}=prior??messageFacts(trees);
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];
   const diagnostics:Diagnostic[]=[];
@@ -89,7 +91,17 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
     return {text:source,manual,diagnostics};
   }
   for (const change of changes.sort((a,b)=>b.start-a.start)) source = source.slice(0,change.start) + change.text + source.slice(change.end);
-  return { text: (changes.length ? "import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';\n" : '') + source, manual,diagnostics };
+  if(changes.length){
+    const program=node(trees[0]?.root.program);
+    const directives=program?.directives;
+    const last=Array.isArray(directives)?node(directives.at(-1)):undefined;
+    const end=Number(last?.end??node(program?.interpreter)?.end??0);
+    const statement="import { messages"+(local==='messages'?'':' as '+local)+" } from '"+modulePath+"';";
+    const newline=source.includes('\r\n')?'\r\n':'\n';
+    const rest=source.slice(end);
+    source=source.slice(0,end)+(end?newline:'')+statement+(rest.startsWith(newline)?'':newline)+rest;
+  }
+  return {text:source,manual,diagnostics};
 }
 
 async function collect(root:string, prefix='', dirs:string[]=[]):Promise<string[]> {

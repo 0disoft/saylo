@@ -915,3 +915,17 @@ test('migration never matches a translator by a truncated receiver suffix',async
   const facts=messageFacts(sourceTrees('getSnapshot().t(messages.shop.hello)','a.ts'));
   assert.deepEqual(facts.calls[0].parts,['messages','shop','hello']);
 });
+
+test('migration keeps the hashbang and directive prologue before the generated import',async()=>{
+  const {migrateMessageSource,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
+  for(const prefix of ["#!/usr/bin/env node\n","'use client'; ","#!/usr/bin/env node\r\n'use strict'\r\n'use server';\r\n"]){
+    const source=prefix+"i18n.t('shop:pay')";
+    const {text}=migrateMessageSource('app.js',source,new Set(['shop:pay']),'i18n','./messages.mjs');
+    const before=sourceTrees(source,'app.js')[0].root.program;
+    const after=sourceTrees(text,'app.js')[0].root.program;
+    assert.equal(after.interpreter?.value,before.interpreter?.value);
+    assert.deepEqual(after.directives.map(d=>d.value.value),before.directives.map(d=>d.value.value));
+    assert.equal(after.body[0].type,'ImportDeclaration');
+    assert.ok(text.includes('i18n.t(messages["shop"]["pay"])'));
+  }
+});
