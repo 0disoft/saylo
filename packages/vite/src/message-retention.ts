@@ -1,10 +1,11 @@
-import { lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
+import { writeFile, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { digest, verifyRelease, type Release } from '@0disoft/saylo-core/v2';
 import { createFileCatalogPromotionStore } from './catalog-promotion-file.js';
 import { releaseManifestDigest } from './catalog-release-layout.js';
 
 export interface Protection {
+  readonly rollbackMs?:number;
   readonly complete:true;
   readonly roots:readonly string[];
   readonly asOf:number;
@@ -13,7 +14,14 @@ export interface Protection {
 export async function lockedStore<T>(root:string,work:()=>Promise<T>) {
   const lock=path.join(root,'.saylo-storage.lock');
   await mkdir(lock);
-  try{return await work();} finally{await rmdir(lock);}
+  const owner=path.join(lock,'owner');
+  try{
+    await writeFile(owner,String(process.pid),{flag:'wx'});
+    return await work();
+  }finally{
+    await unlink(owner);
+    await rmdir(lock);
+  }
 }
 
 const hex=/^[a-f0-9]{64}$/;
@@ -26,6 +34,17 @@ async function inventory(root:string, policy:Protection) {
   const active=pointer.manifest && releaseManifestDigest(pointer.manifest);
   if(!active) throw new Error('Missing active root.');
   const keep=new Set([active,...policy.roots]);
+  const rollbackMs=policy.rollbackMs??policy.graceMs;
+  if(!Number.isSafeInteger(rollbackMs)||rollbackMs<0)throw new Error('Invalid rollback window.');
+  const entries=(await readdir(root)).sort();
+  const jobs=entries.includes('.saylo-jobs')?await (await import('./message-jobs.js')).listJobs(root):[];
+  for(const {phase,plan,updated} of jobs){
+    if(phase==='staging'||phase==='planned')throw new Error('Incomplete staging inventory. Resume deployment before retention.');
+    if(phase!=='verified'||updated>policy.asOf-rollbackMs){
+      keep.add(plan.root);
+      if(plan.expected)keep.add(plan.expected);
+    }
+  }
   const releases=new Map<string,Release>(),segments=new Set<string>();
   const mirrors=new Map<string,string>();
   const pins=new Map<string,string>();
@@ -38,7 +57,8 @@ async function inventory(root:string, policy:Protection) {
     files.set(name,{size:info.size,mtime:info.mtimeMs,hash:digest(text)});
     return JSON.parse(text);
   }
-  for(const name of (await readdir(root)).sort()){
+  for(const name of entries){
+    if(name==='.saylo-jobs')continue;
     if(name==='current.json'||name==='.saylo-storage.lock')continue;
     if(name==='releases'){
       const dir=path.join(root,name);
@@ -98,7 +118,7 @@ async function inventory(root:string, policy:Protection) {
     sharedBytes+=Math.max(0,(usage.get(id)??0)-1)*files.get(name)!.size;
   }
   const sum=(names:Iterable<string>)=>[...names].reduce((n,file)=>n+files.get(file)!.size,0);
-  const data={format:'saylo-message-retention/v1',root,pointer,policy,inventory:digest([...files]),active,
+  const data={format:'saylo-message-retention/v1',root,pointer,policy,...(jobs.length?{jobs:digest(jobs)}:{}),inventory:digest([...files]),active,
     protectedRoots:[...keep].sort(),totalBytes:sum(files.keys()),sharedBytes,reclaimableBytes:sum(candidates),candidates};
   return {...data,planId:digest(data)};
 }
@@ -113,22 +133,92 @@ export async function applyMessageRetention(directory:string,policy:Protection,e
   return lockedStore(root,async()=>{
     const plan=await inventory(root,policy);
     if(plan.planId!==expected)throw new Error('Retention plan changed.');
-    const staged:{file:string;temp:string}[]=[];
     const tempDir=path.join(root,'.retention-'+expected);
     await mkdir(tempDir);
+    const {planId,...body}=plan;
+    const pending=path.join(tempDir,'pending.json');
+    await writeFile(pending,JSON.stringify(body),{flag:'wx',flush:true});
+    await rename(pending,path.join(tempDir,'moving.json'));
     try {
-      for(const name of plan.candidates){
-        const file=path.join(root,name),temp=path.join(tempDir,String(staged.length));
-        await rename(file,temp);
-        staged.push({file,temp});
-      }
-    } catch(error) {
-      for(const pair of staged.reverse())await rename(pair.temp,pair.file);
-      await rmdir(tempDir);
+      for(const [i,name] of plan.candidates.entries())
+        await rename(path.join(root,name),path.join(tempDir,String(i)));
+      await rename(path.join(tempDir,'moving.json'),path.join(tempDir,'committed.json'));
+    }catch(error){
+      await recoverLocked(root,expected);
       throw error;
     }
-    for(const pair of staged)await unlink(pair.temp);
-    await rmdir(tempDir);
-    return {...plan,removed:staged.length};
+    await recoverLocked(root,expected);
+    return {...plan,removed:plan.candidates.length};
   });
+}
+
+async function recoverLocked(root:string,id:string){
+  if(!hex.test(id))throw new Error('Invalid retention ID.');
+  const dir=path.join(root,'.retention-'+id);
+  if(!(await lstat(dir)).isDirectory())throw new Error('Unsafe retention directory.');
+  const contents=new Set(await readdir(dir));
+  if(!contents.size||contents.size===1&&contents.has('pending.json')){
+    if(contents.size)await unlink(path.join(dir,'pending.json'));
+    await rmdir(dir);
+    return {action:'cleared',count:0};
+  }
+  const committed=contents.has('committed.json');
+  const marker=committed?'committed.json':'moving.json';
+  const file=path.join(dir,marker);
+  if(!(await lstat(file)).isFile())throw new Error('Missing retention record.');
+  const body=JSON.parse(await readFile(file,'utf8'));
+  if(digest(body)!==id||body.root!==root||body.format!=='saylo-message-retention/v1'||!Array.isArray(body.candidates))
+    throw new Error('Damaged retention record.');
+  const names:string[]=body.candidates;
+  contents.delete(marker);
+  const pending:{source:string;target:string}[]=[];
+  for(const [i,name] of names.entries()){
+    if(typeof name!=='string'||!(/^(?:[a-f0-9]{64}|retain-[a-f0-9]{64}-\d+)\.json$/.test(name)||
+      /^releases\/[a-f0-9]{64}\/manifest\.json$/.test(name)))throw new Error('Invalid retained path.');
+    if(!contents.delete(String(i)))continue;
+    const source=path.join(dir,String(i)),target=path.join(root,name);
+    if(!(await lstat(source)).isFile()||await realpath(path.dirname(target))!==path.dirname(target))
+      throw new Error('Unsafe recovery location.');
+    if(!committed && (await readdir(path.dirname(target))).includes(path.basename(target)))throw new Error('Restore conflict.');
+    pending.push({source,target});
+  }
+  if(contents.size)throw new Error('Unrecognized retained files.');
+  for(const {source,target} of pending.reverse()){
+    if(committed)await unlink(source);
+    else await rename(source,target);
+  }
+  await unlink(file);
+  await rmdir(dir);
+  return {action:committed?'deleted':'restored',count:pending.length};
+}
+
+export async function recoverMessageRetention(directory:string,id:string){
+  const root=await realpath(directory);
+  return lockedStore(root,()=>recoverLocked(root,id));
+}
+
+/** Explicit local-only recovery. Never infer owner death from elapsed time. */
+export async function unlockMessageStore(directory:string,expectedPid:number){
+  const root=await realpath(directory),lock=path.join(root,'.saylo-storage.lock');
+  if(!Number.isSafeInteger(expectedPid)||expectedPid<1||!(await lstat(lock)).isDirectory())
+    throw new Error('Invalid lock owner.');
+  const owner=path.join(lock,'owner');
+  async function checkOwner(){
+    if(await readFile(owner,'utf8')!==String(expectedPid))throw new Error('Lock owner changed.');
+    try{
+      process.kill(expectedPid,0);
+      throw new Error('Storage owner is still running.');
+    }catch(error){
+      if(!(error instanceof Error && 'code' in error && error.code==='ESRCH'))throw error;
+    }
+  }
+  await checkOwner();
+  const guard=path.join(root,'.saylo-unlock');
+  await mkdir(guard);
+  try{
+    await checkOwner();
+    await unlink(owner);
+    await rmdir(lock);
+  }finally{await rmdir(guard);}
+  return {unlocked:expectedPid};
 }

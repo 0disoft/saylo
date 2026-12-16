@@ -632,3 +632,26 @@ test('journal resumes after staging and pointer commit, refuses stale replay and
   assert.equal((await api.deploymentRollback(root,next.planId,apps)).plan.root,first.root);
   await assert.rejects(api.runDeployment(root,a.bundle,apps,first.planId),/Stale/);
 });
+
+test('retention protects journaled rollbacks and recovers both sides of the delete boundary',async t=>{
+  const {rename,realpath}=await import('node:fs/promises');
+  const root=await realpath(await mkdtemp(path.join(tmpdir(),'job-retention-')));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const a=fixture(),b=fixture('Next {name}'),apps=[binding(a)];
+  await api.runDeployment(root,a.bundle,apps,api.deploymentPlan(a.bundle,apps,null).planId);
+  await api.runDeployment(root,b.bundle,apps,api.deploymentPlan(b.bundle,apps,a.bundle.release.root).planId);
+  const policy={complete:true,roots:[],asOf:Date.now(),graceMs:0,rollbackMs:60000};
+  assert.equal((await api.planMessageRetention(root,policy)).candidates.length,0);
+  for(const committed of [false,true]){
+    const {planId,...body}=await api.planMessageRetention(root,{...policy,asOf:Date.now(),rollbackMs:0});
+    assert.ok(body.candidates.length);
+    const dir=path.join(root,'.retention-'+planId);
+    await mkdir(dir);
+    await writeFile(path.join(dir,committed?'committed.json':'moving.json'),JSON.stringify(body));
+    for(const [i,file] of body.candidates.entries())await rename(path.join(root,file),path.join(dir,String(i)));
+    const result=await api.recoverMessageRetention(root,planId);
+    assert.equal(result.action,committed?'deleted':'restored');
+    assert.equal(result.count,body.candidates.length);
+  }
+  assert.equal((await api.createMessageFileStore(root).then(s=>s.current())).release.root,b.bundle.release.root);
+});

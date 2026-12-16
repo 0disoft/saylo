@@ -15,7 +15,7 @@ async function json(file:string|undefined,label:string) {
 
 export async function runMessageCli(args:readonly string[]){
   const {values:v,positionals}=parseArgs({args:[...args],allowPositionals:true,options:{
-    job:{type:'string'},live:{type:'string'},policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
+    pid:{type:'string'},job:{type:'string'},live:{type:'string'},policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
     store:{type:'string'},budget:{type:'string'},compare:{type:'string'},receipt:{type:'string'},
     selection:{type:'string'},'retain-until':{type:'string'},'expect-plan':{type:'string'},
     'out-file':{type:'string'},help:{type:'boolean'},
@@ -25,6 +25,7 @@ export async function runMessageCli(args:readonly string[]){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
       'deploy|resume --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
       'status|rollback-plan --store dir --job id (rollback-plan requires --apps)\n'+
+      'retention-recover --store dir --expect-plan id | unlock --store dir --pid deadOwner\n'+
       'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
       'build --config file [--registry file] [--out-file new.json]\n'+
       'optimize --apps file --bundle file --budget file [--compare previous.json] [--policies rules.json]\n'+
@@ -44,6 +45,13 @@ export async function runMessageCli(args:readonly string[]){
   if(command==='build'){
     const project=await buildMessageProject(v.config??'saylo.config.json',undefined,v.registry?await json(v.registry,'registry'):undefined);
     return emit(project.bundle);
+  }
+  if(command==='retention-recover'||command==='unlock'){
+    if(!v.store||v['out-file'])throw new Error('Supply --store and capture stdout.');
+    const {recoverMessageRetention,unlockMessageStore}=await import('./message-retention.js');
+    if(command==='unlock')return emit(await unlockMessageStore(v.store,Number(v.pid)));
+    if(!expected)throw new Error('Supply --expect-plan.');
+    return emit(await recoverMessageRetention(v.store,expected));
   }
   if(['storage-report','retention-plan','retention-apply'].includes(command)){
     if(!v.store)throw new Error('Supply --store.');
