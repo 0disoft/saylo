@@ -34,16 +34,22 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
     const block = file.endsWith('.astro') ? /^(---\r?\n)([\s\S]*?)(\r?\n---)/ : /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/;
     const match = block.exec(source);
     if (!match) return {text:source,manual:source.includes(binding) ? [file+': template'] : []};
-    const result = convert(file+'.ts',match[2]!,refs,binding,modulePath);
+    const prefix=source.slice(0,match.index+match[1]!.length);
+    const result = convertBody(file,match[2]!,refs,binding,modulePath,false,prefix);
     const outside = source.slice(0,match.index)+source.slice(match.index+match[0].length);
     if (outside.includes(binding)) result.manual.push(file+': template');
-    return {text:source.replace(block,()=>match[1]+'\n'+result.text+match[3]),manual:result.manual};
+    return {...result,text:source.replace(block,()=>match[1]+'\n'+result.text+match[3])};
   }
+  return convertBody(file,source,refs,binding,modulePath,framework,'');
+}
+
+function convertBody(file:string,source:string,refs:ReadonlySet<string>,binding:string,modulePath:string,
+  framework:boolean,prefix:string):ReturnType<typeof convert> {
   let local='messages';
   while (source.includes(local)) local='_'+local;
 
   const prior=framework?checkTemplate(file,source):undefined;
-  const trees=framework?[]:sourceTrees(source,file);
+  const trees=framework?[]:sourceTrees(source,prefix?file+'.ts':file);
   const {accesses,shadows}=prior??messageFacts(trees);
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];
@@ -51,11 +57,11 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
   for(const {callee,key,start,end,offset,shadowed} of accesses){
     if(![binding,binding+'.t',binding+'.tParts'].includes(callee))continue;
     if(shadowed||!key||!refs.has(key)){
-      const lines=source.slice(0,offset).split('\n');
+      const lines=(prefix+source.slice(0,offset)).split('\n');
       const code=shadowed?'SHADOWED_BINDING':key?'UNKNOWN_MESSAGE_KEY':'DYNAMIC_MESSAGE_KEY';
       diagnostics.push({file,line:lines.length,column:lines.at(-1)!.length+1,code,expression:source.slice(offset,end),
         ...(key?{candidate:key}:{})});
-      manual.push(file+':'+offset+' '+code);
+      manual.push(file+':'+(prefix.length+offset)+' '+code);
     }
     else if(framework && !["'"+key+"'",JSON.stringify(key)].includes(source.slice(start,end)))manual.push(file+': ambiguous literal at '+offset);
     else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});

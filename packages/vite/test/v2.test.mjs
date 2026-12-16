@@ -760,6 +760,19 @@ test('shared source facts retain optional access locations and destructured shad
   assert.equal(source.slice(facts.accesses[0].start,facts.accesses[0].end),"'shop:pay'");
 });
 
+test('script-only migration reports call diagnostics at original component positions',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  for(const [file,prefix,end,line,column] of [
+    ['a.vue','<template/>\n<script setup>','</script>',2,15],
+    ['a.svelte','<script>\r\n  ','</script>',2,3],
+    ['a.astro','---\n','\n---\n<p/>',2,1]
+  ]){
+    const result=migrateMessageSource(file,prefix+'i18n.t(key)'+end,new Set(),'i18n','./messages.mjs');
+    assert.deepEqual(result.diagnostics,[{file,line,column,code:'DYNAMIC_MESSAGE_KEY',expression:'i18n.t(key'}]);
+    assert.deepEqual(result.manual,[file+':'+prefix.length+' DYNAMIC_MESSAGE_KEY']);
+  }
+});
+
 test('template migration validates Vue and Svelte and refuses ambiguous scopes',async()=>{
   const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
   const convert=(file,source)=>migrateMessageSource(path.resolve(file),source,new Set(['shop:pay']),'i18n','./messages.mjs',true);
