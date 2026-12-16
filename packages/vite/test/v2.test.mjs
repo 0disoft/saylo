@@ -296,6 +296,27 @@ test('failed owner creation releases the storage lock and preserves the write er
   assert.equal((await store.current()).release.root,f.bundle.release.root);
 });
 
+test('partial staging writes leave no debris blocking retention after retry',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-stage-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const f=fixture(), apps=[binding(f)], store=await api.createMessageFileStore(root);
+  const plan=api.deploymentPlan(f.bundle,apps,null);
+  const publish=()=>api.publishMessages(store,f.bundle,apps,plan);
+  const failure=Object.assign(new Error('segment disk full'),{code:'ENOSPC'});
+  await withStoreWriteFailure(t,async(write,file,body,options)=>{
+    if(typeof body==='string' && body.includes('saylo-message-segment/v1')){
+      await write(file,body.slice(0,5),options);
+      throw failure;
+    }
+    return write(file,body,options);
+  },()=>assert.rejects(publish(),error=>error===failure));
+  assert.equal(await store.current(),undefined);
+  await publish();
+  assert.deepEqual(await store.current(),JSON.parse(JSON.stringify(f.bundle)));
+  const retention=await api.planMessageRetention(root,{complete:true,roots:[],asOf:Date.now(),graceMs:60000});
+  assert.deepEqual(retention.candidates,[]);
+});
+
 test('local store publishes, reopens and rolls back on disk with the existing CAS protocol',async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'saylo-v2-store-'));
   t.after(()=>rm(root,{recursive:true,force:true}));

@@ -1,6 +1,6 @@
 import { lockedStore } from './message-retention.js';
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { digest, verifyRelease, type Bundle, type Release, type Segment } from '@0disoft/saylo-core/v2';
 import { createFileCatalogPromotionStore } from './catalog-promotion-file.js';
@@ -18,8 +18,10 @@ export async function createMessageFileStore(directory: string, beforeWrite?:()=
   };
   async function writeImmutable(file: string, data: string) {
     const temp = path.join(root,'.stage-' + randomUUID());
-    await writeFile(temp,data,{flag:'wx'});
+    const handle=await open(temp,'wx');
     try {
+      try { await writeFile(handle,data); }
+      finally { await handle.close(); }
       try { await link(temp,file); }
       catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
