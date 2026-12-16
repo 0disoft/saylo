@@ -7,17 +7,22 @@ export function verifyBundle(bundle: Bundle) {
   const verified = verifyRelease(bundle.release);
   const { release, index } = verified;
   const seen = new Set<string>();
+  // sealRelease groups locales by slot. Keep only the current slot's schema.
+  let current: { slot: string; schema: ReturnType<typeof createBaseSchema> } | undefined;
   for (const row of release.assets) {
     const segment = bundle.segments[row.segment];
     if (!segment || segment.format !== 'saylo-message-segment/v1' || !seen.has(row.segment) && digest(segment) !== row.segment)
       throw new Error('Invalid segment.');
     seen.add(row.segment);
     const catalog = readRecord(row,segment.records[addressOf(row.slot,row.locale)]!);
-    const base = index.get(addressOf(row.slot,release.baseLocale))!;
-    const original = readRecord(base,bundle.segments[base.segment]!.records[addressOf(base.slot,base.locale)]!);
-    if (messageAbi(original.messages[row.slot]!) !== row.slot.slice(65)) throw new Error('Mismatched ABI.');
-    const schema = createBaseSchema(original);
-    if (row.locale !== release.baseLocale) validateTranslation(schema,catalog);
+    if (current?.slot !== row.slot) {
+      const base = index.get(addressOf(row.slot,release.baseLocale))!;
+      const original = row.locale === release.baseLocale ? catalog :
+        readRecord(base,bundle.segments[base.segment]!.records[addressOf(base.slot,base.locale)]!);
+      if (messageAbi(original.messages[row.slot]!) !== row.slot.slice(65)) throw new Error('Mismatched ABI.');
+      current = { slot: row.slot, schema: createBaseSchema(original) };
+    }
+    if (row.locale !== release.baseLocale) validateTranslation(current.schema,catalog);
   }
   return verified;
 }
