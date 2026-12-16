@@ -904,3 +904,14 @@ test('route projections include adapter selector refs and respect import identit
   await writeFile(file,prefix+"import {useMessage} from '@0disoft/saylo-react'; useMessage(r,messages.shop[key])");
   assert.equal((await api.inspectMessageRoutes(input,f)).blocked,true);
 });
+
+test('migration never matches a translator by a truncated receiver suffix',async()=>{
+  const {migrateMessageSource,messageFacts,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
+  const migrate=source=>migrateMessageSource('a.ts',source,new Set(['shop:hello']),'i18n','./messages.mjs');
+  const foreign=["this.i18n.t('shop:hello')","factory().i18n?.tParts('shop:hello')","state[lang].i18n.t('shop:hello')"].join(';');
+  assert.equal(migrate(foreign).text,foreign);
+  const mixed=migrate(foreign+";i18n?.t('shop:hello')");
+  assert.ok(mixed.text.includes(foreign+';i18n?.t(messages["shop"]["hello"])'));
+  const facts=messageFacts(sourceTrees('getSnapshot().t(messages.shop.hello)','a.ts'));
+  assert.deepEqual(facts.calls[0].parts,['messages','shop','hello']);
+});

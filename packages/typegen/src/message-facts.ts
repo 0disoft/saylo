@@ -7,7 +7,8 @@ function chain(v:unknown):string[] {
   if (n.type==='Identifier') return [name(n)];
   if (n.type==='MemberExpression'||n.type==='OptionalMemberExpression') {
     if (n.computed && !['StringLiteral','Literal'].includes(node(n.property)?.type ?? '')) return [];
-    return [...chain(n.object),name(n.property)];
+    const receiver=chain(n.object);
+    return receiver.length?[...receiver,name(n.property)]:[];
   }
   return [];
 }
@@ -78,12 +79,17 @@ export function messageFacts(trees:readonly SourceTree[]) {
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
-        const head=chain(n.callee)[0]??'';
-        accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
+        const path=chain(n.callee);
+        const head=path[0]??'';
+        const callee=node(n.callee);
+        // A method can still consume a message ref even when its receiver is not a named binding.
+        const method=callee && (callee.type==='MemberExpression'||callee.type==='OptionalMemberExpression') &&
+          (!callee.computed||node(callee.property)?.type==='StringLiteral')?name(callee.property):path.at(-1);
+        accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:path.join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
         const offset=tree.offsetAt(Number(n.start));
-        if (['t','tParts'].includes(chain(n.callee).at(-1) ?? ''))
+        if (['t','tParts'].includes(method ?? ''))
           calls.push({offset,parts:expression(arg)});
         else if(head)selections.push({offset,callee:expression(n.callee),parts:expression(nodes(n.arguments)[1])});
       }
