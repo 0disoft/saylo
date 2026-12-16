@@ -26,6 +26,7 @@ export async function runMessageCli(args:readonly string[]){
       'doctor --store dir [--protect roots.json]\n'+
       'execution-id | cancel --store dir --job id --expect-plan PLAN\n'+
       'deploy|resume [--job id] --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
+      'report --store dir --job id --apps file [--protect roots.json]\n'+
       'status|rollback-plan --store dir --job id (rollback-plan requires --apps)\n'+
       'retention-recover --store dir --expect-plan id | unlock --store dir --pid deadOwner\n'+
       'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
@@ -72,6 +73,11 @@ export async function runMessageCli(args:readonly string[]){
   if(command==='cancel'){
     if(!v.store||!expected||!v.job||v['out-file'])throw new Error('Supply --store, --job and --expect-plan.');
     return emit(await (await import('./message-jobs.js')).cancelDeployment(v.store,v.job,expected));
+  }
+  if(command==='report'){
+    if(!v.store||!v.job)throw new Error('Supply --store and --job.');
+    const {deploymentReport}=await import('./message-jobs.js');
+    return emit(await deploymentReport(v.store,v.job,await json(v.apps,'apps'),v.protect?await json(v.protect,'protect'):undefined));
   }
   if(command==='status'||command==='rollback-plan'){
     if(!v.store||!v.job)throw new Error('Supply --store and --job.');

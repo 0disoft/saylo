@@ -1,7 +1,7 @@
 import {readdir,realpath} from 'node:fs/promises';
 import {beforeCommit,closed,jobDirectory,jobFolder,listJobs,phases,readJob,writeJob,type Job,type JobEvent,type Phase,type Plan} from './message-job-records.js';
 import {randomUUID} from 'node:crypto';
-import {digest,type Bundle} from '@0disoft/saylo-core/v2';
+import {digest,addressOf,readRecord,messageMeaning,type Bundle} from '@0disoft/saylo-core/v2';
 import {lockedStore} from './message-retention.js';
 import {createMessageFileStore} from './message-store.js';
 import {deploymentPlan,type App} from './message-verification.js';
@@ -132,4 +132,43 @@ export async function diagnoseDeployment(directory:string,protection?:import('./
   return {active,locked,quarantines,rollbackRoots,pending,
     latestVerified:jobs.filter(j=>j.phase==='verified'&&j.plan.root===active).sort((a,b)=>b.updated-a.updated)[0]?.history?.slice().reverse().find(e=>e.phase==='verified'&&!e.code),
     ...(storage?{totalBytes:storage.totalBytes,reclaimableBytes:storage.reclaimableBytes,protectedRoots:storage.protectedRoots}:{})};
+}
+
+/** Read-only report. The caller supplies the same app evidence used for promotion. */
+export async function deploymentReport(directory:string,id:string,apps:readonly App[],
+  protection?:import('./message-retention.js').Protection){
+  const {job,installed,active}=await deploymentStatus(directory,id);
+  const {plan,phase}=job;
+  if(digest(apps.map(app=>({id:app.id,contract:digest(app.contract),routes:digest(app.client)})))!==digest(plan.bindings))
+    throw new Error('Deployment report app mismatch.');
+  const latest=job.history?.at(-1);
+  const verification=latest?.code==='VERIFY_FAILED'?'failed':phase!=='verified'?'not-verified':
+    job.liveDigest?'live':'contract-only';
+  const summary=job.history?.slice().reverse().find(row=>row.phase==='verified'&&!row.code)?.summary;
+  const store=await createMessageFileStore(directory);
+  const storage=protection?await diagnoseDeployment(directory,protection):undefined;
+  const base={format:'saylo-deployment-report/v1' as const,executionId:id,phase,active,installed,
+    root:plan.root,previous:plan.expected,bindings:plan.bindings,verification,summary,proof:job.proof,
+    lastError:latest?.code,protectedRoots:storage?.protectedRoots};
+  if(!installed||!plan.expected)return {...base,rollback:{available:false,reason:!installed?'inactive':'initial'}};
+  const current=await store.readBundle(plan.root);
+  if(deploymentPlan(current,apps,plan.expected).planId!==plan.planId)throw new Error('Deployment plan mismatch.');
+  let prior:Awaited<ReturnType<typeof deploymentRollback>>;
+  try{prior=await deploymentRollback(directory,id,apps);}
+  catch(error){
+    return {...base,rollback:{available:false,reason:error instanceof Error?error.message:String(error)}};
+  }
+  const records=(bundle:Bundle)=>new Map(bundle.release.assets.map(row=>{
+    const key=addressOf(row.slot,row.locale);
+    const message=readRecord(row,bundle.segments[row.segment]!.records[key]!).messages[row.slot]!;
+    return [key,digest([messageMeaning(row.slot,row.locale,message),!!row.approval])] as const;
+  }));
+  const a=records(prior.bundle),b=records(current);
+  const changes=[...new Set([...a.keys(),...b.keys()])].sort().filter(k=>a.get(k)!==b.get(k));
+  const slots=new Set(changes.map(key=>key.split('/')[0]));
+  const routes=apps.flatMap(app=>Object.entries(app.client.routes)
+    .filter(([,keys])=>keys.some(key=>slots.has(key))).map(([route])=>({app:app.id,route})));
+  if((await store.current())?.release.root!==active)throw new Error('Deployment superseded.');
+  return {...base,changes,routes,rollback:{available:true,planId:prior.plan.planId,
+    segments:Object.keys(prior.bundle.segments).sort(),protected:storage?.protectedRoots?.includes(plan.expected)}};
 }

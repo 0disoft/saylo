@@ -949,6 +949,12 @@ test('journal resumes after staging and pointer commit, refuses stale replay and
   await assert.rejects(api.runDeployment(root,b.bundle,apps,next.planId,stop('committed')),/interrupted/);
   const resumed=await api.runDeployment(root,b.bundle,apps,next.planId);
   assert.equal(resumed.job.phase,'verified');
+  const report=await api.deploymentReport(root,next.planId,apps);
+  assert.equal(report.verification,'contract-only');
+  assert.equal(report.rollback.available,true);
+  assert.deepEqual(report.routes,[{app:'shop',route:'/'}]);
+  assert.equal(report.changes.length,1);
+  await assert.rejects(api.deploymentReport(root,next.planId,[]),/mismatch/);
   assert.equal((await api.deploymentRollback(root,next.planId,apps)).plan.root,first.root);
   await assert.rejects(api.runDeployment(root,a.bundle,apps,first.planId),/Stale/);
 });
