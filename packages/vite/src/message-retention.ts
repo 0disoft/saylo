@@ -1,3 +1,4 @@
+import {jobFolder,listJobs} from './message-job-records.js';
 import { writeFile, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { digest, verifyRelease, type Release } from '@0disoft/saylo-core/v2';
@@ -42,7 +43,7 @@ async function inventory(root:string, policy:Protection) {
   const rollbackMs=policy.rollbackMs??policy.graceMs;
   if(!Number.isSafeInteger(rollbackMs)||rollbackMs<0)throw new Error('Invalid rollback window.');
   const entries=(await readdir(root)).sort();
-  const jobs=entries.includes('.saylo-jobs')?await (await import('./message-jobs.js')).listJobs(root):[];
+  const jobs=entries.includes(jobFolder)?await listJobs(root):[];
   for(const {phase,plan,updated} of jobs){
     if(phase==='cancelled'||phase==='superseded')continue;
     if(phase==='staging'||phase==='planned')throw new Error('Incomplete staging inventory. Resume deployment before retention.');
@@ -64,7 +65,7 @@ async function inventory(root:string, policy:Protection) {
     return JSON.parse(text);
   }
   for(const name of entries){
-    if(name==='.saylo-jobs')continue;
+    if(name===jobFolder)continue;
     if(name==='current.json'||name==='.saylo-storage.lock')continue;
     if(name==='releases'){
       const dir=path.join(root,name);
