@@ -1150,7 +1150,16 @@ test('review DOM adapter is dev-only and validates parent and origin',async()=>{
   send('saylo:preview');
   assert.equal(el.textContent,'salut');
   stop();assert.equal(el.textContent,'bonjour');
-  r.dispose();dom.window.close();
+  r.dispose();
+  const unbound=frame.document.createElement('p');
+  unbound.textContent='original';
+  assert.throws(()=>bind(unbound,r,f.hello,{key:'shop:hello',reviewOrigin:origin}),{name:'AbortError'});
+  const click=new frame.MouseEvent('click',{altKey:true,cancelable:true});
+  unbound.dispatchEvent(click);
+  assert.equal(click.defaultPrevented,false);
+  send('saylo:preview');
+  assert.equal(unbound.textContent,'original');
+  dom.window.close();
 });
 
 test('route projections include adapter selector refs and respect import identity',async t=>{

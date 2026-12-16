@@ -38,8 +38,8 @@ export function bindMessage(element:HTMLElement,runtime:MessageReader,ref:Messag
       };
     }
   }
+  const stop=runtime.subscribe(reset);
   element.addEventListener('click',inspect);
   window.addEventListener('message',receive);
-  const stop=runtime.subscribe(reset);
   return ()=>{reset();stop();element.removeEventListener('click',inspect);window.removeEventListener('message',receive);};
 }
