@@ -393,3 +393,41 @@ export async function renderMessageRequest<T>(options: MessageOptions, scope: re
     return { value, boot, revision: { format:'saylo-revision-boot/v2' as const, root:boot.root, boot } };
   } finally { instance.dispose(); }
 }
+
+/** Development updates retain the subscribed runtime and replace the prepared snapshot atomically. */
+export function createLiveMessages(options:MessageOptions) {
+  let current=createMessageRuntime(options);
+  const listeners=new Set<()=>void>();
+  const stop=current.subscribe(notify);
+  const initial=current.getServerSnapshot();
+  let disposed=false, generation=0;
+  function notify(){for(const fn of [...listeners]) fn();}
+  return {
+    getSnapshot:()=>current.getSnapshot(),
+    getServerSnapshot:()=>options.boot ? initial : current.getSnapshot(),
+    subscribe(fn:()=>void){
+      if(disposed) throw new Error('Live runtime disposed.');
+      listeners.add(fn);
+      return ()=>{listeners.delete(fn);};
+    },
+    prepare(refs:readonly MessageRef[],locale?:string){generation++;return current.prepare(refs,locale);},
+    extend(refs:readonly MessageRef[]){generation++;return current.extend(refs);},
+    async update(bundle:Bundle){
+      if(disposed) throw new Error('Live runtime disposed.');
+      const ticket=++generation;
+      const prior=current.getSnapshot();
+      const {boot, ...shared}=options;
+      const candidate=createMessageRuntime({...shared,locale:prior.locale,source:bundleSource(bundle)});
+      try {
+        await candidate.prepare(prior.coverage.map(slot=>({projectId:options.contract.projectId,
+          messageId:slot.slice(0,64),abi:slot.slice(65)})));
+        if(ticket!==generation || current.getSnapshot()!==prior) throw new Error('Superseded live update.');
+      } catch(error){candidate.dispose();throw error;}
+      current.dispose();
+      current=candidate;
+      current.subscribe(notify);
+      notify();
+    },
+    dispose(){disposed=true;generation++;stop();current.dispose();listeners.clear();},
+  };
+}

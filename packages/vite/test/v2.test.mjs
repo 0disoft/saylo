@@ -364,3 +364,16 @@ test('project migration keeps duplicate basenames and nested imports',async t=>{
   for(const sub of ['a','b'])assert.match(await readFile(path.join(cwd,'saylo-v2/src/'+sub+'/page.ts'),'utf8'),/messages as _messages .*\.\.\/\.\.\/messages.mjs/);
   assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);
 });
+
+import { createLiveMessages } from '@0disoft/saylo-core/v2';
+test('live runtime commits edits once and preserves the previous snapshot after invalid updates',async()=>{
+  const f=fixture(),live=createLiveMessages({source:bundleSource(f.bundle),contract:f.contract,locale:'en'});
+  const old=await live.prepare([f.hello]);
+  let calls=0;live.subscribe(()=>calls++);
+  await live.update(fixture('Updated {name}').bundle);
+  assert.equal(live.getSnapshot().t(f.hello,{name:'A'}),'Updated A');
+  await assert.rejects(live.update(fixture('Updated {name} {newArg}').bundle));
+  assert.equal(calls,1);
+  assert.equal(old.t(f.hello,{name:'A'}),'Hello A');
+  live.dispose();
+});

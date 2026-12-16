@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
 import { messageContract, chooseAsset, createMessageRuntime, bundleSource, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
@@ -9,9 +11,29 @@ export * from './message-verification.js';
 
 export function sayloMessages(config: string, registry: MessageRegistryV2): Plugin {
   const name = 'virtual:saylo/messages';
+  const event='saylo:messages:'+registry.projectId;
+  let serial=0;
+  let active: ReturnType<typeof loadProjectConfig> | undefined;
+  let identity:string|undefined;
   return {
     name: 'saylo-v2',
     resolveId(id) { if (id === name) return '\0' + name; },
+    async hotUpdate({file}) {
+      if (!active || this.environment.name!=='client') return;
+      const relative=path.relative(active.localesDir,file);
+      if (file!==path.resolve(config) && file!==active.reviews && file!==active.messageRegistry &&
+        (relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.json'))) return;
+      const ticket=++serial;
+      try {
+        const project=await buildMessageProject(config,registry.projectId,registry);
+        if(ticket!==serial) return [];
+        if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Regenerate bindings before reloading.');
+        this.environment.hot.send(event,{bundle:project.bundle});
+      } catch(error) {
+        if(ticket===serial) this.environment.hot.send(event,{error:String(error)});
+      }
+      return [];
+    },
     async load(id) {
       if (id !== '\0' + name) return;
       const project = await buildMessageProject(config,registry.projectId,registry);
@@ -19,6 +41,17 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
         for (const [hash,data] of Object.entries(project.bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });
         this.emitFile({ type: 'asset', fileName: 'saylo/release.json', source: JSON.stringify(project.bundle.release) });
+      }
+      if (this.environment.mode !== 'build') {
+        active=loadProjectConfig(config);
+        identity=digest(project.refs);
+        for (const file of [path.resolve(config),active.localesDir,active.reviews,active.messageRegistry])
+          if(file) this.addWatchFile(file);
+        return project.bindings.code + '\\nexport const developmentBundle = JSON.parse(' +
+          JSON.stringify(JSON.stringify(project.bundle)) + ');\\n' +
+          'export function connectMessages(runtime,onError=console.error){' +
+          'const event='+JSON.stringify(event)+';const listener=msg=>msg.error?onError(msg.error):runtime.update(msg.bundle).catch(onError);' +
+          'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';
       }
       return project.bindings.code;
     },
