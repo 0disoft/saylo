@@ -818,7 +818,11 @@ test('review queues use baseline, approval, work-file and source usage evidence 
   assert.equal(invalid.blocked, true);
   assert.equal((await f.state({ filter: 'conflict' })).total, 3);
   assert.equal((await resolve(conflicts, retired, 'save', 'Retired')).status, 409);
+  assert.deepEqual((await f.state({ q: '초안' })).rows.map(row => row.id), ['keep']);
   assert.equal((await resolve(conflicts, kept, 'keep', '')).status, 200);
+  const resolved = await f.state({ q: '초안' });
+  assert.equal(resolved.total, 0);
+  assert.deepEqual((await f.state({ snapshot: resolved.revision, q: '현재 번역' })).rows.map(row => row.id), ['keep']);
   assert.equal((await resolve(conflicts, kept, 'keep', '')).status, 409);
   assert.equal((await resolve(conflicts, retired, 'keep', '')).status, 200);
   const result = await (await resolve(conflicts, title, 'save', title.workDraft)).json();

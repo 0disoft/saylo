@@ -27,6 +27,11 @@ interface IndexedReviewRow {
   readonly searchText: string;
 }
 
+function indexedRow(row: ReviewRow): IndexedReviewRow {
+  const searchText = `${row.locale} ${row.namespace}:${row.id} ${row.source} ${row.originalTranslation ?? ''} ${row.workDraft ?? ''} ${row.movedFrom ?? ''}`;
+  return { row, searchText: searchText.toLowerCase() };
+}
+
 export type ReviewRowCache = WeakMap<TranslationWorkEntry, { readonly key: string; readonly item: IndexedReviewRow }>;
 
 export function reviewConflictVersion(conflict: TranslationRefreshConflict, translation = conflict.current?.originalTranslation) {
@@ -59,8 +64,7 @@ export function createReviewRows(work: TranslationWorkfile | undefined, diagnost
   const moves = new Map(relocations.map(move => [JSON.stringify([move.locale, move.to]), move.from]));
   function addRow(key: string, row: ReviewRow) {
     const movedFrom = moves.get(JSON.stringify([row.locale, row.namespace + ':' + row.id]));
-    const searchText = `${row.locale} ${row.namespace}:${row.id} ${row.source} ${row.originalTranslation ?? ''} ${row.workDraft ?? ''} ${movedFrom ?? ''}`;
-    rows.set(key, { row: movedFrom === undefined ? row : { ...row, movedFrom }, searchText: searchText.toLowerCase() });
+    rows.set(key, indexedRow(movedFrom === undefined ? row : { ...row, movedFrom }));
   }
   for (const entry of work?.entries ?? []) {
     const cached = cache?.get(entry);
@@ -103,7 +107,7 @@ export function indexReviewRows(rows: ReadonlyMap<string, IndexedReviewRow>,
     const row = source.row;
     if (row.conflict && isResolved(key, row.conflict)) {
       const { conflict: _resolved, workDraft: _older, ...display } = row;
-      item = { row: display, searchText: source.searchText };
+      item = indexedRow(display);
     }
     if (row.editable) {
       all.push(item);
