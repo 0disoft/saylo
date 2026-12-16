@@ -593,3 +593,25 @@ test('v2 review selects changed route slots and refuses stale ABI or contract ev
   assert.throws(()=>routeReviewKeys(b,{...diff,contract:'x'},['/']),/stale/);
   assert.throws(()=>routeReviewKeys(b,{...diff,routes:{'/':['x']}},['/']),/stale/);
 });
+
+test('live verification checks actual manifest, segment and SSR boot responses',async t=>{
+  const {createServer}=await import('node:http');
+  const f=fixture(),app=binding(f),state=await runtime(f).prepare([f.hello]);
+  const manifest='releases/'+f.bundle.release.root+'/manifest.json';
+  const server=createServer((req,res)=>{
+    const file=req.url.slice(1);
+    if(!file){
+      res.setHeader('Content-Type','text/html');
+      return res.end('<script type="application/json" id="saylo-boot">'+JSON.stringify(state.boot())+'</script>');
+    }
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify(file==='current.json'?{manifest}:file===manifest?f.bundle.release:f.bundle.segments[file.slice(0,-5)]));
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(()=>server.close());
+  const options={directory:'http://127.0.0.1:'+server.address().port+'/',pages:[{app:'shop',route:'/',url:'/',locale:'fr'}]};
+  const report=await api.verifyLiveMessages(f.bundle,[app],options);
+  assert.ok(report.passed && report.pages[0].complete);
+  options.pages[0].locale='en';
+  await assert.rejects(api.verifyLiveMessages(f.bundle,[app],options),/locale/);
+});

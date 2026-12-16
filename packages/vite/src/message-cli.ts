@@ -15,7 +15,7 @@ async function json(file:string|undefined,label:string) {
 
 export async function runMessageCli(args:readonly string[]){
   const {values:v,positionals}=parseArgs({args:[...args],allowPositionals:true,options:{
-    policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
+    live:{type:'string'},policies:{type:'string'},protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
     store:{type:'string'},budget:{type:'string'},compare:{type:'string'},receipt:{type:'string'},
     selection:{type:'string'},'retain-until':{type:'string'},'expect-plan':{type:'string'},
     'out-file':{type:'string'},help:{type:'boolean'},
@@ -26,7 +26,7 @@ export async function runMessageCli(args:readonly string[]){
       'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
       'build --config file [--registry file] [--out-file new.json]\n'+
       'optimize --apps file --bundle file --budget file [--compare previous.json] [--policies rules.json]\n'+
-      'plan|publish|verify --apps file --store dir --bundle file (publish requires --expect-plan id)\n'+
+      'plan|publish|verify --apps file --store dir --bundle file [--live checks.json] (publish requires --expect-plan id)\n'+
       'repartition --apps file --store dir --bundle file --retain-until UTC [--expect-plan id]\n'+
       'recover --apps file --store dir --compare prior.json --receipt file --selection file --retain-until UTC [--expect-plan id]');
     return;
@@ -58,6 +58,13 @@ export async function runMessageCli(args:readonly string[]){
     const budget=await json(v.budget,'budget');
     if(v.policies)budget.policies=await json(v.policies,'policies');
     const report=optimizeDelivery(await json(v.bundle,'bundle'),apps,budget,previous);
+    if(!report.passed)process.exitCode=1;
+    return emit(report);
+  }
+  if(v.live){
+    if(command!=='verify')throw new Error('--live requires verify.');
+    const {verifyLiveMessages}=await import('./message-live.js');
+    const report=await verifyLiveMessages(await json(v.bundle,'bundle'),apps,await json(v.live,'live'));
     if(!report.passed)process.exitCode=1;
     return emit(report);
   }
