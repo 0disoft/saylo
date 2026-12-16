@@ -2,7 +2,7 @@ import { gzipSync,brotliCompressSync } from 'node:zlib';
 import { addressOf, resolveMessageAssets, digest, type MessagePolicies, type Asset,type Bundle } from '@0disoft/saylo-core/v2';
 import { deploymentPlan, repack, verifyBundle, type App } from './message-verification.js';
 
-function candidates(bundle: Bundle, apps: readonly App[], maxBytes = 65536, requestCost = 1024) {
+export function candidates(bundle: Bundle, apps: readonly App[], maxBytes = 65536, requestCost = 1024) {
   deploymentPlan(bundle,apps,null);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || !Number.isSafeInteger(requestCost) || requestCost < 0)
     throw new RangeError('Invalid packing budget.');

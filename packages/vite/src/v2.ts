@@ -83,6 +83,7 @@ export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRe
         const output=routes?await buildRouteAssets(project,routes):undefined;
         const bundle=output?.bundle??project.bundle;
         if(output&&!output.fallback){
+          if(output.report)this.emitFile({type:'asset',fileName:'saylo/delivery-report.json',source:JSON.stringify(output.report)});
           for(const [fileName,source] of output.files)
             if(!Object.hasOwn(bundle.segments,fileName.slice(0,-5)))this.emitFile({type:'asset',fileName:'saylo/'+fileName,source});
 
@@ -108,7 +109,7 @@ export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRe
 }
 
 export * from './message-deployment.js';
-export * from './message-optimizer.js';
+export {optimizeSegments,optimizeDelivery,type DeliveryBudget} from './message-optimizer.js';
 export { createMessageFileStore } from './message-store.js';
 export { recoverMessageRetention,unlockMessageStore,planMessageRetention, applyMessageRetention, type Protection } from './message-retention.js';
 export * from './message-live.js';

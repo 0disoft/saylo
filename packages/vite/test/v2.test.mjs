@@ -1456,3 +1456,15 @@ test('route asset resolver hydrates from emitted files, prefetches and rejects m
   await assert.rejects(resolve('/bad','fr',signal),/variant/);
   await assert.rejects(createRouteAssetResolver({...options,parentRoot:'bad'}).resolve('/','fr',signal),/index/);
 });
+
+test('emitted delivery budget counts projected files once and compares cache content',async()=>{
+  const f=fixture(),options={...binding(f),locales:['fr'],delivery:{scope:'resolver'},budget:{compression:'raw',minSavings:1e8}};
+  const out=await api.buildRouteAssets(f,options);
+  const bytes=[...out.files].reduce((sum,[file,data])=>sum+(file.endsWith('.json')?Buffer.byteLength(data):0),0);
+  assert.equal(out.report.before.uniqueBytes,bytes);
+  assert.ok(out.report.before.rows.every(row=>row.requests>=3));
+  const again=await api.buildRouteAssets(f,{...options,delivery:{scope:'resolver',previousFiles:out.files}});
+  assert.equal(again.report.before.changed,0);
+  assert.equal(again.report.before.rows[0].warmBytes,0);
+  await assert.rejects(api.buildRouteAssets(f,{...options,budget:{maxRequests:2}}),/exceeds/);
+});
