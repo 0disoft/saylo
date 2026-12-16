@@ -772,6 +772,17 @@ test('template migration validates Vue and Svelte and refuses ambiguous scopes',
   assert.ok(convert('a.vue',`<template><p v-for="i18n in list">{{i18n.t('shop:pay')}}</p></template>`).manual.length);
 });
 
+test('Vue migration preserves translation calls inside dynamic directive arguments',async()=>{
+  const {migrateMessageSource,checkTemplate}=await import('@0disoft/saylo-typegen/v2');
+  for(const directive of [':[prop]','v-bind:[prop]','@[event]','v-on:[event]']){
+    const source='<template><button '+directive+'="i18n.t(\'shop:pay\')">OK</button></template>';
+    const result=migrateMessageSource('a.vue',source,new Set(['shop:pay']),'i18n','./messages.mjs',true);
+    assert.deepEqual(result.manual,[]);
+    assert.ok(result.text.includes(directive+'="i18n.t(messages[&quot;shop&quot;][&quot;pay&quot;])"'));
+    assert.deepEqual(checkTemplate('a.vue',result.text).calls.map(call=>call.parts),[['messages','shop','pay']]);
+  }
+});
+
 test('template migration keeps imports inside a trailing script after earlier replacements',async()=>{
   const {migrateMessageSource,checkTemplate}=await import('@0disoft/saylo-typegen/v2');
   for(const [file,markup,opening] of [
