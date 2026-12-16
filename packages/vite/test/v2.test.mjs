@@ -434,6 +434,17 @@ test('generated reference aliases, destructuring and unresolved calls produce gu
   assert.deepEqual(auto.index.routes[0].bindings,['shop:hello']);
   const prefix="import {messages} from 'virtual:saylo/messages'; const hello='pay'; ";
   const mutable=prefix+"let ref=messages.shop.hello; ";
+  for(const method of [
+    "const menu={[view.t(ref,{name:'T'})](){var ref=messages.shop.pay;}};",
+    "class Menu {[view.t(ref,{name:'T'})](){var ref=messages.shop.pay;}}",
+    "class Menu {static [view.t(ref,{name:'T'})](ref){return ref;}}"
+  ]){
+    await writeFile(file,mutable+method);
+    const result=await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en']});
+    assert.deepEqual(result.index.routes[0].bindings,['shop:hello'],method);
+  }
+  await writeFile(file,mutable+"const menu={open(){var ref=messages.shop.pay; view.t(ref,{amount:2});}}; menu.open();");
+  assert.deepEqual((await analyze(input,f)).evidence,api.routeEvidence(f.contract,{'/':[f.pay]}));
   await writeFile(file,mutable+"function title(x=view.t(ref,{name:'T'})){var ref=messages.shop.pay;} title();");
   assert.deepEqual((await analyze(input,f)).evidence,api.routeEvidence(f.contract,{'/':[f.hello]}));
   await writeFile(file,mutable+"function title(x=1){var ref=messages.shop.pay; view.t(ref,{amount:2});} title();");
