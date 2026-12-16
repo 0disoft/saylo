@@ -74,6 +74,22 @@
     "@babel/parser": "7",
     "saxes": "6.0.0"
   },
+  "peerDependencies": {
+    "svelte": "5",
+    "@vue/compiler-sfc": "3",
+    "astro": "7"
+  },
+  "peerDependenciesMeta": {
+    "svelte": {
+      "optional": true
+    },
+    "@vue/compiler-sfc": {
+      "optional": true
+    },
+    "astro": {
+      "optional": true
+    }
+  },
   "license": "Apache-2.0",
   "engines": {
     "node": "24.x"
