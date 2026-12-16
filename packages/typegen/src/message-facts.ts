@@ -59,7 +59,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
           !globalNames.has('require') && args.length===1 && args[0]?.type==='StringLiteral' &&
           /(^|\/)messages\.mjs$/.test(name(args[0]))){
           imports.push({spec:name(args[0]),original:'messages',id:name(n.id),importing:true});
-        }else declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
+        }else declare(n.id,expression(n.init,true),!!parent && exportedDeclarations.has(parent));
       }
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {

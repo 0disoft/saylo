@@ -1208,6 +1208,12 @@ test('route projections include adapter selector refs and respect import identit
   const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':['src/view.ts']}}};
   const f=fixture();
   const prefix="import {messages} from 'virtual:saylo/messages'; ";
+  for(const init of ['useMessage!', 'useMessage as typeof useMessage', 'useMessage satisfies typeof useMessage']){
+    await writeFile(file,prefix+"import {useMessage} from '@0disoft/saylo-react'; const useLabel="+init+"; "+
+      "view.t(messages.shop.hello,{name:'A'}); useLabel(runtime,messages.shop.pay,{amount:2});");
+    const result=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
+    assert.deepEqual(result.index.routes[0].bindings.sort(),['shop:hello','shop:pay'],init);
+  }
   for(const call of ['view.t!(', '(view.t as typeof view.t)(', 'view.tParts!(', 'ui!.useMessage!(runtime,']){
     await writeFile(file,prefix+"import * as ui from '@0disoft/saylo-react'; "+
       "view.t(messages.shop.hello,{name:'A'}); "+call+"messages.shop.pay,{amount:2});");
