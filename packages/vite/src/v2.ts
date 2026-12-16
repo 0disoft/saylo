@@ -119,4 +119,4 @@ export * from './message-optimizer.js';
 export { createMessageFileStore } from './message-store.js';
 export { recoverMessageRetention,unlockMessageStore,planMessageRetention, applyMessageRetention, type Protection } from './message-retention.js';
 export * from './message-live.js';
-export {cancelDeployment,newExecutionId,deploymentStatus,deploymentRollback,runDeployment} from './message-jobs.js';
+export {diagnoseDeployment,cancelDeployment,newExecutionId,deploymentStatus,deploymentRollback,runDeployment} from './message-jobs.js';

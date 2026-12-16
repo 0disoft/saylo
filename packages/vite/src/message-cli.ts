@@ -23,6 +23,7 @@ export async function runMessageCli(args:readonly string[]){
   const command=positionals[0];
   if(v.help || !command){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
+      'doctor --store dir [--protect roots.json]\n'+
       'execution-id | cancel --store dir --job id --expect-plan PLAN\n'+
       'deploy|resume [--job id] --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
       'status|rollback-plan --store dir --job id (rollback-plan requires --apps)\n'+
@@ -62,6 +63,10 @@ export async function runMessageCli(args:readonly string[]){
       return emit(await applyMessageRetention(v.store,policy,expected));
     }
     return emit(await planMessageRetention(v.store,policy));
+  }
+  if(command==='doctor'){
+    if(!v.store)throw new Error('Supply --store.');
+    return emit(await (await import('./message-jobs.js')).diagnoseDeployment(v.store,v.protect?await json(v.protect,'protect'):undefined));
   }
   if(command==='execution-id')return emit({executionId:(await import('./message-jobs.js')).newExecutionId()});
   if(command==='cancel'){

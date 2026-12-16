@@ -13,7 +13,15 @@ type Phase=typeof phases[number];
 type Plan=ReturnType<typeof deploymentPlan>;
 const closed=(phase:Phase)=>phase==='cancelled'||phase==='superseded';
 export const newExecutionId=()=>digest(randomUUID());
-interface Job {executionId?:string;plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
+interface JobEvent {
+  phase:Phase;
+  at:number;
+  elapsedMs:number;
+  code?:string;
+  routes?:{route:string;locale:string}[];
+  summary?:{requests:number;pages:number;inherited:number};
+}
+interface Job {history?:JobEvent[];executionId?:string;plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
 const valid=(id:string)=>/^[a-f0-9]{64}$/.test(id);
 async function directory(root:string){
   const dir=path.join(root,'.saylo-jobs');
@@ -48,7 +56,7 @@ export async function listJobs(root:string){
   }
   return jobs;
 }
-async function advance(root:string,id:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string){
+async function advance(root:string,id:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string,event?:JobEvent){
   return lockedStore(root,async()=>{
     const dir=await directory(root),previous=await readJob(root,id);
     if(previous && (closed(previous.phase)||previous.plan.planId!==plan.planId))throw new Error('Closed or conflicting deployment.');
@@ -59,8 +67,13 @@ async function advance(root:string,id:string,plan:Plan,phase:Phase,liveDigest:st
       phase=active===plan.expected?'cancelled':'superseded';
     }
     if(previous && previous.liveDigest!==liveDigest)throw new Error('Live checks changed.');
-    if(previous && phases.indexOf(previous.phase)>=phases.indexOf(phase))return previous;
-    const job:Job={executionId:id,plan,phase,liveDigest,updated:Date.now(),...(proof?{proof}:{})};
+    if(previous && phases.indexOf(previous.phase)>=phases.indexOf(phase)){
+      if(!event?.code && !(phase==='verified'&&event))return previous;
+      phase=previous.phase;
+    }
+    const updated=Date.now();
+    const history=[...(previous?.history??[]),event??{phase,at:updated,elapsedMs:0}];
+    const job:Job={executionId:id,plan,phase,liveDigest,updated,history,...(proof?{proof}:previous?.proof?{proof:previous.proof}:{})};
     const temp=path.join(dir,'pending-'+randomUUID());
     await writeFile(temp,JSON.stringify({job,hash:digest(job)}),{flag:'wx',flush:true});
     await rename(temp,path.join(dir,id+'.json'));
@@ -101,11 +114,20 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
     throw new Error('Stale deployment job.');
   const liveDigest=options.live?digest(options.live):null;
   if(existing && existing.liveDigest!==liveDigest)throw new Error('Live checks changed.');
-  const mark=async(phase:Phase,proof?:string)=>{
-    const job=await advance(root,id,plan,phase,liveDigest,proof);
+  let phase:Phase=existing?.phase??'planned';
+  let started=performance.now();
+  function event(step:Phase):JobEvent{
+    const elapsedMs=Math.round(performance.now()-started);
+    started=performance.now();
+    return {phase:step,at:Date.now(),elapsedMs};
+  }
+  const mark=async(step:Phase,proof?:string,summary?:JobEvent['summary'])=>{
+    phase=step;
+    const job=await advance(root,id,plan,step,liveDigest,proof,{...event(step),...(summary?{summary}:{})});
     options.progress?.(job.phase);
     return job;
   };
+  try{
   if(!existing)await mark('planned');
   if(active!==plan.root){
     await mark('staging');
@@ -119,6 +141,39 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   const report=options.live?await verifyLiveMessages(current,apps,options.live):undefined;
   if(report&&!report.passed)throw new Error('Live verification failed.');
   if((await store.current())?.release.root!==plan.root)throw new Error('Deployment superseded.');
-  job=await mark('verified',digest(report??plan));
+  job=await mark('verified',digest(report??plan),report?{requests:report.requests,pages:report.pages.length,inherited:report.inherited.length}:undefined);
   return {job,receipt:{format:'saylo-catalog-transition/v2' as const,plan},report};
+  }catch(error){
+    const code=error instanceof Error && error.name==='AbortError'?'ABORTED':
+      phase==='committed'?'VERIFY_FAILED':phase==='staged'?'PROMOTION_FAILED':'STAGING_FAILED';
+    const routes=options.live?.pages?.map(({route,locale})=>({route,locale}));
+    try{
+      const current=await readJob(root,id);
+      if(current&&!closed(current.phase))await advance(root,id,plan,current.phase,liveDigest,undefined,
+        {...event(phase),code,...(routes?{routes}:{})});
+    }catch(recordError){throw new AggregateError([error,recordError],'Deployment and history write failed.');}
+    throw error;
+  }
+}
+
+export async function diagnoseDeployment(directory:string,protection?:import('./message-retention.js').Protection){
+  const root=await realpath(directory);
+  const entries=await readdir(root);
+  const jobs=entries.includes('.saylo-jobs')?await listJobs(root):[];
+  const store=await createMessageFileStore(root);
+  const active=(await store.current())?.release.root??null;
+  const pending=jobs.filter(j=>!closed(j.phase)&&j.phase!=='verified').map(job=>({
+    executionId:job.executionId??job.plan.planId,phase:job.phase,
+    lastEvent:job.history?.at(-1),
+    action:job.plan.root===active?'verify':job.plan.expected===active&&job.phase!=='committed'?'resume':'inspect'
+  }));
+  const previous=new Set(jobs.filter(j=>!closed(j.phase)&&j.plan.root===active).map(j=>j.plan.expected));
+  const rollbackRoots=[...previous].filter(id=>id!==null&&id!==active&&entries.includes(id+'.json'));
+  const quarantines=entries.filter(name=>name.startsWith('.retention-'));
+  const locked=entries.includes('.saylo-storage.lock')||entries.includes('.saylo-promotion.lock');
+  const storage=protection&&active&&!locked&&!quarantines.length?
+    await (await import('./message-retention.js')).planMessageRetention(root,protection):undefined;
+  return {active,locked,quarantines,rollbackRoots,pending,
+    latestVerified:jobs.filter(j=>j.phase==='verified'&&j.plan.root===active).sort((a,b)=>b.updated-a.updated)[0]?.history?.slice().reverse().find(e=>e.phase==='verified'&&!e.code),
+    ...(storage?{totalBytes:storage.totalBytes,reclaimableBytes:storage.reclaimableBytes,protectedRoots:storage.protectedRoots}:{})};
 }

@@ -836,3 +836,19 @@ test('automatic route delivery emits verified projections and deduplicated segme
   }
   await assert.rejects(api.buildRouteAssets(f,{...options,server:{...app.server,routes:{}}}),/Incompatible/);
 });
+
+test('doctor reports failed phases and records recovery without logging exception content',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-doctor-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const f=fixture(),apps=[binding(f)],id=api.deploymentPlan(f.bundle,apps,null).planId;
+  await assert.rejects(api.runDeployment(root,f.bundle,apps,id,{progress(p){if(p==='staged')throw Error('private-value')}}));
+  const pending=await api.diagnoseDeployment(root);
+  assert.equal(pending.pending[0].action,'resume');
+  assert.equal(pending.pending[0].lastEvent.code,'PROMOTION_FAILED');
+  const {job}=await api.runDeployment(root,f.bundle,apps,id);
+  assert.ok(!JSON.stringify(job).includes('private-value'));
+  const ok=await api.diagnoseDeployment(root,{complete:true,roots:[],asOf:Date.now(),graceMs:0});
+  assert.equal(ok.latestVerified.phase,'verified');
+  assert.equal(ok.pending.length,0);
+  assert.ok(ok.totalBytes>0);
+});
