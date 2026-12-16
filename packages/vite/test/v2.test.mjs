@@ -655,3 +655,31 @@ test('retention protects journaled rollbacks and recovers both sides of the dele
   }
   assert.equal((await api.createMessageFileStore(root).then(s=>s.current())).release.root,b.bundle.release.root);
 });
+
+test('a resumed publication cannot silently drop required live verification',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'live-journal-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const a=fixture(),apps=[binding(a)],id=api.deploymentPlan(a.bundle,apps,null).planId;
+  await assert.rejects(api.runDeployment(root,a.bundle,apps,id,{
+    live:{directory:'https://example.invalid/'},progress:p=>{if(p==='committed')throw Error('pause');}
+  }),/pause/);
+  await assert.rejects(api.runDeployment(root,a.bundle,apps,id),/Live checks changed/);
+  assert.equal((await api.deploymentStatus(root,id)).job.phase,'committed');
+});
+
+test('multiple production scopes emit a single directory and separate bindings',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-scopes-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const config=path.join(root,'saylo.config.json');
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await writeFile(config,JSON.stringify({baseLocale:'en',localesDir:'locales'}));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hi","pay":"Pay"}');
+  const entry=path.join(root,'index.js');
+  await writeFile(entry,"export const a=()=>import('virtual:saylo/messages/home'); export const b=()=>import('virtual:saylo/messages/pay');");
+  const result=await build({root,configFile:false,logLevel:'silent',plugins:[api.sayloMessages(config,registry,{home:['shop:hello'],pay:['shop:pay']})],
+    build:{write:false,rollupOptions:{input:entry,preserveEntrySignatures:'strict'}}});
+  assert.equal(result.output.filter(x=>x.fileName==='saylo/release.json').length,1);
+  const chunks=result.output.filter(x=>x.type==='chunk'&&x.isDynamicEntry);
+  assert.equal(chunks.length,2);
+  for(const chunk of chunks)assert.equal(registry.entries.filter(e=>chunk.code.includes(e.messageId)).length,1);
+});

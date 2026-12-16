@@ -32,6 +32,7 @@ function http(value:string){
   return url;
 }
 export async function verifyLiveMessages(bundle:Bundle,apps:readonly App[],options:LiveCheck){
+  if(!/^[a-f0-9]{64}$/.test(bundle.release.root))throw new Error('Invalid root.');
   const base=http(options.directory);
   if(!base.pathname.endsWith('/'))throw new Error('Expected directory URL.');
   const origin=http(options.site??base.origin).origin;

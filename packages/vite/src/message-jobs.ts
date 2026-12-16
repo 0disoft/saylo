@@ -11,7 +11,7 @@ import {verifyLiveMessages,type LiveCheck} from './message-live.js';
 const phases=['planned','staging','staged','committed','verified'] as const;
 type Phase=typeof phases[number];
 type Plan=ReturnType<typeof deploymentPlan>;
-interface Job {plan:Plan;phase:Phase;updated:number;proof?:string}
+interface Job {plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
 const valid=(id:string)=>/^[a-f0-9]{64}$/.test(id);
 async function directory(root:string){
   const dir=path.join(root,'.saylo-jobs');
@@ -46,11 +46,12 @@ export async function listJobs(root:string){
   }
   return jobs;
 }
-async function advance(root:string,plan:Plan,phase:Phase,proof?:string){
+async function advance(root:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string){
   return lockedStore(root,async()=>{
     const dir=await directory(root),previous=await readJob(root,plan.planId);
+    if(previous && previous.liveDigest!==liveDigest)throw new Error('Live checks changed.');
     if(previous && phases.indexOf(previous.phase)>=phases.indexOf(phase))return previous;
-    const job:Job={plan,phase,updated:Date.now(),...(proof?{proof}:{})};
+    const job:Job={plan,phase,liveDigest,updated:Date.now(),...(proof?{proof}:{})};
     const temp=path.join(dir,'pending-'+randomUUID());
     await writeFile(temp,JSON.stringify({job,hash:digest(job)}),{flag:'wx',flush:true});
     await rename(temp,path.join(dir,plan.planId+'.json'));
@@ -79,8 +80,10 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   if(plan.planId!==approval)throw new Error('Deployment approval mismatch.');
   if(existing && active!==plan.root && (active!==plan.expected||phases.indexOf(existing.phase)>=3))
     throw new Error('Stale deployment job.');
+  const liveDigest=options.live?digest(options.live):null;
+  if(existing && existing.liveDigest!==liveDigest)throw new Error('Live checks changed.');
   const mark=async(phase:Phase,proof?:string)=>{
-    const job=await advance(root,plan,phase,proof);
+    const job=await advance(root,plan,phase,liveDigest,proof);
     options.progress?.(job.phase);
     return job;
   };

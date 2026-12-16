@@ -28,12 +28,15 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
   const event='saylo:messages:'+registry.projectId;
   const compiler=createIncrementalCompiler();
   const build=()=>buildMessageProject(config,registry.projectId,registry,{},incremental?compiler.compile:undefined);
+  let built:ReturnType<typeof build>|undefined;
+  let emitted=false;
   let latest:Bundle|undefined;
   let serial=0;
   let active: ReturnType<typeof loadProjectConfig> | undefined;
   let identity:string|undefined;
   return {
     name: 'saylo-v2',
+    buildStart(){built=undefined;emitted=false;},
     configureServer(server) {
       if(incremental)server.ws.on(event+':sync',(_,client)=>{
         if(latest)client.send(event,{bundle:latest});
@@ -65,9 +68,10 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
     async load(id) {
       const scope=id.startsWith('\0'+name+'/')?scopes[id.slice(name.length+2)]:undefined;
       if (id !== '\0' + name && !scope) return;
-      const project = await build();
+      const project=this.environment.mode==='build'?await (built??=build()):await build();
       if(scope && this.environment.mode!=='build')return scopedBindings(project,scope).code;
-      if (this.environment.mode === 'build') {
+      if (this.environment.mode === 'build' && !emitted) {
+        emitted=true;
         for (const [hash,data] of Object.entries(project.bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });
         this.emitFile({ type: 'asset', fileName: 'saylo/release.json', source: JSON.stringify(project.bundle.release) });
@@ -82,7 +86,8 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
           'export function connectMessages(runtime,onError=console.error){' +
           'const event='+JSON.stringify(event)+';let current=developmentBundle;let work=Promise.resolve();'+
           'const listener=msg=>{work=work.then(async()=>{if(msg.error)return onError(msg.error);'+
-          'const next=msg.bundle??applyMessageDelta(current,msg.delta);await runtime.update(next);current=next;'+
+          (incremental?'const next=msg.bundle??applyMessageDelta(current,msg.delta);':'const next=msg.bundle;')+
+          'await runtime.update(next);current=next;'+
           '}).catch(error=>{if(msg.delta)import.meta.hot?.send(event+":sync",{});onError(error)})};'+
           'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';
       }
