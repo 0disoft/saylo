@@ -32,6 +32,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
     const p=node(pattern);
     if(!p)return;
     if(p.type==='Identifier')accept(p);
+    else if(['TSNonNullExpression','TSAsExpression','TSTypeAssertion','TSSatisfiesExpression'].includes(p.type))
+      identifiers(p.expression,accept);
     else if(p.type==='ObjectPattern')for(const item of nodes(p.properties))identifiers(item.value??item.argument,accept);
     else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))identifiers(item,accept);
     else if(p.type==='AssignmentPattern'||p.type==='RestElement')identifiers(p.left??p.argument,accept);
