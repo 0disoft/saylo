@@ -15,11 +15,16 @@ export async function lockedStore<T>(root:string,work:()=>Promise<T>) {
   const lock=path.join(root,'.saylo-storage.lock');
   await mkdir(lock);
   const owner=path.join(lock,'owner');
+  let initialized=false;
   try{
     await writeFile(owner,String(process.pid),{flag:'wx'});
+    initialized=true;
     return await work();
   }finally{
-    await unlink(owner);
+    try { await unlink(owner); }
+    catch(error){
+      if(initialized || !(error instanceof Error && 'code' in error && error.code==='ENOENT'))throw error;
+    }
     await rmdir(lock);
   }
 }

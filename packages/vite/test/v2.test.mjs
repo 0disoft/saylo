@@ -270,6 +270,32 @@ test('projection removes unrelated directory rows, contract slots and segment pa
   await assert.rejects(runtime(projected).prepare([f.pay]));
 });
 
+async function withStoreWriteFailure(t,inject,run){
+  const {default:fs}=await import('node:fs/promises');
+  const {syncBuiltinESMExports}=await import('node:module');
+  const write=fs.writeFile;
+  const mock=t.mock.method(fs,'writeFile',(...args)=>inject(write,...args));
+  syncBuiltinESMExports();
+  try { await run(); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+}
+
+test('failed owner creation releases the storage lock and preserves the write error',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-owner-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const f=fixture(), apps=[binding(f)], store=await api.createMessageFileStore(root);
+  const plan=api.deploymentPlan(f.bundle,apps,null);
+  const publish=()=>api.publishMessages(store,f.bundle,apps,plan);
+  const failure=Object.assign(new Error('owner disk full'),{code:'ENOSPC'});
+  await withStoreWriteFailure(t,async(write,file,...args)=>{
+    if(typeof file==='string' && path.basename(file)==='owner')throw failure;
+    return write(file,...args);
+  },()=>assert.rejects(publish(),error=>error===failure));
+  assert.equal(await store.current(),undefined);
+  await publish();
+  assert.equal((await store.current()).release.root,f.bundle.release.root);
+});
+
 test('local store publishes, reopens and rolls back on disk with the existing CAS protocol',async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'saylo-v2-store-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
