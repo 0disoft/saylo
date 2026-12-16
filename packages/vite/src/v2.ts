@@ -2,7 +2,7 @@ import path from 'node:path';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
 import type { MessageRegistryV2 } from '@0disoft/saylo-core/v2';
-import { digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
+import { createIncrementalCompiler,messageDelta,type Bundle,digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
 export * from './message-verification.js';
 
@@ -23,15 +23,21 @@ export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessa
   return {messages,contract,code:'export const messages=JSON.parse('+JSON.stringify(JSON.stringify(messages))+');\nexport const contract='+JSON.stringify(contract)+';'};
 }
 
-export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}): Plugin {
+export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental=false): Plugin {
   const name = 'virtual:saylo/messages';
   const event='saylo:messages:'+registry.projectId;
+  const compiler=createIncrementalCompiler();
+  const build=()=>buildMessageProject(config,registry.projectId,registry,{},incremental?compiler.compile:undefined);
+  let latest:Bundle|undefined;
   let serial=0;
   let active: ReturnType<typeof loadProjectConfig> | undefined;
   let identity:string|undefined;
   return {
     name: 'saylo-v2',
     configureServer(server) {
+      if(incremental)server.ws.on(event+':sync',(_,client)=>{
+        if(latest)client.send(event,{bundle:latest});
+      });
       const project=loadProjectConfig(config);
       for (const file of [path.resolve(config),project.localesDir,project.reviews,project.messageRegistry])
         if (file) server.watcher.add(file);
@@ -44,10 +50,13 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
         (relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.json'))) return;
       const ticket=++serial;
       try {
-        const project=await buildMessageProject(config,registry.projectId,registry);
+        const project=await build();
         if(ticket!==serial) return [];
         if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Regenerate bindings before reloading.');
-        this.environment.hot.send(event,{bundle:project.bundle});
+        const previous=latest;
+        latest=project.bundle;
+        if(incremental && previous)this.environment.hot.send(event,{delta:messageDelta(previous,latest)});
+        else this.environment.hot.send(event,{bundle:latest});
       } catch(error) {
         if(ticket===serial) this.environment.hot.send(event,{error:String(error)});
       }
@@ -56,22 +65,28 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
     async load(id) {
       const scope=id.startsWith('\0'+name+'/')?scopes[id.slice(name.length+2)]:undefined;
       if (id !== '\0' + name && !scope) return;
-      const project = await buildMessageProject(config,registry.projectId,registry);
-      if(scope)return scopedBindings(project,scope).code;
+      const project = await build();
+      if(scope && this.environment.mode!=='build')return scopedBindings(project,scope).code;
       if (this.environment.mode === 'build') {
         for (const [hash,data] of Object.entries(project.bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });
         this.emitFile({ type: 'asset', fileName: 'saylo/release.json', source: JSON.stringify(project.bundle.release) });
       }
       if (this.environment.mode !== 'build') {
+        latest=project.bundle;
         active=loadProjectConfig(config);
         identity=digest(project.refs);
         return project.bindings.code + '\nexport const developmentBundle = JSON.parse(' +
           JSON.stringify(JSON.stringify(project.bundle)) + ');\n' +
+          (incremental?"import {applyMessageDelta} from '@0disoft/saylo-core/v2';":"")+
           'export function connectMessages(runtime,onError=console.error){' +
-          'const event='+JSON.stringify(event)+';const listener=msg=>msg.error?onError(msg.error):runtime.update(msg.bundle).catch(onError);' +
+          'const event='+JSON.stringify(event)+';let current=developmentBundle;let work=Promise.resolve();'+
+          'const listener=msg=>{work=work.then(async()=>{if(msg.error)return onError(msg.error);'+
+          'const next=msg.bundle??applyMessageDelta(current,msg.delta);await runtime.update(next);current=next;'+
+          '}).catch(error=>{if(msg.delta)import.meta.hot?.send(event+":sync",{});onError(error)})};'+
           'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';
       }
+      if(scope)return scopedBindings(project,scope).code;
       return project.bindings.code + '\nexport const developmentBundle = undefined; export function connectMessages(){return ()=>{}}\n';
     },
   };

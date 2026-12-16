@@ -567,3 +567,19 @@ test('template migration validates Vue and Svelte and refuses ambiguous scopes',
   }
   assert.ok(convert('a.vue',`<template><p v-for="i18n in list">{{i18n.t('shop:pay')}}</p></template>`).manual.length);
 });
+
+test('incremental compiler reuses unaffected namespaces and deltas reject stale clients',async()=>{
+  const {createIncrementalCompiler,messageDelta,applyMessageDelta}=await import('@0disoft/saylo-core/v2');
+  const other=parseCatalog('{"a":"B"}',{locale:'en',namespace:'other'});
+  const doc={...registry,entries:[...registry.entries,{key:'other:a',messageId:digest('a')}]};
+  const cache=createIncrementalCompiler();
+  const first=cache.compile(doc,'en',[...fixture().catalogs,other]);
+  const files=[...fixture('Hey {name}').catalogs,other];
+  const after=cache.compile(doc,'en',files);
+  assert.equal(cache.reused(),1);
+  assert.deepEqual(after.bundle,compileMessages(doc,'en',files).bundle);
+  const delta=messageDelta(first.bundle,after.bundle);
+  assert.equal(Object.keys(delta.segments).length,1);
+  assert.deepEqual(applyMessageDelta(first.bundle,delta),after.bundle);
+  assert.throws(()=>applyMessageDelta(after.bundle,delta),/parent/);
+});

@@ -439,3 +439,61 @@ export function createLiveMessages(options:MessageOptions) {
 }
 export { createMessageSession } from './message-session.js';
 export type { SessionOptions, RouteTarget } from './message-session.js';
+
+/** One successful generation per namespace. Invalidations include approvals and the base ABI. */
+export function createIncrementalCompiler(){
+  let previous=new Map<string,{key:string;output:ReturnType<typeof compileMessages>}>();
+  function group<T>(items:readonly T[],key:(item:T)=>string){
+    const map=new Map<string,T[]>();
+    for(const item of items){
+      const id=key(item),rows=map.get(id)??[];
+      rows.push(item);
+      map.set(id,rows);
+    }
+    return map;
+  }
+  let reused=0;
+  function compile(...args:Parameters<typeof compileMessages>):ReturnType<typeof compileMessages>{
+    const [registry,base,catalogs,reviewed=new Set<string>(),policy={}]=args;
+    const keys=registryKeys(registry);
+    const groups=group(catalogs,c=>c.namespace);
+    const entries=group([...keys],([key])=>key.split(':')[0]!);
+    if(policy.stablePositions||!entries.size||groups.size!==entries.size||
+      [...entries.keys()].some(n=>!groups.has(n)))return compileMessages(...args);
+    const next=new Map<string,{key:string;output:ReturnType<typeof compileMessages>}>();
+    const refs:Record<string,MessageRef>={},rows:Asset[]=[],segments:Record<string,Segment>={};
+    reused=0;
+    for(const [name,files] of groups){
+      const subset={...registry,entries:entries.get(name)!.map(([key,messageId])=>({key,messageId}))};
+      const approvals=files.flatMap(f=>Object.keys(f.messages).map(id=>JSON.stringify([f.locale,name,id])).filter(id=>reviewed.has(id)));
+      const key=digest([subset,base,files,approvals]);
+      const old=previous.get(name);
+      const output=old?.key===key?old.output:compileMessages(subset,base,files,reviewed);
+      if(output===old?.output)reused++;
+      next.set(name,{key,output});
+      Object.assign(refs,output.refs);
+      Object.assign(segments,output.bundle.segments);
+      rows.push(...output.bundle.release.assets);
+    }
+    const release=sealRelease(registry.projectId,base,rows);
+    previous=next;
+    return immutableSnapshot({refs,contract:messageContract(registry.projectId,base,Object.values(refs)),bundle:{release,segments}});
+  }
+  return {compile,reused:()=>reused};
+}
+
+export function messageDelta(previous:Bundle,next:Bundle){
+  const segments=Object.fromEntries(Object.entries(next.segments).filter(([id])=>!previous.segments[id]));
+  return {parent:previous.release.root,release:next.release,segments};
+}
+export function applyMessageDelta(previous:Bundle,delta:ReturnType<typeof messageDelta>):Bundle{
+  const {release}=verifyRelease(delta.release);
+  check(previous.release.root===delta.parent && previous.release.projectId===release.projectId,'delta parent');
+  const segments:Record<string,Segment>={};
+  for(const id of new Set(release.assets.map(a=>a.segment))){
+    const data=delta.segments[id]??previous.segments[id];
+    check(data && digest(data)===id,'delta segment');
+    segments[id]=data;
+  }
+  return immutableSnapshot({release,segments});
+}
