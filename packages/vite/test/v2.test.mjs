@@ -729,3 +729,13 @@ test('fresh execution after rollback preserves history and cancelled staging rel
   assert.notEqual(first.job.executionId,again.job.executionId);
   assert.equal(again.job.plan.planId,first.job.plan.planId);
 });
+
+test('review distinguishes text changes, dependent translations and source offsets',async()=>{
+  const {routeReviewImpact}=await import('@0disoft/saylo-typegen/v2');
+  const a=fixture(),b=fixture('A longer greeting {name}');
+  const {changes,evidence}=routeReviewImpact(b,binding(b).client,a,binding(a).client,['ko']);
+  assert.deepEqual(evidence.routes['/pay'],[]);
+  assert.deepEqual(changes.filter(c=>c.route==='/').map(c=>c.reason).sort(),['missing','review','source']);
+  const same=routeReviewImpact(a,binding(a).client,a,binding(a).client);
+  assert.deepEqual(same.changes,[]);
+});

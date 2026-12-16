@@ -1,4 +1,4 @@
-import {compileMessages,digest,slotOf,type MessageContract,type MessageRegistryV2} from '@0disoft/saylo-core/v2';
+import {messageMeaning,addressOf,readRecord,compileMessages,digest,slotOf,type MessageContract,type MessageRegistryV2} from '@0disoft/saylo-core/v2';
 import type {CatalogInspection} from './catalog-files.js';
 import type {MessageRegistry} from './message-registry.js';
 
@@ -11,25 +11,47 @@ function validate(e:Evidence,contract:MessageContract){
     throw new Error('Unresolved or stale route evidence.');
 }
 function meanings(project:Compiled){
-  const rows=new Map<string,string[]>();
+  const rows=new Map<string,Map<string,{value:string;approved:boolean}>>();
   for(const row of project.bundle.release.assets){
-    const values=rows.get(row.slot)??[];
-    values.push(digest([row.locale,row.digest]));
-    rows.set(row.slot,values);
+    const {slot,locale}=row;
+    const packed=project.bundle.segments[row.segment]!.records[addressOf(slot,locale)]!;
+    const message=readRecord(row,packed).messages[slot]!;
+    const values=rows.get(slot)??new Map();
+    values.set(locale,{value:messageMeaning(slot,locale,message),approved:!!row.approval});
+    rows.set(slot,values);
   }
-  return new Map([...rows].map(([slot,v])=>[slot,digest(v)]));
+  return rows;
 }
-export function routeReviewChanges(project:Compiled,current:Evidence,previous:Compiled,prior:Evidence){
+export function routeReviewImpact(project:Compiled,current:Evidence,previous:Compiled,prior:Evidence,targets:readonly string[]=[]){
   validate(current,project.contract);
   validate(prior,previous.contract);
-  if(previous.contract.projectId!==project.contract.projectId||previous.contract.baseLocale!==project.contract.baseLocale)
+  const base=project.contract.baseLocale;
+  if(previous.contract.projectId!==project.contract.projectId||previous.contract.baseLocale!==base)
     throw new Error('Unrelated route history.');
   const before=meanings(previous),after=meanings(project);
-  const routes=Object.fromEntries(Object.entries(current.routes).map(([id,slots])=>{
-    const old=new Set(Object.hasOwn(prior.routes,id)?prior.routes[id]:[]);
-    return [id,slots.filter(s=>!old.has(s)||before.get(s)!==after.get(s))];
+  const locales=new Set([...targets,...project.bundle.release.assets.map(r=>r.locale),...previous.bundle.release.assets.map(r=>r.locale)]);
+  const keys=new Map(Object.entries(project.refs).map(([key,ref])=>[slotOf(ref,project.contract.projectId),key]));
+  const changes:{route:string;key:string;slot:string;locale:string;reason:string}[]=[];
+  const routes=Object.fromEntries(Object.entries(current.routes).map(([route,slots])=>{
+    const old=new Set(Object.hasOwn(prior.routes,route)?prior.routes[route]:[]);
+    return [route,slots.filter(slot=>{
+      const a=before.get(slot),b=after.get(slot);
+      const sourceChanged=a?.get(base)?.value!==b?.get(base)?.value;
+      let changed=!old.has(slot)||sourceChanged;
+      for(const locale of locales){
+        const from=a?.get(locale),to=b?.get(locale);
+        const reason=!to?'missing':!old.has(slot)?'new-use':from?.value!==to.value?
+          (locale===base?'source':'translation'):sourceChanged?'review':from.approved!==to.approved?'approval':undefined;
+        if(reason)changes.push({route,key:keys.get(slot)!,slot,locale,reason});
+        if(from?.value!==to?.value)changed=true;
+      }
+      return changed;
+    })];
   }));
-  return {...current,routes};
+  return {changes,evidence:{...current,routes}};
+}
+export function routeReviewChanges(...args:Parameters<typeof routeReviewImpact>){
+  return routeReviewImpact(...args).evidence;
 }
 export function routeReviewKeys(project:Compiled,evidence:Evidence,ids:readonly string[]){
   validate(evidence,project.contract);
