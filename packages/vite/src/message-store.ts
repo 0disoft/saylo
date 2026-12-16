@@ -1,3 +1,4 @@
+import { lockedStore } from './message-retention.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { releaseManifestDigest, releaseManifestPath } from './catalog-release-la
 import type { SegmentStore } from './v2.js';
 
 /** Use a dedicated v2 directory per independent application pointer.
- * This store retains all immutable artifacts, including pins after their deadline. */
+ * Automatic cleanup is disabled. Use a reviewed retention plan. */
 export async function createMessageFileStore(directory: string) {
   const root = await realpath(directory);
   const pointer = await createFileCatalogPromotionStore(root);
@@ -64,7 +65,11 @@ export async function createMessageFileStore(directory: string) {
       return true;
     },
   };
-  return { ...store, async current(): Promise<Bundle | undefined> {
+  return {
+    putImmutable:(name:string,data:string)=>lockedStore(root,()=>store.putImmutable(name,data)),
+    retain:(id:string,until:number)=>lockedStore(root,()=>store.retain(id,until)),
+    compareAndSwap:(expected:string|null,id:string)=>lockedStore(root,()=>store.compareAndSwap(expected,id)),
+    async current(): Promise<Bundle | undefined> {
     const { manifest } = await pointer.readPointer();
     if (!manifest) return;
     const release = await readRelease(releaseManifestDigest(manifest)!);

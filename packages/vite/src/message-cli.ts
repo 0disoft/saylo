@@ -1,3 +1,4 @@
+import { planMessageRetention, applyMessageRetention } from './message-retention.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
@@ -14,7 +15,7 @@ async function json(file:string|undefined,label:string) {
 
 export async function runMessageCli(args:readonly string[]){
   const {values:v,positionals}=parseArgs({args:[...args],allowPositionals:true,options:{
-    config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
+    protect:{type:'string'}, config:{type:'string'},registry:{type:'string'},bundle:{type:'string'},apps:{type:'string'},
     store:{type:'string'},budget:{type:'string'},compare:{type:'string'},receipt:{type:'string'},
     selection:{type:'string'},'retain-until':{type:'string'},'expect-plan':{type:'string'},
     'out-file':{type:'string'},help:{type:'boolean'},
@@ -22,6 +23,7 @@ export async function runMessageCli(args:readonly string[]){
   const command=positionals[0];
   if(v.help || !command){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
+      'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\\n'+
       'build --config file [--registry file] [--out-file new.json]\n'+
       'optimize --apps file --bundle file --budget file [--compare previous.json]\n'+
       'plan|publish|verify --apps file --store dir --bundle file (publish requires --expect-plan id)\n'+
@@ -40,6 +42,15 @@ export async function runMessageCli(args:readonly string[]){
   if(command==='build'){
     const project=await buildMessageProject(v.config??'saylo.config.json',undefined,v.registry?await json(v.registry,'registry'):undefined);
     return emit(project.bundle);
+  }
+  if(['storage-report','retention-plan','retention-apply'].includes(command)){
+    if(!v.store)throw new Error('Supply --store.');
+    const policy=await json(v.protect,'protect');
+    if(command==='retention-apply'){
+      if(!expected||v['out-file'])throw new Error('Supply --expect-plan and capture stdout.');
+      return emit(await applyMessageRetention(v.store,policy,expected));
+    }
+    return emit(await planMessageRetention(v.store,policy));
   }
   const apps:App[]=await json(v.apps,'apps');
   const previous:Bundle|undefined=v.compare?await json(v.compare,'compare'):undefined;

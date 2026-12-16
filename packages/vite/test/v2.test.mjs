@@ -445,3 +445,25 @@ test('v2 deployment CLI validates the plan before publishing a receipt',async t=
   assert.equal(receipt.after,f.bundle.release.root);
   assert.equal(run('verify').passed,true);
 });
+
+test('retention protects shared segments, pinned and active roots and rechecks inventory before deletion',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'retention-v2-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const store=await api.createMessageFileStore(cwd);
+  const first=fixture(),next=fixture('Changed {name}');
+  const apps=[binding(first)];
+  await api.publishMessages(store,first.bundle,apps,api.deploymentPlan(first.bundle,apps,null));
+  await api.publishMessages(store,next.bundle,apps,api.deploymentPlan(next.bundle,apps,first.bundle.release.root));
+  const policy={complete:true,roots:[],asOf:Date.now(),graceMs:0};
+  await assert.rejects(api.planMessageRetention(cwd,{...policy,complete:false}));
+  assert.equal((await api.planMessageRetention(cwd,{...policy,roots:[first.bundle.release.root]})).candidates.length,0);
+  const plan=await api.planMessageRetention(cwd,policy);
+  assert.ok(plan.reclaimableBytes>0);
+  await store.retain(next.bundle.release.root,Date.now()+60000);
+  await assert.rejects(api.applyMessageRetention(cwd,policy,plan.planId),/changed/);
+  const accepted=await api.planMessageRetention(cwd,policy);
+  const applied=await api.applyMessageRetention(cwd,policy,accepted.planId);
+  assert.equal(applied.removed,accepted.candidates.length);
+  assert.equal((await store.current()).release.root,next.bundle.release.root);
+  assert.equal((await api.planMessageRetention(cwd,policy)).candidates.length,0);
+});
