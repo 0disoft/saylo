@@ -57,7 +57,10 @@ export function messageFacts(trees:readonly SourceTree[]) {
     if(n.type==='ImportDeclaration')for(const item of nodes(n.specifiers))bind(item.local,s);
     if(n.type==='FunctionDeclaration'||n.type==='ClassDeclaration')bind(n.id,s);
     const fn=Array.isArray(n.params);
-    if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn};
+    // Body var declarations are not visible while parameter initializers run.
+    const separateVars=n.type==='BlockStatement' && parent?.body===n &&
+      nodes(parent.params).some(p=>p.type==='AssignmentPattern'||p.type==='ObjectPattern'||p.type==='ArrayPattern');
+    if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn:fn||separateVars};
     scopes.set(n,s);
     if(n.type==='FunctionExpression'||n.type==='ClassExpression')bind(n.id,s);
     if(fn)for(const p of nodes(n.params))bind(p,s);
