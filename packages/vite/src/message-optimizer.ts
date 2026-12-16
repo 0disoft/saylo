@@ -85,12 +85,15 @@ export function optimizeDelivery(bundle:Bundle,apps:readonly App[],budget:Delive
       const bytes=Buffer.from(JSON.stringify(input.segments[id]));
       sizes.set(id,(compression==='raw'?bytes:compression==='gzip'?gzipSync(bytes):brotliCompressSync(bytes)).length);
     }
+    const breakdown:{app:string;route:string;locale:string;requests:number;bytes:number;fallbacks:number;weight:number}[]=[];
     let bytes=0,requests=0,warmBytes=0,warmRequests=0,peakBytes=0,peakRequests=0;
     for(const app of apps)for(const [route,slots] of Object.entries(app.client.routes))for(const locale of locales){
       const weight=(budget.routes?.[route]??1)*(budget.locales?.[locale]??1);
       const ids=new Set<string>();
+      let fallbacks=0;
       for(const slot of slots){
         const {base,selected}=resolveMessageAssets(index,slot,locale,release.baseLocale,budget.policies);
+        if(selected.locale!==locale)fallbacks++;
         ids.add(base.segment);
         ids.add(selected.segment);
       }
@@ -100,13 +103,14 @@ export function optimizeDelivery(bundle:Bundle,apps:readonly App[],budget:Delive
         size+=n;
         if(!warm.has(id)){warmBytes+=weight*n;warmRequests+=weight;}
       }
+      if(budget.policies)breakdown.push({app:app.id,route,locale,requests:ids.size,bytes:size,fallbacks,weight});
       bytes+=weight*size;requests+=weight*ids.size;
       peakBytes=Math.max(peakBytes,size);peakRequests=Math.max(peakRequests,ids.size);
     }
     const changed=[...segments].filter(id=>!warm.has(id)).length;
     const passed=peakBytes<=(budget.maxBytes??Infinity)&&peakRequests<=(budget.maxRequests??Infinity);
     const cost=bytes+requests*requestCost+changed*changeCost+(previous?warmBytes+warmRequests*requestCost:0);
-    return {bytes,requests,warmBytes,warmRequests,peakBytes,peakRequests,changed,cost,passed};
+    return {...(budget.policies?{breakdown}:{}),bytes,requests,warmBytes,warmRequests,peakBytes,peakRequests,changed,cost,passed};
   }
   const before=measure(bundle),after=measure(candidate);
   const selected=after.passed&&(!before.passed||before.cost-after.cost>minSavings);

@@ -442,8 +442,16 @@ test('v2 deployment CLI validates the plan before publishing a receipt',async t=
   const plan=run('plan');
   assert.throws(()=>run('publish','--expect-plan','0'.repeat(64)));
   const receipt=run('publish','--expect-plan',plan.planId);
+  const next=fixture('Next {name}');
+  await writeFile(path.join(cwd,'next.json'),JSON.stringify(next.bundle));
+  const journal=(cmd,...args)=>JSON.parse(execFileSync(process.execPath,[cli,'v2',cmd,'--store','store','--apps','apps.json','--bundle','next.json',...args],{cwd,encoding:'utf8',stdio:'pipe'}));
   assert.equal(receipt.after,f.bundle.release.root);
   assert.equal(run('verify').passed,true);
+  const id=journal('plan').planId;
+  assert.equal(journal('deploy','--expect-plan',id).job.phase,'verified');
+  assert.equal(journal('resume','--expect-plan',id).job.phase,'verified');
+  assert.equal(journal('status','--job',id).installed,true);
+  assert.equal(journal('rollback-plan','--job',id).plan.root,f.bundle.release.root);
 });
 
 test('retention protects shared segments, pinned and active roots and rechecks inventory before deletion',async t=>{
@@ -506,6 +514,7 @@ test('delivery includes actual policy fallback and rejects unavailable approvals
   const result=api.optimizeDelivery(f.bundle,[app],budget);
   assert.equal(result.before.peakRequests,2);
   assert.equal(result.policyDigest,digest(budget.policies));
+  assert.equal(result.before.breakdown.find(r=>r.route==='/').fallbacks,1);
   budget.policies[slot]['fr-CA'].approvedOnly=true;
   assert.throws(()=>api.optimizeDelivery(f.bundle,[app],budget),/eligible/);
 });
@@ -600,17 +609,24 @@ test('live verification checks actual manifest, segment and SSR boot responses',
   const manifest='releases/'+f.bundle.release.root+'/manifest.json';
   const server=createServer((req,res)=>{
     const file=req.url.slice(1);
+    const origin='http://127.0.0.1:'+server.address().port+'/';
+    if(file==='sitemap.xml'){
+      res.setHeader('Content-Type','application/xml');
+      return res.end('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"><url><loc>'+origin+'</loc><xhtml:link rel="alternate" hreflang="fr" href="'+origin+'"/></url></urlset>');
+    }
     if(!file){
       res.setHeader('Content-Type','text/html');
-      return res.end('<script type="application/json" id="saylo-boot">'+JSON.stringify(state.boot())+'</script>');
+      return res.end('<html lang="fr"><head><link rel="canonical" href="'+origin+'"><link rel="alternate" hreflang="fr" href="'+origin+'"></head><script type="application/json" id="saylo-boot">'+JSON.stringify(state.boot())+'</script>');
     }
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify(file==='current.json'?{manifest}:file===manifest?f.bundle.release:f.bundle.segments[file.slice(0,-5)]));
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>server.close());
-  const options={directory:'http://127.0.0.1:'+server.address().port+'/',pages:[{app:'shop',route:'/',url:'/',locale:'fr'}]};
+  const options={seo:true,directory:'http://127.0.0.1:'+server.address().port+'/',pages:[{app:'shop',route:'/',url:'/',locale:'fr'}]};
   const report=await api.verifyLiveMessages(f.bundle,[app],options);
+  assert.equal(report.seo.auditedPages,1);
+  assert.deepEqual(report.seo.issues,[]);
   assert.ok(report.passed && report.pages[0].complete);
   options.pages[0].locale='en';
   await assert.rejects(api.verifyLiveMessages(f.bundle,[app],options),/locale/);
