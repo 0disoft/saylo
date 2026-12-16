@@ -88,7 +88,8 @@ export function optimizeDelivery(bundle:Bundle,apps:readonly App[],budget:Delive
     const breakdown:{app:string;route:string;locale:string;requests:number;bytes:number;fallbacks:number;weight:number}[]=[];
     let bytes=0,requests=0,warmBytes=0,warmRequests=0,peakBytes=0,peakRequests=0;
     for(const app of apps)for(const [route,slots] of Object.entries(app.client.routes))for(const locale of locales){
-      const weight=(budget.routes?.[route]??1)*(budget.locales?.[locale]??1);
+      const routeWeight=budget.routes && Object.hasOwn(budget.routes,route)?budget.routes[route]!:1;
+      const weight=routeWeight*(budget.locales?.[locale]??1);
       const ids=new Set<string>();
       let fallbacks=0;
       for(const slot of slots){

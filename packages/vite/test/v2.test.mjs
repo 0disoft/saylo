@@ -1009,3 +1009,21 @@ test('page verification rejects invalid hydration locales and time zones before 
     assert.throws(()=>api.capturePage(f.bundle,{...projected,boot:{...projected.boot,timeZone:null}}),/time zone/i);
   }finally{instance.dispose();}
 });
+
+test('route weights use only explicit entries even for Object prototype names',()=>{
+  const f=fixture();
+  function measure(route,routes){
+    const client=api.routeEvidence(f.contract,{[route]:[f.hello]});
+    return api.optimizeDelivery(f.bundle,[{...binding(f),client,server:client}],{routes,locales:{fr:1}},f.bundle);
+  }
+  const reference=measure('/home',{other:2});
+  assert.ok(reference.before.cost>0);
+  for(const route of ['constructor','toString','__proto__']){
+    const report=measure(route,{other:2});
+    assert.deepEqual(report.before,reference.before);
+    assert.deepEqual(report.after,reference.after);
+    assert.equal(report.selected,reference.selected);
+    assert.equal(measure(route,{[route]:0}).before.requests,0);
+    assert.equal(measure(route,{[route]:2}).before.bytes,2*reference.before.bytes);
+  }
+});
