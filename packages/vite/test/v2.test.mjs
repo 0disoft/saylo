@@ -231,7 +231,7 @@ test('real Vite bundle emits v4 segments and preserves v2 registry and approved 
   assert.equal(project.reviewed,1);
   assert.equal(project.managed.entries[0].messageId,registry.entries[0].messageId);
   const entry=path.join(root,'entry.js');
-  await writeFile(entry,"import {messages} from 'virtual:saylo/messages'; console.log(messages.shop.pay)");
+  await writeFile(entry,"import {messages,connectMessages,developmentBundle} from 'virtual:saylo/messages'; console.log(messages.shop.pay,connectMessages(),developmentBundle)");
   await build({root,configFile:false,logLevel:'silent',plugins:[api.sayloMessages(config,registry)],
     build:{rollupOptions:{input:entry}}});
   const release=JSON.parse(await readFile(path.join(root,'dist/saylo/release.json'),'utf8'));

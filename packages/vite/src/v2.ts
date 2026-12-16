@@ -53,7 +53,7 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
           'const event='+JSON.stringify(event)+';const listener=msg=>msg.error?onError(msg.error):runtime.update(msg.bundle).catch(onError);' +
           'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';
       }
-      return project.bindings.code;
+      return project.bindings.code + '\nexport const developmentBundle = undefined; export function connectMessages(){return ()=>{}}\n';
     },
   };
 }

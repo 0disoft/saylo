@@ -33,6 +33,7 @@ export function createMessageAnalysisSession() {
     const local=(file:string,id:string)=>JSON.stringify([file,id]);
     for (const [absolute,file] of files) {
       const source=await readFile(absolute,'utf8');
+      const exportedDeclarations=new Set<SourceNode>();
       function declare(pattern:unknown,parts:string[],external=false) {
         const n=node(pattern);
         if (n?.type==='Identifier') {
@@ -48,7 +49,11 @@ export function createMessageAnalysisSession() {
       for(const tree of sourceTrees(source,absolute)) {
         const links:SourceNode[]=[];
         visit(tree.root,(n,parent)=>{
-          if (n.type==='VariableDeclarator') declare(n.id,expression(n.init),parent?.type==='VariableDeclaration');
+          if(n.type==='ExportNamedDeclaration'){
+            const declaration=node(n.declaration);
+            if(declaration)exportedDeclarations.add(declaration);
+          }
+          if (n.type==='VariableDeclarator') declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
           if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
           if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
             if (['t','tParts'].includes(chain(n.callee).at(-1) ?? ''))
@@ -78,7 +83,8 @@ export function createMessageAnalysisSession() {
       const uses:MessageRef[]=[];
       for(const d of row.diagnostics) {
         if (d.code==='UNRESOLVED_IMPORT' && d.specifier && /(^|\/)messages\.mjs$/.test(d.specifier)) continue;
-        if (d.code==='DYNAMIC_KEY') continue;
+        if (d.code==='DYNAMIC_KEY' && d.message==='The translation key cannot be determined statically.' &&
+          calls.some(call=>call.file===d.location?.file)) continue;
         issues.push({route:row.routeId,file:d.location?.file ?? '',offset:0,reason:d.code});
       }
       for(const call of calls.filter(c=>row.files.includes(c.file))) {
