@@ -347,6 +347,12 @@ test('generated reference aliases, destructuring and unresolved calls produce gu
   assert.deepEqual(result.evidence,api.routeEvidence(f.contract,{'/':[f.hello]}));
   const auto=await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en']});
   assert.deepEqual(auto.index.routes[0].bindings,['shop:hello']);
+  const prefix="import {messages} from 'virtual:saylo/messages'; const hello='pay'; ";
+  await writeFile(file,prefix+"const {[hello]:h}=messages.shop; view.t(h,{amount:2});");
+  assert.equal((await analyze(input,f)).blocked,true);
+  assert.equal((await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en'],unresolved:'full'})).fallback,true);
+  await writeFile(file,prefix+"const {['pay']:h}=messages.shop; view.t(h,{amount:2});");
+  assert.deepEqual((await analyze(input,f)).evidence,api.routeEvidence(f.contract,{'/':[f.pay]}));
   await writeFile(file,"view.t(keys[i]);");
   assert.equal((await analyze(input,f)).blocked,true);
   assert.equal((await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en'],unresolved:'full'})).fallback,true);

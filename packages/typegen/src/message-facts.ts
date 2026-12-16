@@ -61,8 +61,10 @@ export function messageFacts(trees:readonly SourceTree[]) {
     const n=node(pattern);
     if (n?.type==='Identifier') {
       declarations.push({id:resolve(n,name(n)),parts,external});
-    } else if (n?.type==='ObjectPattern') for(const prop of nodes(n.properties))
-      declare(prop.value,[...parts,name(prop.key)],external);
+    } else if (n?.type==='ObjectPattern') for(const prop of nodes(n.properties)) {
+      const dynamic=prop.computed && !['StringLiteral','Literal'].includes(node(prop.key)?.type ?? '');
+      declare(prop.value,parts.length && !dynamic ? [...parts,name(prop.key)] : [],external);
+    }
   }
   const expression=(v:unknown)=>{
     const [head,...tail]=chain(v);
