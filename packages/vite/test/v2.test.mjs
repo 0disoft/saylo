@@ -1161,6 +1161,27 @@ test('migration never matches a translator by a truncated receiver suffix',async
   assert.deepEqual(facts.calls[0].parts,['messages','shop','hello']);
 });
 
+test('route builds resolve migrated CommonJS aliases without accepting a shadowed require',async t=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-commonjs-routes-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await mkdir(path.join(root,'src'));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hello {name}","pay":"{amount,number}"}');
+  const f=fixture();
+  for(const file of ['src/view.cjs','src/view.cts']){
+    const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},
+      routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':[file]}}};
+    const {text}=migrateMessageSource(file,"const messages=0; view.t('shop:pay',{amount:2});",
+      new Set(['shop:pay']),'view','../messages.mjs');
+    await writeFile(path.join(root,file),text);
+    const output=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
+    assert.deepEqual(output.index.routes[0].bindings,['shop:pay']);
+    await writeFile(path.join(root,file),'function render(require){'+text+'}');
+    assert.equal((await api.inspectMessageRoutes(input,f)).blocked,true);
+  }
+});
+
 test('explicit CommonJS migrations execute with the generated ESM bindings',async t=>{
   const cwd=await mkdtemp(path.join(tmpdir(),'saylo-commonjs-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));

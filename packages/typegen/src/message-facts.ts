@@ -45,6 +45,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
   }
   for(const tree of trees)visit(tree.root,(n,parent)=>{
     let s=parent?scopes.get(parent)??global:global;
+    if(n.type==='ImportDeclaration')for(const item of nodes(n.specifiers))bind(item.local,s);
     if(n.type==='FunctionDeclaration'||n.type==='ClassDeclaration')bind(n.id,s);
     const fn=Array.isArray(n.params);
     if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn};
@@ -82,7 +83,18 @@ export function messageFacts(trees:readonly SourceTree[]) {
         const declaration=node(n.declaration);
         if(declaration)exportedDeclarations.add(declaration);
       }
-      if (n.type==='VariableDeclarator') declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
+      if (n.type==='VariableDeclarator') {
+        const init=node(n.init),call=node(init?.object),loader=node(call?.callee);
+        const args=nodes(call?.arguments);
+        // The CommonJS migrator emits a top-level const alias for require(...).messages.
+        if(parent?.kind==='const' && scopes.get(n)===global && node(n.id)?.type==='Identifier' &&
+          init?.type==='MemberExpression' && !init.computed && name(init.property)==='messages' &&
+          call?.type==='CallExpression' && loader?.type==='Identifier' && name(loader)==='require' &&
+          !global.names.has('require') && args.length===1 && args[0]?.type==='StringLiteral' &&
+          /(^|\/)messages\.mjs$/.test(name(args[0]))){
+          imports.push({spec:name(args[0]),original:'messages',id:name(n.id),importing:true});
+        }else declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
+      }
       if(n.type==='AssignmentExpression'||n.type==='ForOfStatement'||n.type==='ForInStatement')
         identifiers(n.left,id=>reassigned.add(resolve(id,name(id))));
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
