@@ -1,4 +1,4 @@
-import {jobFolder,listJobs} from './message-job-records.js';
+import {closed,jobFolder,listJobs} from './message-job-records.js';
 import { writeFile, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { digest, verifyRelease, type Release } from '@0disoft/saylo-core/v2';
@@ -45,7 +45,7 @@ async function inventory(root:string, policy:Protection) {
   const entries=(await readdir(root)).sort();
   const jobs=entries.includes(jobFolder)?await listJobs(root):[];
   for(const {phase,plan,updated} of jobs){
-    if(phase==='cancelled'||phase==='superseded')continue;
+    if(closed(phase))continue;
     if(phase==='staging'||phase==='planned')throw new Error('Incomplete staging inventory. Resume deployment before retention.');
     if(phase!=='verified'||updated>policy.asOf-rollbackMs){
       keep.add(plan.root);

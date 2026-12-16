@@ -6,6 +6,8 @@ import type {deploymentPlan} from './message-verification.js';
 
 export const phases=['planned','staging','staged','committed','verified','cancelled','superseded'] as const;
 export type Phase=typeof phases[number];
+export const closed=(phase:Phase)=>phase==='cancelled'||phase==='superseded';
+export const beforeCommit=(phase:Phase)=>phases.indexOf(phase)<phases.indexOf('committed');
 export type Plan=ReturnType<typeof deploymentPlan>;
 export interface JobEvent {
   attempt?:string;

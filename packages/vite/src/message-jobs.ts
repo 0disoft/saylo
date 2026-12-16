@@ -1,5 +1,5 @@
 import {readdir,realpath} from 'node:fs/promises';
-import {jobDirectory,jobFolder,listJobs,phases,readJob,writeJob,type Job,type JobEvent,type Phase,type Plan} from './message-job-records.js';
+import {beforeCommit,closed,jobDirectory,jobFolder,listJobs,phases,readJob,writeJob,type Job,type JobEvent,type Phase,type Plan} from './message-job-records.js';
 import {randomUUID} from 'node:crypto';
 import {digest,type Bundle} from '@0disoft/saylo-core/v2';
 import {lockedStore} from './message-retention.js';
@@ -8,14 +8,16 @@ import {deploymentPlan,type App} from './message-verification.js';
 import {stageBundle,promote} from './message-deployment.js';
 import {verifyLiveMessages,type LiveCheck} from './message-live.js';
 
-const closed=(phase:Phase)=>phase==='cancelled'||phase==='superseded';
+function canResume(phase:Phase,plan:Plan,active:string|null){
+  return !closed(phase) && (active===plan.root || active===plan.expected && beforeCommit(phase));
+}
 export const newExecutionId=()=>digest(randomUUID());
 async function advance(root:string,id:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string,event?:JobEvent){
   return lockedStore(root,async()=>{
     const dir=await jobDirectory(root),previous=await readJob(root,id);
     if(previous && (closed(previous.phase)||previous.plan.planId!==plan.planId))throw new Error('Closed or conflicting deployment.');
     if(closed(phase)){
-      if(!previous||phases.indexOf(previous.phase)>=3)throw new Error('Cannot cancel installed deployment.');
+      if(!previous||!beforeCommit(previous.phase))throw new Error('Cannot cancel installed deployment.');
       const active=(await (await createMessageFileStore(root)).current())?.release.root??null;
       if(active===plan.root)throw new Error('Cannot cancel installed deployment.');
       phase=active===plan.expected?'cancelled':'superseded';
@@ -42,7 +44,7 @@ export async function deploymentStatus(directory:string,id:string){
   if(!job)throw new Error('Unknown deployment job.');
   const active=(await (await createMessageFileStore(root)).current())?.release.root??null;
   return {job,active,installed:!closed(job.phase)&&active===job.plan.root,
-    resumable:!closed(job.phase)&&(active===job.plan.root||active===job.plan.expected&&phases.indexOf(job.phase)<3)};
+    resumable:canResume(job.phase,job.plan,active)};
 }
 export async function deploymentRollback(directory:string,id:string,apps:readonly App[]){
   const {job,installed}=await deploymentStatus(directory,id);
@@ -62,7 +64,7 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   const active=(await store.current())?.release.root??null;
   const plan=deploymentPlan(bundle,apps,existing?existing.plan.expected:active);
   if(plan.planId!==approval)throw new Error('Deployment approval mismatch.');
-  if(existing && active!==plan.root && (active!==plan.expected||phases.indexOf(existing.phase)>=3))
+  if(existing && !canResume(existing.phase,plan,active))
     throw new Error('Stale deployment job.');
   const liveDigest=options.live?digest(options.live):null;
   if(existing && existing.liveDigest!==liveDigest)throw new Error('Live checks changed.');
@@ -119,7 +121,7 @@ export async function diagnoseDeployment(directory:string,protection?:import('./
     executionId:job.executionId??job.plan.planId,phase:job.phase,
     attempts:new Set(job.history?.map(e=>e.attempt).filter(Boolean)).size,
     lastEvent:job.history?.at(-1),
-    action:job.plan.root===active?'verify':job.plan.expected===active&&job.phase!=='committed'?'resume':'inspect'
+    action:job.plan.root===active?'verify':canResume(job.phase,job.plan,active)?'resume':'inspect'
   }));
   const previous=new Set(jobs.filter(j=>!closed(j.phase)&&j.plan.root===active).map(j=>j.plan.expected));
   const rollbackRoots=[...previous].filter(id=>id!==null&&id!==active&&entries.includes(id+'.json'));
