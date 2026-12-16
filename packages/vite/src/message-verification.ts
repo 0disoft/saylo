@@ -273,7 +273,7 @@ function projectVerified(bundle:Bundle, app:App, route:string, locale:string, po
   const active = Object.fromEntries(slots.flatMap(slot => policies[slot]?.[locale]
     ? [[slot,{ [locale]:policies[slot]![locale]! }]] : []));
   const evidence: RouteProjectionEvidence = { format:'saylo-route-projection/v1', app:app.id,
-    parentRoot:release.root, parentContract:digest(app.contract), projectedRoot:scoped.release.root,
+    parentRoot:release.root, parentContract:app.client.contract, projectedRoot:scoped.release.root,
     projectedContract:digest(contract), route, locale, policyDigest:digest(active) };
   return { parent:release.root, locale, refs, contract, bundle:scoped, policies:active, evidence };
 }
