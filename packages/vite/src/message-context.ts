@@ -29,9 +29,13 @@ export function bindMessage(element:HTMLElement,runtime:MessageReader,ref:Messag
     reset();
     if(options.preview)restore=options.preview(message.draft);
     else if(!element.childElementCount&&!element.isContentEditable&&!element.matches('input,textarea,select,script,style')){
-      const prior=element.textContent;
-      element.textContent=message.draft;
-      restore=()=>{if(element.textContent===message.draft)element.textContent=prior;};
+      const prior=Array.from(element.childNodes);
+      const preview=element.ownerDocument.createTextNode(message.draft);
+      element.replaceChildren(preview);
+      restore=()=>{
+        if(element.firstChild===preview && element.lastChild===preview && preview.data===message.draft)
+          element.replaceChildren(...prior);
+      };
     }
   }
   element.addEventListener('click',inspect);

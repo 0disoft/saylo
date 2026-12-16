@@ -957,3 +957,34 @@ test('closed executions cannot supply a rollback when a later job installs the s
   }
   assert.equal((await api.deploymentRollback(root,current.job.executionId,apps)).plan.root,c.bundle.release.root);
 });
+
+test('resetting a review preview preserves an identical newly rendered live translation',async t=>{
+  const {JSDOM}=await import('jsdom');
+  const {createLiveMessages}=await import('@0disoft/saylo-core/v2');
+  const plugin=api.sayloMessages('unused',registry);
+  const code=await plugin.load.call({environment:{mode:'dev'}},plugin.resolveId('virtual:saylo/review'));
+  const dom=new JSDOM('<iframe></iframe>',{runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const frame=dom.window.document.querySelector('iframe').contentWindow;
+  const bind=frame.eval(code.replace('export const bindMessage=','window.bind='));
+  const a=fixture(),b=fixture('Welcome {name}');
+  const live=createLiveMessages({source:bundleSource(a.bundle),contract:a.contract,locale:'en'});
+  const el=frame.document.createElement('p'),origin='http://127.0.0.1:3310';
+  live.subscribe(()=>{el.textContent=live.getSnapshot().t(a.hello,{name:'Ada'});});
+  await live.prepare([a.hello]);
+  const stop=bind(el,live,a.hello,{key:'shop:hello',reviewOrigin:origin});
+  t.after(()=>{stop();live.dispose();});
+  const send=(type,draft)=>frame.dispatchEvent(new frame.MessageEvent('message',{source:dom.window,origin,
+    data:{type,key:'shop:hello',locale:'en',draft}}));
+  const original=el.firstChild;
+  send('saylo:preview','');
+  assert.equal(el.textContent,'');
+  send('saylo:reset');
+  assert.equal(el.firstChild,original);
+  send('saylo:preview','Welcome Ada');
+  assert.equal(el.textContent,'Welcome Ada');
+  await live.update(b.bundle);
+  assert.equal(el.textContent,'Welcome Ada');
+  send('saylo:reset');
+  assert.equal(el.textContent,'Welcome Ada');
+});
