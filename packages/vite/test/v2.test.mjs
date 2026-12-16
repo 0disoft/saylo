@@ -1048,3 +1048,19 @@ test('selector imports aliased to t or tParts use the ref argument alongside ord
     assert.deepEqual(output.index.routes[0].bindings.sort(),['shop:hello','shop:pay'],pkg);
   }
 });
+
+test('full compiler fallback reports zero reused namespaces without discarding the incremental cache',async()=>{
+  const {createIncrementalCompiler}=await import('@0disoft/saylo-core/v2');
+  const compiler=createIncrementalCompiler(),{catalogs}=fixture();
+  compiler.compile(registry,'en',catalogs);
+  compiler.compile(registry,'en',catalogs);
+  assert.equal(compiler.reused(),1);
+  const full=compiler.compile(registry,'en',catalogs,new Set(),{stablePositions:true});
+  assert.ok(full.debugPositions);
+  assert.equal(compiler.reused(),0);
+  compiler.compile(registry,'en',catalogs);
+  assert.equal(compiler.reused(),1);
+  const extra=parseCatalog('{}',{locale:'en',namespace:'empty'});
+  compiler.compile(registry,'en',[...catalogs,extra]);
+  assert.equal(compiler.reused(),0);
+});

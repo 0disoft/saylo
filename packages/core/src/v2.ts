@@ -470,11 +470,11 @@ export function createIncrementalCompiler(){
     const keys=registryKeys(registry);
     const groups=group(catalogs,c=>c.namespace);
     const entries=group([...keys],([key])=>key.split(':')[0]!);
+    reused=0;
     if(policy.stablePositions||!entries.size||groups.size!==entries.size||
       [...entries.keys()].some(n=>!groups.has(n)))return compileMessages(...args);
     const next=new Map<string,{key:string;output:ReturnType<typeof compileMessages>}>();
     const refs:Record<string,MessageRef>={},rows:Asset[]=[],segments:Record<string,Segment>={};
-    reused=0;
     for(const [name,files] of groups){
       const subset={...registry,entries:entries.get(name)!.map(([key,messageId])=>({key,messageId}))};
       const approvals=files.flatMap(f=>Object.keys(f.messages).map(id=>JSON.stringify([f.locale,name,id])).filter(id=>reviewed.has(id)));
