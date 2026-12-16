@@ -934,6 +934,16 @@ test('migration never matches a translator by a truncated receiver suffix',async
   assert.deepEqual(facts.calls[0].parts,['messages','shop','hello']);
 });
 
+test('migration preserves the module specifier across JS and TS parsing',async()=>{
+  const {migrateMessageSource,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
+  for(const file of ['app.js','app.ts'])for(const spec of ["./team's/messages.mjs","./a\\test/messages.mjs"]){
+    const {text}=migrateMessageSource(file,"i18n.t('shop:pay')",new Set(['shop:pay']),'i18n',spec);
+    const statement=sourceTrees(text,file)[0].root.program.body[0];
+    assert.equal(statement.type,'ImportDeclaration');
+    assert.equal(statement.source.value,spec);
+  }
+});
+
 test('migration keeps the hashbang and directive prologue before the generated import',async()=>{
   const {migrateMessageSource,sourceTrees}=await import('@0disoft/saylo-typegen/v2');
   for(const prefix of ["#!/usr/bin/env node\n","'use client'; ","#!/usr/bin/env node\r\n'use strict'\r\n'use server';\r\n"]){
