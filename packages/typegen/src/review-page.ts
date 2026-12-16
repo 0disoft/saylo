@@ -62,9 +62,7 @@ if(previewUrl){
    element('namespace-filter').value=key.split(':')[0];
    element('search').value=key.slice(key.indexOf(':')+1);
    page=1;
-   await load({reuseSnapshot:true,locate:key});
-   const row=state?.rows.find(r=>r.locale===locale&&r.namespace+':'+r.id===key);
-   if(row&&!dirty&&!busy)select(row);
+   await load({reuseSnapshot:true,locate:{key,locale}});
  });
  frame.src=previewUrl;
 }
@@ -140,7 +138,7 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  if(refresh)query.set('facets','1');
  for(const name of ['locale','namespace']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
  query.set('q',element('search').value);
- if(locate)query.set('locate',locate);
+ if(locate)query.set('locate',locate.key);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
  if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);}
@@ -148,6 +146,10 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  element('page').textContent='Page '+page+' of '+(result.pages??1);
  element('status').textContent=result.total+' messages; showing '+result.rows.length+'. '+result.diagnostics.map(x=>x.code+': '+x.message).join('\\n');
  for(const row of result.rows){const button=document.createElement('button');button.dataset.identity=identity(row);button.textContent=row.locale+' '+row.namespace+':'+row.id+' — '+row.status;button.onclick=()=>select(row);element('list').append(button);}controls();
+ if(locate&&editAtRequest===editGeneration&&!dirty&&!busy){
+   const row=result.rows.find(r=>r.locale===locate.locale&&r.namespace+':'+r.id===locate.key);
+   if(row)select(row);
+ }
  }catch(error){if(activeRead===read)element('status').textContent=String(error);}
  finally{if(activeRead===read)activeRead=undefined;}}
 element('draft').oninput=()=>{dirty=true;editGeneration++;controls();};

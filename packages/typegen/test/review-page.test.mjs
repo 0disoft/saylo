@@ -338,6 +338,26 @@ test('a write cancels an obsolete list read and reports a genuine current read e
   assert.match(f.element('status').textContent, /current refresh failed/);
 });
 
+test('a pending Alt-click cannot overwrite a newer manual selection',async t=>{
+  const origin='http://127.0.0.1:5173';
+  const pending=Promise.withResolvers();
+  const f=mount(t,reviewPage('fixture-nonce',new URL(origin)),async url=>{
+    if(new URL(url,'http://localhost').searchParams.get('q')==='title')return pending.promise;
+    return response({...state(),facets:{locales:['ko'],namespaces:['demo']}});
+  });
+  await settle();
+  f.window.dispatchEvent(new f.window.MessageEvent('message',{origin,source:f.element('preview-page').contentWindow,
+    data:{type:'saylo:context',key:'demo:title',locale:'ko',resolved:'ko'}}));
+  assert.equal(f.element('search').value,'title');
+  f.element('list').lastChild.click();
+  assert.equal(f.element('draft').value,'Saved other');
+  pending.resolve(response(state('original',[row('title')])));
+  await settle();
+  assert.equal(f.element('list').children.length,1);
+  assert.equal(f.element('draft').value,'Saved other');
+  assert.match(f.element('identity').textContent,/ko demo:other /);
+});
+
 test('Alt-click selects the page containing the exact key among substring matches',async t=>{
   const root=await mkdtemp(path.join(os.tmpdir(),'saylo-context-'));
   let server;
