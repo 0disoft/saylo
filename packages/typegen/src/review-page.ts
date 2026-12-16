@@ -16,7 +16,9 @@ ${preview?'<section><h2>Page preview</h2><p>Alt-click a bound message to inspect
 <label><span id="queue-label">Queue</span> <select id="filter" aria-labelledby="queue-label"><option value="all">All messages</option><option value="changed">Source changes</option>
 <option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label>
 <label>Language <select id="locale-filter"><option value="">All languages</option></select></label>
-<label>Namespace <select id="namespace-filter"><option value="">All namespaces</option></select></label></header>
+<label>Namespace <select id="namespace-filter"><option value="">All namespaces</option></select></label>
+<label hidden>Route <select id="route-filter"><option value="">All routes</option></select></label>
+<label hidden>Reason <select id="reason-filter"><option value="">All reasons</option></select></label></header>
 <p id="status" role="status" aria-live="polite"></p><main><section aria-label="Translation queue">
 <nav aria-label="Pages"><button id="previous" disabled>Previous</button><span id="page"></span><button id="next" disabled>Next</button></nav>
 <nav id="list" aria-label="Translation tasks"></nav></section>
@@ -57,7 +59,7 @@ if(previewUrl){
       typeof data.key!=='string'||typeof data.locale!=='string'||busy||dirty||!state)return;
    const key=data.key,locale=data.locale;
    element('page-context').textContent=key+' · '+locale+' → '+data.resolved+' · '+data.messageId+' · '+(data.source||'');
-   element('filter').value='all';
+   element('filter').value='all';element('route-filter').value='';element('reason-filter').value='';
    element('locale-filter').value=locale;
    element('namespace-filter').value=key.split(':')[0];
    element('search').value=key.slice(key.indexOf(':')+1);
@@ -142,12 +144,15 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  const query=new URLSearchParams();if(page!==1)query.set('page',page);const filter=element('filter').value;
  if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.revision);
  if(refresh)query.set('facets','1');
- for(const name of ['locale','namespace']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
+ for(const name of ['locale','namespace','route','reason']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
  query.set('q',element('search').value);
  if(locate)query.set('locate',locate.key);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
- if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);}
+ if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);
+ for(const name of ['route','reason'])if(result.facets[name+'s']){
+   setFacet(name+'-filter',result.facets[name+'s']);element(name+'-filter').parentElement.hidden=false;
+ }}
  if(!preserveSelection&&editAtRequest===editGeneration){selected=undefined;selectedRevision=undefined;dirty=false;showSelection();}element('list').replaceChildren();
  element('page').textContent='Page '+page+' of '+(result.pages??1);
  element('status').textContent=result.total+' messages; showing '+result.rows.length+'. '+result.diagnostics.map(x=>x.code+': '+x.message).join('\\n');
@@ -161,7 +166,7 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
 function markDirty(){dirty=true;editGeneration++;controls();}
 element('draft').oninput=()=>{uneditedDraft=undefined;markDirty();};
 element('reload').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and refresh?'))void load();};
-for(const id of ['filter','locale-filter','namespace-filter'])element(id).onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
+for(const id of ['filter','locale-filter','namespace-filter','route-filter','reason-filter'])element(id).onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
 element('previous').onclick=()=>{page--;void load({preserveSelection:true,reuseSnapshot:true});};
 element('next').onclick=()=>{page++;void load({preserveSelection:true,reuseSnapshot:true});};
 element('use-draft').onclick=()=>{if(dirty&&!confirm('Replace this unsaved draft with the work-file draft?'))return;

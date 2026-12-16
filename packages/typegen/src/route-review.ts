@@ -73,6 +73,26 @@ export function managedRouteKeys(data:unknown,ids:readonly string[],base:string,
   const project=compileMessages(doc,base,inspection.files.map(f=>f.catalog));
   return routeReviewKeys(project,parseEvidence(data),ids);
 }
+export function reviewImpactIndex(data:unknown,base:string,inspection:CatalogInspection,registry?:MessageRegistry){
+  if(!registry||!data||typeof data!=='object'||!('changes' in data)||!Array.isArray(data.changes)||!('evidence' in data))
+    throw new Error('Expected managed route review impact.');
+  const project=compileMessages({...registry.document,format:'saylo-message-registry/v2'},base,inspection.files.map(f=>f.catalog));
+  const evidence=parseEvidence(data.evidence);
+  validate(evidence,project.contract);
+  const index=new Map<string,{route:string;reason:string}[]>();
+  for(const row of data.changes){
+    const ref=row&&Object.hasOwn(project.refs,row.key)?project.refs[row.key]:undefined;
+    if(!ref||row.slot!==slotOf(ref,project.contract.projectId)||typeof row.locale!=='string'||
+      typeof row.route!=='string'||!Object.hasOwn(evidence.routes,row.route)||
+      !['source','review','approval','new-use','missing','translation'].includes(row.reason))
+      throw new Error('Invalid route impact row.');
+    const key=JSON.stringify([row.locale,row.key]);
+    const group=index.get(key)??[];
+    group.push({route:row.route,reason:row.reason});
+    index.set(key,group);
+  }
+  return index;
+}
 function parseEvidence(value:unknown):Evidence{
   if(!value||typeof value!=='object'||!('format' in value)||typeof value.format!=='string'||
     !('contract' in value)||typeof value.contract!=='string'||!('routes' in value)||!value.routes||

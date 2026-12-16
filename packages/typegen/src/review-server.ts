@@ -52,6 +52,7 @@ interface ReviewState {
   report: ReturnType<typeof analyzeCatalogs>;
   ledger: Awaited<ReturnType<typeof readReviewApprovals>>;
   work: TranslationWorkfile | undefined;
+  impact:ReturnType<typeof import('./route-review.js').reviewImpactIndex>|undefined;
   rows: ReturnType<typeof createReviewRows>;
   view?: ReturnType<typeof indexReviewRows>;
   resolutions: ReviewResolutionsSnapshot | undefined;
@@ -116,7 +117,7 @@ function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, 
 
 /** Loopback-only, authenticated local editor; all writes reuse guarded CLI import/approval plans. */
 export async function startReviewServer(config: SayloProjectConfig,
-  options: { readonly page?:string; readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
+  options: { readonly impact?:unknown;readonly page?:string; readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
     readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string; readonly batchManifest?: string;
     readonly batchCheckpointFile?: string; readonly replaceBatchImport?: NonNullable<TranslationApplyOptions['replace']>;
@@ -215,7 +216,9 @@ export async function startReviewServer(config: SayloProjectConfig,
       if (preview.blocked) batchRecovery = { status: 'catalogs-changed' };
       else if (!preview.changes.length) batchRecovery = { status: 'approved' };
     }
-    return { inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
+    const impact=options.impact===undefined?undefined:
+      (await import('./route-review.js')).reviewImpactIndex(options.impact,config.baseLocale,inspection,registry);
+    return { impact,inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
   }
 
   const runReviewAction = async (action: ReviewAction, body: Record<string, unknown> | undefined,
@@ -244,7 +247,7 @@ export async function startReviewServer(config: SayloProjectConfig,
     const pendingApproval = batchPersistence ? recovered
       : appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
     if (action === 'state') {
-      const view = current.view ??= indexReviewRows(current.rows, isResolved);
+      const view = current.view ??= indexReviewRows(current.rows, isResolved,current.impact);
       cached = current;
       canQueryCachedView = true;
       return { revision: current.revision, ...listReviewRows(view, current.report.diagnostics,

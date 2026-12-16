@@ -1496,3 +1496,19 @@ test('message index shares subscriptions, deduplicates multiple changed slots an
   assert.equal(count,0);
   r.dispose();
 });
+
+test('impact facets match route and reason on one change and ICU preview restores live nodes',async()=>{
+  const {indexReviewRows,listReviewRows}=await import('../../typegen/dist/review-state.js');
+  const row={locale:'fr',namespace:'shop',id:'hello',editable:true};
+  const view=indexReviewRows(new Map([['k',{row,searchText:''}]]),()=>false,new Map([
+    [JSON.stringify(['fr','shop:hello']),[{route:'/a',reason:'review'},{route:'/b',reason:'approval'}]]
+  ]));
+  const query=reason=>listReviewRows(view,[],new URLSearchParams({route:'/a',reason}),20,200).total;
+  assert.equal(query('review'),1);assert.equal(query('approval'),0);
+  const {JSDOM}=await import('jsdom');
+  const {createMessagePreview}=await import('@0disoft/saylo-core/v2');
+  const dom=new JSDOM('<p>old</p>'),el=dom.window.document.querySelector('p');
+  const undo=createMessagePreview(el,'en',()=>({n:2}))('{n, plural, one {one} other {# items}}');
+  assert.equal(el.textContent,'2 items');undo();assert.equal(el.textContent,'old');
+  dom.window.close();
+});

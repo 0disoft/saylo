@@ -168,3 +168,17 @@ export function applyMessagePatch(previous:Bundle,patch:MessageReleasePatch){
 }
 
 export * from './route-assets.js';
+
+import {parseCatalog as parseDraft} from './catalog.js';
+import {createTranslator as draftTranslator} from './translator.js';
+export function createMessagePreview(element:HTMLElement,locale:string,args:()=>Record<string,unknown>,timeZone='UTC'){
+  return (draft:string)=>{
+    if(element.childElementCount||element.isContentEditable||element.matches('input,textarea,select,script,style'))
+      throw new TypeError('Expected a text-only preview target.');
+    const catalog=parseDraft(JSON.stringify({draft}),{namespace:'preview',locale});
+    const text=draftTranslator({locale,timeZone,baseCatalogs:[catalog],translations:[]}).t('preview:draft',args());
+    const before=Array.from(element.childNodes),node=element.ownerDocument.createTextNode(text);
+    element.replaceChildren(node);
+    return ()=>{if(element.childNodes.length===1&&element.firstChild===node&&node.data===text)element.replaceChildren(...before);};
+  };
+}

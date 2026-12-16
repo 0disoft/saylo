@@ -99,7 +99,7 @@ export function createReviewRows(work: TranslationWorkfile | undefined, diagnost
 
 /** Build once per visible revision. Bucket order is the original review row order. */
 export function indexReviewRows(rows: ReadonlyMap<string, IndexedReviewRow>,
-  isResolved: (key: string, conflict: TranslationRefreshConflict) => boolean) {
+  isResolved: (key: string, conflict: TranslationRefreshConflict) => boolean,impact?:ReadonlyMap<string,{route:string;reason:string}[]>) {
   const locales = new Map<string, IndexedReviewRow[]>(), namespaces = new Map<string, IndexedReviewRow[]>();
   const all: IndexedReviewRow[] = [], changed: IndexedReviewRow[] = [], approval: IndexedReviewRow[] = [], conflict: IndexedReviewRow[] = [];
   for (const [key, source] of rows) {
@@ -118,14 +118,16 @@ export function indexReviewRows(rows: ReadonlyMap<string, IndexedReviewRow>,
     addToIndex(locales, row.locale, item);
     addToIndex(namespaces, row.namespace, item);
   }
-  return { locales, namespaces, all, changed, approval, conflict,
-    facets: { locales: [...locales.keys()].sort(), namespaces: [...namespaces.keys()].sort() } };
+  return { impact,locales, namespaces, all, changed, approval, conflict,
+    facets: { ...(impact?{routes:[...new Set([...impact.values()].flat().map(r=>r.route))].sort(),
+      reasons:[...new Set([...impact.values()].flat().map(r=>r.reason))].sort()}:{}),locales: [...locales.keys()].sort(), namespaces: [...namespaces.keys()].sort() } };
 }
 
 export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
   diagnostics: CatalogCheckReport['diagnostics'], parameters: URLSearchParams, pageSize: number, queryLength: number) {
   const query = (parameters.get('q') ?? '').slice(0, queryLength).toLowerCase();
   const filter = parameters.get('filter');
+  const route=parameters.get('route'),reason=parameters.get('reason');
   const locale = parameters.get('locale'), namespace = parameters.get('namespace');
   const requested = Number(parameters.get('page') ?? 1);
   let desired = Number.isSafeInteger(requested) ? Math.max(1, requested) : 1;
@@ -138,6 +140,8 @@ export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
     : filter === 'conflict' ? row.conflict !== undefined
     : row.editable && (filter !== 'approval' || approvalStatuses.has(row.status));
   const matches = ({ row, searchText }: IndexedReviewRow) => (candidates === queue || inQueue(row)) &&
+    ((!route&&!reason)||!!view.impact?.get(JSON.stringify([row.locale,row.namespace+':'+row.id]))?.some(
+      item=>(!route||item.route===route)&&(!reason||item.reason===reason))) &&
     (!locale || row.locale === locale) && (!namespace || row.namespace === namespace) && (!query || searchText.includes(query));
   const locate = parameters.get('locate');
   if (locate && locale && namespace) {
@@ -151,7 +155,7 @@ export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
       position++;
     }
   }
-  const sliceQueue = !locale && !namespace && !query;
+  const sliceQueue = !route && !reason && !locale && !namespace && !query;
   let total = sliceQueue ? queue.length : 0;
   let rows: ReviewRow[] = [];
   const start = (desired - 1) * pageSize;
