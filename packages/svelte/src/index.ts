@@ -125,7 +125,7 @@ export function createSayloSvelte<S extends Schema = Schema>(): SayloSvelteBindi
   });
 }
 
-export function messageStore(runtime: import('@0disoft/saylo-core/v2').MessageRuntime) {
+export function messageStore(runtime: Pick<import('@0disoft/saylo-core/v2').MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>) {
   return readable(runtime.getSnapshot(), set => {
     set(runtime.getSnapshot());
     return runtime.subscribe(() => set(runtime.getSnapshot()));

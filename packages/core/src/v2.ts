@@ -431,3 +431,5 @@ export function createLiveMessages(options:MessageOptions) {
     dispose(){disposed=true;generation++;stop();current.dispose();listeners.clear();},
   };
 }
+export { createMessageSession } from './message-session.js';
+export type { SessionOptions, RouteTarget } from './message-session.js';

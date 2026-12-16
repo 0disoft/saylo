@@ -396,3 +396,24 @@ test('verify-consumer invokes installed TypeScript against the generated declara
     assert.equal(run('--verify-consumer').planId,planId);
   } finally { await unlink(modules); }
 });
+
+import {createMessageSession} from '@0disoft/saylo-core/v2';
+test('navigation reuses prefetched segments, aborts superseded work and retains the last good page',async()=>{
+  const f=fixture(), gate=Promise.withResolvers();
+  const session=await createMessageSession({route:'/',locale:'fr',maxEntries:4,async resolve(route,locale){
+    if(route==='bad') throw Error('offline');
+    if(route==='slow')await gate.promise;
+    const view=api.projectRoute(f.bundle,binding(f),route==='slow'?'/':route,locale);
+    return {...view,source:bundleSource(view.bundle)};
+  }});
+  await session.prefetch('/pay');
+  const stale=assert.rejects(session.navigate('slow'),/abort/i);
+  await session.navigate('/pay');
+  gate.resolve();await stale;
+  assert.equal(session.stats().hits,2);
+  await assert.rejects(session.navigate('bad'));
+  assert.ok(session.getSnapshot().has(f.pay));
+  await session.setLocale('en');
+  assert.equal(session.getSnapshot().locale,'en');
+  session.dispose();assert.equal(session.stats().bytes,0);
+});
