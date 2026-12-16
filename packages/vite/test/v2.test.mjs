@@ -929,3 +929,31 @@ test('migration keeps the hashbang and directive prologue before the generated i
     assert.ok(text.includes('i18n.t(messages["shop"]["pay"])'));
   }
 });
+
+test('closed executions cannot supply a rollback when a later job installs the same target',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-closed-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const a=fixture(),b=fixture('B {name}'),c=fixture('C {name}'),apps=[binding(a)];
+  const run=(from,to,options)=>api.runDeployment(root,to.bundle,apps,
+    api.deploymentPlan(to.bundle,apps,from?.bundle.release.root??null).planId,options);
+  await run(null,a);
+  const cancelled=api.newExecutionId(),superseded=api.newExecutionId();
+  const approval=api.deploymentPlan(b.bundle,apps,a.bundle.release.root).planId;
+  for(const executionId of [cancelled,superseded]){
+    await assert.rejects(run(a,b,{executionId,progress(phase){
+      if(phase==='staging')throw Error('pause');
+    }}),/pause/);
+  }
+  assert.equal((await api.cancelDeployment(root,cancelled,approval)).phase,'cancelled');
+  await run(a,c);
+  assert.equal((await api.cancelDeployment(root,superseded,approval)).phase,'superseded');
+  const current=await run(c,b);
+  for(const id of [cancelled,superseded]){
+    const status=await api.deploymentStatus(root,id);
+    assert.equal(status.active,b.bundle.release.root);
+    assert.equal(status.installed,false);
+    assert.equal(status.resumable,false);
+    await assert.rejects(api.deploymentRollback(root,id,apps),/No available rollback/);
+  }
+  assert.equal((await api.deploymentRollback(root,current.job.executionId,apps)).plan.root,c.bundle.release.root);
+});

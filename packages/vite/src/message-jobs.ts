@@ -90,7 +90,7 @@ export async function deploymentStatus(directory:string,id:string){
   const root=await realpath(directory),job=await readJob(root,id);
   if(!job)throw new Error('Unknown deployment job.');
   const active=(await (await createMessageFileStore(root)).current())?.release.root??null;
-  return {job,active,installed:active===job.plan.root,
+  return {job,active,installed:!closed(job.phase)&&active===job.plan.root,
     resumable:!closed(job.phase)&&(active===job.plan.root||active===job.plan.expected&&phases.indexOf(job.phase)<3)};
 }
 export async function deploymentRollback(directory:string,id:string,apps:readonly App[]){
