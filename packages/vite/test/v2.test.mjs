@@ -827,6 +827,10 @@ test('automatic route delivery emits verified projections and deduplicated segme
   const options={...app,locales:['fr','en']};
   const output=await api.buildRouteAssets(f,options);
   assert.equal(output.index.routes.length,2);
+  for(const row of output.index.routes){
+    const module=await import('data:text/javascript,'+encodeURIComponent(output.files.get(row.module)));
+    assert.deepEqual(module.contract.slots,app.client.routes[row.route]);
+  }
   for(const page of output.index.routes)for(const {file} of page.variants){
     const record=JSON.parse(output.files.get(file));
     assert.equal(record.contract.slots.length,1);

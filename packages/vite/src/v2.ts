@@ -1,30 +1,14 @@
 import {bindMessage} from './message-context.js';
-import {buildRouteAssets,type RouteBuild} from './message-routes.js';
+import {scopedBindings,buildRouteAssets,type RouteBuild} from './message-routes.js';
 export * from './message-routes.js';
 import path from 'node:path';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
 import type { MessageRegistryV2 } from '@0disoft/saylo-core/v2';
-import { messagePatch,messageDelta,type Bundle,digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
+import { messagePatch,messageDelta,type Bundle,digest } from '@0disoft/saylo-core/v2';
 import { buildMessageProject,createMessageBuildSession } from '@0disoft/saylo-typegen/v2';
 export * from './message-verification.js';
 
-export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessageProject>>,'refs'|'contract'>,keys:readonly string[]) {
-  const {projectId,baseLocale}=project.contract;
-  const groups=new Map<string,Array<[string,typeof project.refs[string]]>>();
-  const allowed=new Set(project.contract.slots);
-  const refs=[...new Set(keys)].map(key=>{
-    const ref=project.refs[key];
-    if(!ref||!allowed.has(slotOf(ref,projectId)))throw new Error('Unknown message '+key);
-    const i=key.indexOf(':'),name=key.slice(0,i),rows=groups.get(name)??[];
-    rows.push([key.slice(i+1),ref]);
-    groups.set(name,rows);
-    return ref;
-  });
-  const messages=Object.fromEntries([...groups].map(([k,v])=>[k,Object.fromEntries(v)]));
-  const contract=messageContract(projectId,baseLocale,refs);
-  return {messages,contract,code:'export const messages=JSON.parse('+JSON.stringify(JSON.stringify(messages))+');\nexport const contract='+JSON.stringify(contract)+';'};
-}
 
 export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental:boolean|'patch'=false,routes?:RouteBuild): Plugin {
   const name = 'virtual:saylo/messages';
@@ -87,10 +71,7 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
         if(output&&!output.fallback){
           for(const [fileName,source] of output.files)
             if(!Object.hasOwn(bundle.segments,fileName.slice(0,-5)))this.emitFile({type:'asset',fileName:'saylo/'+fileName,source});
-          for(const row of output.index.routes){
-            const source=scopedBindings(project,row.bindings).code;
-            this.emitFile({type:'asset',fileName:'saylo/routes/'+digest(row.route)+'.mjs',source});
-          }
+
         }
         for (const [hash,data] of Object.entries(bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });
