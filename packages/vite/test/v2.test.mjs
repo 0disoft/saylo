@@ -1175,6 +1175,12 @@ test('route projections include adapter selector refs and respect import identit
   const input={root,baseLocale:'en',localesDir:'locales',includeKeys:{from:['src']},routeEntries:{format:'saylo-route-catalog-entries/v1',routes:{'/':['src/view.ts']}}};
   const f=fixture();
   const prefix="import {messages} from 'virtual:saylo/messages'; ";
+  for(const call of ['view.t!(', '(view.t as typeof view.t)(', 'view.tParts!(', 'ui!.useMessage!(runtime,']){
+    await writeFile(file,prefix+"import * as ui from '@0disoft/saylo-react'; "+
+      "view.t(messages.shop.hello,{name:'A'}); "+call+"messages.shop.pay,{amount:2});");
+    const output=await api.buildRouteAssets(f,{id:'app',locales:['en'],client:input,server:input});
+    assert.deepEqual(output.index.routes[0].bindings.sort(),['shop:hello','shop:pay'],call);
+  }
   for(const [pkg,imports,fn] of [['react','{useMessage}','useMessage'],['vue','{useMessage as label}','label'],['svelte','* as ui','ui.selectMessage']]){
     await writeFile(file,prefix+"import "+imports+" from '@0disoft/saylo-"+pkg+"'; "+
       "export function title(r){return "+fn+"(r,messages.shop.hello,{name:'A'})} "+

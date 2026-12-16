@@ -1,13 +1,19 @@
 import {node,visit,type SourceNode,type SourceTree} from './auto-key-ast.js';
 const nodes = (v:unknown) => Array.isArray(v) ? v.flatMap(x=>node(x) ?? []) : [];
 const name = (v:unknown) => String(node(v)?.name ?? node(v)?.value ?? '');
-function chain(v:unknown):string[] {
-  const n=node(v);
+function runtimeCallee(v:unknown) {
+  let n=node(v);
+  while(n && ['TSNonNullExpression','TSAsExpression','TSTypeAssertion','TSSatisfiesExpression','TSInstantiationExpression'].includes(n.type))
+    n=node(n.expression);
+  return n;
+}
+function chain(v:unknown,callee=false):string[] {
+  const n=callee?runtimeCallee(v):node(v);
   if (!n) return [];
   if (n.type==='Identifier') return [name(n)];
   if (n.type==='MemberExpression'||n.type==='OptionalMemberExpression') {
     if (n.computed && !['StringLiteral','Literal'].includes(node(n.property)?.type ?? '')) return [];
-    const receiver=chain(n.object);
+    const receiver=chain(n.object,callee);
     return receiver.length?[...receiver,name(n.property)]:[];
   }
   return [];
@@ -74,8 +80,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
       declare(prop.value,parts.length && !dynamic ? [...parts,name(prop.key)] : [],external);
     }
   }
-  const expression=(v:unknown)=>{
-    const [head,...tail]=chain(v);
+  const expression=(v:unknown,callee=false)=>{
+    const [head,...tail]=chain(v,callee);
     return head && node(v) ? [resolve(node(v)!,head),...tail] : [];
   };
   for(const tree of trees) {
@@ -104,10 +110,11 @@ export function messageFacts(trees:readonly SourceTree[]) {
         const arg=nodes(n.arguments)[0];
         const path=chain(n.callee);
         const head=path[0]??'';
-        const callee=node(n.callee);
+        const callee=runtimeCallee(n.callee);
+        const target=expression(callee,true);
         // A method can still consume a message ref even when its receiver is not a named binding.
         const method=callee && (callee.type==='MemberExpression'||callee.type==='OptionalMemberExpression') &&
-          (!callee.computed||node(callee.property)?.type==='StringLiteral')?name(callee.property):path.at(-1);
+          (!callee.computed||node(callee.property)?.type==='StringLiteral')?name(callee.property):chain(callee).at(-1);
         accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:path.join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
@@ -115,7 +122,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
         const direct=['t','tParts'].includes(method ?? '');
         // An imported selector may itself be named t or tParts. Keep both argument
         // positions until route analysis resolves the callee's binding.
-        if(head)selections.push({offset,callee:expression(n.callee),parts:expression(nodes(n.arguments)[1]),
+        if(target.length)selections.push({offset,callee:target,parts:expression(nodes(n.arguments)[1]),
           ...(direct?{callIndex:calls.length}:{})});
         if(direct)calls.push({offset,parts:expression(arg)});
       }
