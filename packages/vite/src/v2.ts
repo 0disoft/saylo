@@ -1,3 +1,5 @@
+import {buildRouteAssets,type RouteBuild} from './message-routes.js';
+export * from './message-routes.js';
 import path from 'node:path';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
@@ -23,7 +25,7 @@ export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessa
   return {messages,contract,code:'export const messages=JSON.parse('+JSON.stringify(JSON.stringify(messages))+');\nexport const contract='+JSON.stringify(contract)+';'};
 }
 
-export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental:boolean|'patch'=false): Plugin {
+export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental:boolean|'patch'=false,routes?:RouteBuild): Plugin {
   const name = 'virtual:saylo/messages';
   const event='saylo:messages:'+registry.projectId;
   const session=incremental?createMessageBuildSession(config,registry.projectId,registry):undefined;
@@ -77,9 +79,19 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
       if(scope && this.environment.mode!=='build')return scopedBindings(project,scope).code;
       if (this.environment.mode === 'build' && !emitted) {
         emitted=true;
-        for (const [hash,data] of Object.entries(project.bundle.segments))
+        const output=routes?await buildRouteAssets(project,routes):undefined;
+        const bundle=output?.bundle??project.bundle;
+        if(output&&!output.fallback){
+          for(const [fileName,source] of output.files)
+            if(!Object.hasOwn(bundle.segments,fileName.slice(0,-5)))this.emitFile({type:'asset',fileName:'saylo/'+fileName,source});
+          for(const row of output.index.routes){
+            const source=scopedBindings(project,row.bindings).code;
+            this.emitFile({type:'asset',fileName:'saylo/routes/'+digest(row.route)+'.mjs',source});
+          }
+        }
+        for (const [hash,data] of Object.entries(bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });
-        this.emitFile({ type: 'asset', fileName: 'saylo/release.json', source: JSON.stringify(project.bundle.release) });
+        this.emitFile({ type: 'asset', fileName: 'saylo/release.json', source: JSON.stringify(bundle.release) });
       }
       if (this.environment.mode !== 'build') {
         latest=project.bundle;

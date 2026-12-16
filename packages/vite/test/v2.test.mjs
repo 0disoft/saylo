@@ -803,3 +803,18 @@ test('message subscribers ignore unrelated locales and react to changes and disp
   assert.equal(changes,1);
   live.dispose();
 });
+
+test('automatic route delivery emits verified projections and deduplicated segment files',async()=>{
+  const f=fixture(),app=binding(f);
+  const options={...app,locales:['fr','en']};
+  const output=await api.buildRouteAssets(f,options);
+  assert.equal(output.index.routes.length,2);
+  for(const page of output.index.routes)for(const {file} of page.variants){
+    const record=JSON.parse(output.files.get(file));
+    assert.equal(record.contract.slots.length,1);
+    const segments=Object.fromEntries(record.release.assets.map(a=>[a.segment,JSON.parse(output.files.get(a.segment+'.json'))]));
+    api.verifyBundle({release:record.release,segments});
+    assert.equal(record.evidence.parentRoot,output.bundle.release.root);
+  }
+  await assert.rejects(api.buildRouteAssets(f,{...options,server:{...app.server,routes:{}}}),/Incompatible/);
+});
