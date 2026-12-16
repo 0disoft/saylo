@@ -18,6 +18,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
   const imports:{spec:string;original:string;id:string;importing:boolean}[]=[];
   const shadows=new Set<string>();
   type Scope={parent?:Scope;names:Map<string,string>;fn:boolean};
+  const localObjects=new Set<string>();
   const global:Scope={names:new Map(),fn:true};
   const scopes=new WeakMap<SourceNode,Scope>();
   let serial=0;
@@ -48,6 +49,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
     if(n.type==='VariableDeclarator'){
       while(parent?.kind==='var'&&!s.fn&&s.parent)s=s.parent;
       bind(n.id,s);
+      if(s===global && node(n.id)?.type==='Identifier' && node(n.init)?.type==='ObjectExpression')
+        localObjects.add(name(n.id));
     }
   });
   const accesses:{shadowed:boolean;callee:string;key?:string;start:number;end:number;offset:number}[]=[];
@@ -75,7 +78,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
         const head=chain(n.callee)[0]??'';
-        accesses.push({shadowed:resolve(n,head)!==head,callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
+        accesses.push({shadowed:resolve(n,head)!==head||localObjects.has(head),callee:chain(n.callee).join('.'),offset:tree.offsetAt(Number(n.start)),
           ...(arg?.type==='StringLiteral'?{key:name(arg)}:{}),
           start:tree.offsetAt(Number(arg?.start??n.start)),end:tree.offsetAt(Number(arg?.end??n.end))});
         if (['t','tParts'].includes(chain(n.callee).at(-1) ?? ''))

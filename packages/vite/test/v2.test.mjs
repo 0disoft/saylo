@@ -345,8 +345,11 @@ test('generated reference aliases, destructuring and unresolved calls produce gu
   const result=await analyze(input,f);
   assert.deepEqual(result.issues,[]);
   assert.deepEqual(result.evidence,api.routeEvidence(f.contract,{'/':[f.hello]}));
+  const auto=await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en']});
+  assert.deepEqual(auto.index.routes[0].bindings,['shop:hello']);
   await writeFile(file,"view.t(keys[i]);");
   assert.equal((await analyze(input,f)).blocked,true);
+  assert.equal((await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en'],unresolved:'full'})).fallback,true);
 });
 
 test('project migration keeps duplicate basenames and nested imports',async t=>{
@@ -726,6 +729,8 @@ test('migration keeps nested bindings separate from global translation calls',as
   assert.ok(result.text.includes('i18n.t(messages["shop"]["pay"])'));
   assert.equal(result.diagnostics[0].code,'SHADOWED_BINDING');
   assert.equal(result.diagnostics[0].line,1);
+  const own="const i18n={t:k=>k}; i18n.t('shop:pay')";
+  assert.equal(migrateMessageSource('app.ts',own,new Set(['shop:pay']),'i18n','./messages.mjs').text,own);
 });
 
 test('fresh execution after rollback preserves history and cancelled staging releases retention',async t=>{

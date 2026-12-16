@@ -85,6 +85,7 @@ export async function verifyLiveMessages(bundle:Bundle,apps:readonly App[],optio
   const previous=options.reuse?.previous;
   const history=new Map((previous?.passed&&Array.isArray(previous.observations)?previous.observations:[]).map((item:Observation)=>[item.key,item]));
   const inherited:string[]=[];
+  const identities=new Map(apps.map(app=>[app.id,digest(app)]));
   const projectors=new Map<string,ReturnType<typeof createRouteProjector>>();
   const observations=await mapConcurrently(options.pages??[],limit,async row=>{
     const url=http(new URL(row.url,origin).href);
@@ -98,7 +99,7 @@ export async function verifyLiveMessages(bundle:Bundle,apps:readonly App[],optio
       if(digest(view.evidence)!==digest(row.projection))throw new Error('Projection evidence mismatch.');
       effective=view.evidence.projectedRoot;
     }
-    const key=digest([base.href,url.href,app,row.route,row.locale,row.policies??{},effective,row.htmlSha256]);
+    const key=digest([base.href,url.href,identities.get(app.id),row.route,row.locale,row.policies??{},effective,row.htmlSha256]);
     const old=history.get(key),max=options.reuse?.maxAgeMs??0;
     if(!options.seo && !row.unresolved && row.htmlSha256 && old?.proof?.complete && Number.isSafeInteger(max) &&
         old.time<=Date.now() && Date.now()-old.time<max && digest([key,old.time,old.proof])===old.hash){

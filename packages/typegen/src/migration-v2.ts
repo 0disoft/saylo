@@ -174,10 +174,12 @@ export async function runMigrationV2(args: string[]) {
     try{output=convert(input,await readFile(input,'utf8'),new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel,v.templates);}
     catch(error){
       if(!v.templates)throw error;
+      diagnostics.push({file:input,line:1,column:1,expression:String(error),code:'UNSUPPORTED_EXPRESSION'});
       manual.push(input+': '+String(error));
       continue;
     }
-    diagnostics.push(...(output.diagnostics??output.manual.map(expression=>({file:input,code:'AMBIGUOUS_TEMPLATE_SCOPE',line:1,column:1,expression}))));
+    diagnostics.push(...(output.diagnostics??[]));
+    diagnostics.push(...output.manual.slice(output.diagnostics?.length??0).map(expression=>({file:input,code:'AMBIGUOUS_TEMPLATE_SCOPE',line:1,column:1,expression})));
     manual.push(...output.manual);
     files.set(name,output.text);
   }
