@@ -1414,3 +1414,17 @@ test('full compiler fallback reports zero reused namespaces without discarding t
   compiler.compile(registry,'en',[...catalogs,extra]);
   assert.equal(compiler.reused(),0);
 });
+
+test('message options and positional plugin generate identical development modules',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-options-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const config=path.join(root,'saylo.config.json');
+  await mkdir(path.join(root,'locales/en'),{recursive:true});
+  await writeFile(config,JSON.stringify({baseLocale:'en',localesDir:'locales'}));
+  await writeFile(path.join(root,'locales/en/shop.json'),'{"hello":"Hi","pay":"Pay"}');
+  const load=p=>p.load.call({environment:{mode:'dev'}},'\0virtual:saylo/messages');
+  for(const updates of [false,true,'patch']){
+    const code=await load(api.sayloMessages({config,registry,development:{updates}}));
+    assert.equal(code,await load(api.sayloMessages(config,registry,{},updates)));
+  }
+});

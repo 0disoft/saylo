@@ -1,3 +1,4 @@
+import {messageConnector} from './message-hmr.js';
 import {bindMessage} from './message-context.js';
 import {scopedBindings,buildRouteAssets,type RouteBuild} from './message-routes.js';
 export * from './message-routes.js';
@@ -10,7 +11,20 @@ import { buildMessageProject,createMessageBuildSession } from '@0disoft/saylo-ty
 export * from './message-verification.js';
 
 
-export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental:boolean|'patch'=false,routes?:RouteBuild): Plugin {
+export interface MessagePluginOptions {
+  config:string;
+  registry:MessageRegistryV2;
+  scopes?:Readonly<Record<string,readonly string[]>>;
+  development?:{updates?:boolean|'patch'};
+  routes?:RouteBuild;
+}
+export function sayloMessages(options:MessagePluginOptions):Plugin;
+export function sayloMessages(config:string,registry:MessageRegistryV2,scopes?:MessagePluginOptions['scopes'],incremental?:boolean|'patch',routes?:RouteBuild):Plugin;
+export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRegistryV2,groups:MessagePluginOptions['scopes']={},mode:boolean|'patch'=false,delivery?:RouteBuild):Plugin {
+  if(typeof input==='string'&&!prior)throw new TypeError('Missing message registry');
+  const {config,registry,scopes={},development,routes}=typeof input==='string'?
+    {config:input,registry:prior!,scopes:groups,development:{updates:mode},routes:delivery}:input;
+  const incremental=development?.updates??false;
   const name = 'virtual:saylo/messages';
   const event='saylo:messages:'+registry.projectId;
   const session=incremental?createMessageBuildSession(config,registry.projectId,registry):undefined;
@@ -84,13 +98,8 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
         return project.bindings.code + '\nexport const developmentBundle = JSON.parse(' +
           JSON.stringify(JSON.stringify(project.bundle)) + ');\n' +
           (incremental?"import {applyMessageDelta,applyMessagePatch} from '@0disoft/saylo-core/v2';":"")+
-          'export function connectMessages(runtime,onError=console.error){' +
-          'const event='+JSON.stringify(event)+';let current=developmentBundle;let work=Promise.resolve();'+
-          'const listener=msg=>{work=work.then(async()=>{if(msg.error)return onError(msg.error);'+
-          (incremental?'const next=msg.bundle??(msg.patch?applyMessagePatch(current,msg.patch):applyMessageDelta(current,msg.delta));':'const next=msg.bundle;')+
-          'await runtime.update(next);current=next;'+
-          '}).catch(error=>{if(msg.delta||msg.patch)import.meta.hot?.send(event+":sync",{});onError(error)})};'+
-          'import.meta.hot?.on(event,listener);return ()=>import.meta.hot?.off(event,listener)}';
+          'export const connectMessages=('+messageConnector.toString()+')(import.meta.hot,'+
+          JSON.stringify(event)+',developmentBundle,'+(incremental?'applyMessageDelta,applyMessagePatch':'undefined,undefined')+');';
       }
       if(scope)return scopedBindings(project,scope).code;
       return project.bindings.code + '\nexport const developmentBundle = undefined; export function connectMessages(){return ()=>{}}\n';
