@@ -60,6 +60,22 @@ test('migration guards writes, preserves inputs and rolls back only unchanged ou
   await write('app.ts',original);
   const {planId}=run('--preview');
   assert.throws(()=>run('--apply','--expect-plan','bad'));
+  const partialWrite=`
+    import fs from 'node:fs/promises';
+    import {syncBuiltinESMExports} from 'node:module';
+    const write=fs.writeFile;
+    fs.writeFile=async (file,body,options)=>{
+      if(typeof body==='string' && body.includes('saylo-migration/v2')){
+        await write(file,body.slice(0,10),options);
+        throw new Error('ENOSPC writing migration manifest');
+      }
+      return write(file,body,options);
+    };
+    syncBuiltinESMExports();`;
+  assert.throws(()=>execFileSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(partialWrite),
+    cli,'migrate','v2','--project-id',projectId,'--source','app.ts','--apply','--expect-plan',planId],
+    {cwd,encoding:'utf8',stdio:'pipe'}),error=>error.status===2 && error.stderr.includes('ENOSPC writing migration manifest'));
+  await assert.rejects(readFile(path.join(cwd,'saylo-v2','migration.json')),{code:'ENOENT'});
   run('--apply','--expect-plan',planId);
   assert.equal(run('--verify').planId,planId);
   assert.match(await readFile(path.join(cwd,'saylo-v2/app.ts'),'utf8'),/messages\["shop"\]/);

@@ -4,7 +4,7 @@ import {messageFacts} from './message-facts.js';
 import {node} from './auto-key-ast.js';
 import {sourceTrees} from './auto-key-sources.js';
 import { parseArgs } from 'node:util';
-import { readFile, mkdir, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
+import { readFile, mkdir, open, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { digest } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from './v2.js';
@@ -214,15 +214,25 @@ export async function runMigrationV2(args: string[]) {
     try {
       for (const [name,body] of files) {
         await mkdir(path.dirname(path.join(dir,name)),{recursive:true});
-        await writeFile(path.join(dir,name),body,{ flag: 'wx' });
+        const handle=await open(path.join(dir,name),'wx');
         written.push(name);
+        try { await writeFile(handle,body); }
+        finally { await handle.close(); }
       }
     } catch (error) {
-      for (const name of written) await unlink(path.join(dir,name));
-      const dirs:string[]=[];
-      await collect(dir,'',dirs);
-      for (const sub of dirs.reverse()) await rmdir(path.join(dir,sub));
-      await rmdir(dir);
+      const failures:unknown[]=[];
+      for (const name of written) {
+        try { await unlink(path.join(dir,name)); }
+        catch (failure) { failures.push(failure); }
+      }
+      try {
+        const dirs:string[]=[];
+        await collect(dir,'',dirs);
+        for (const sub of dirs.reverse()) await rmdir(path.join(dir,sub));
+        await rmdir(dir);
+      } catch (failure) { failures.push(failure); }
+      if(failures.length)throw new AggregateError([error,...failures],
+        String(error)+'; migration cleanup failed: '+failures.map(String).join('; '));
       throw error;
     }
   }
