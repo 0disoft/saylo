@@ -9,7 +9,7 @@ import type { SegmentStore } from './v2.js';
 
 /** Use a dedicated v2 directory per independent application pointer.
  * Automatic cleanup is disabled. Use a reviewed retention plan. */
-export async function createMessageFileStore(directory: string) {
+export async function createMessageFileStore(directory: string, beforeWrite?:()=>Promise<void>) {
   const root = await realpath(directory);
   const pointer = await createFileCatalogPromotionStore(root);
   const resolve = (name: string) => {
@@ -75,11 +75,12 @@ export async function createMessageFileStore(directory: string) {
     }
     return {release,segments};
   }
+  const guarded=<T>(work:()=>Promise<T>)=>lockedStore(root,async()=>{await beforeWrite?.();return work();});
   return {
     readBundle,
-    putImmutable:(name:string,data:string)=>lockedStore(root,()=>store.putImmutable(name,data)),
-    retain:(id:string,until:number)=>lockedStore(root,()=>store.retain(id,until)),
-    compareAndSwap:(expected:string|null,id:string)=>lockedStore(root,()=>store.compareAndSwap(expected,id)),
+    putImmutable:(name:string,data:string)=>guarded(()=>store.putImmutable(name,data)),
+    retain:(id:string,until:number)=>guarded(()=>store.retain(id,until)),
+    compareAndSwap:(expected:string|null,id:string)=>guarded(()=>store.compareAndSwap(expected,id)),
     async current(): Promise<Bundle | undefined> {
     const { manifest } = await pointer.readPointer();
     if (!manifest) return;

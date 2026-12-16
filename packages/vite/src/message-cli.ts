@@ -23,7 +23,8 @@ export async function runMessageCli(args:readonly string[]){
   const command=positionals[0];
   if(v.help || !command){
     console.log('saylo-catalog-release v2 build|optimize|plan|publish|verify|repartition|recover\n'+
-      'deploy|resume --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
+      'execution-id | cancel --store dir --job id --expect-plan PLAN\n'+
+      'deploy|resume [--job id] --store dir --bundle file --apps file --expect-plan id [--live checks.json]\n'+
       'status|rollback-plan --store dir --job id (rollback-plan requires --apps)\n'+
       'retention-recover --store dir --expect-plan id | unlock --store dir --pid deadOwner\n'+
       'storage-report|retention-plan|retention-apply --store dir --protect roots.json [--expect-plan id]\n'+
@@ -62,6 +63,11 @@ export async function runMessageCli(args:readonly string[]){
     }
     return emit(await planMessageRetention(v.store,policy));
   }
+  if(command==='execution-id')return emit({executionId:(await import('./message-jobs.js')).newExecutionId()});
+  if(command==='cancel'){
+    if(!v.store||!expected||!v.job||v['out-file'])throw new Error('Supply --store, --job and --expect-plan.');
+    return emit(await (await import('./message-jobs.js')).cancelDeployment(v.store,v.job,expected));
+  }
   if(command==='status'||command==='rollback-plan'){
     if(!v.store||!v.job)throw new Error('Supply --store and --job.');
     const {deploymentStatus,deploymentRollback}=await import('./message-jobs.js');
@@ -79,8 +85,8 @@ export async function runMessageCli(args:readonly string[]){
   if(command==='deploy'||command==='resume'){
     if(!v.store||!expected||v['out-file'])throw new Error('Supply --store and --expect-plan and capture stdout.');
     const {runDeployment,deploymentStatus}=await import('./message-jobs.js');
-    if(command==='resume')await deploymentStatus(v.store,expected);
-    return emit(await runDeployment(v.store,await json(v.bundle,'bundle'),apps,expected,v.live?{live:await json(v.live,'live')}:{}));
+    if(command==='resume')await deploymentStatus(v.store,v.job??expected);
+    return emit(await runDeployment(v.store,await json(v.bundle,'bundle'),apps,expected,{...(v.job?{executionId:v.job}:{}),...(v.live?{live:await json(v.live,'live')}:{})}));
   }
   if(v.live){
     if(command!=='verify')throw new Error('--live requires verify.');

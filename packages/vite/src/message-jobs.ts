@@ -8,10 +8,12 @@ import {deploymentPlan,type App} from './message-verification.js';
 import {stageBundle,promote} from './message-deployment.js';
 import {verifyLiveMessages,type LiveCheck} from './message-live.js';
 
-const phases=['planned','staging','staged','committed','verified'] as const;
+const phases=['planned','staging','staged','committed','verified','cancelled','superseded'] as const;
 type Phase=typeof phases[number];
 type Plan=ReturnType<typeof deploymentPlan>;
-interface Job {plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
+const closed=(phase:Phase)=>phase==='cancelled'||phase==='superseded';
+export const newExecutionId=()=>digest(randomUUID());
+interface Job {executionId?:string;plan:Plan;phase:Phase;updated:number;liveDigest:string|null;proof?:string}
 const valid=(id:string)=>/^[a-f0-9]{64}$/.test(id);
 async function directory(root:string){
   const dir=path.join(root,'.saylo-jobs');
@@ -30,8 +32,8 @@ export async function readJob(root:string,id:string):Promise<Job|undefined>{
   if(!info.isFile())throw new Error('Invalid job record.');
   const {job,hash}:{job:Job;hash:string}=JSON.parse(await readFile(file,'utf8'));
   const {planId,...body}=job.plan;
-  if(digest(job)!==hash||!Number.isSafeInteger(job.updated)||!phases.includes(job.phase)||planId!==id||
-    digest(body)!==id||!valid(body.root)||(body.expected!==null&&!valid(body.expected)))throw new Error('Damaged deployment job.');
+  if(digest(job)!==hash||!Number.isSafeInteger(job.updated)||!phases.includes(job.phase)||(job.executionId??planId)!==id||
+    digest(body)!==planId||!valid(body.root)||(body.expected!==null&&!valid(body.expected)))throw new Error('Damaged deployment job.');
   return job;
 }
 export async function listJobs(root:string){
@@ -46,24 +48,36 @@ export async function listJobs(root:string){
   }
   return jobs;
 }
-async function advance(root:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string){
+async function advance(root:string,id:string,plan:Plan,phase:Phase,liveDigest:string|null,proof?:string){
   return lockedStore(root,async()=>{
-    const dir=await directory(root),previous=await readJob(root,plan.planId);
+    const dir=await directory(root),previous=await readJob(root,id);
+    if(previous && (closed(previous.phase)||previous.plan.planId!==plan.planId))throw new Error('Closed or conflicting deployment.');
+    if(closed(phase)){
+      if(!previous||phases.indexOf(previous.phase)>=3)throw new Error('Cannot cancel installed deployment.');
+      const active=(await (await createMessageFileStore(root)).current())?.release.root??null;
+      if(active===plan.root)throw new Error('Cannot cancel installed deployment.');
+      phase=active===plan.expected?'cancelled':'superseded';
+    }
     if(previous && previous.liveDigest!==liveDigest)throw new Error('Live checks changed.');
     if(previous && phases.indexOf(previous.phase)>=phases.indexOf(phase))return previous;
-    const job:Job={plan,phase,liveDigest,updated:Date.now(),...(proof?{proof}:{})};
+    const job:Job={executionId:id,plan,phase,liveDigest,updated:Date.now(),...(proof?{proof}:{})};
     const temp=path.join(dir,'pending-'+randomUUID());
     await writeFile(temp,JSON.stringify({job,hash:digest(job)}),{flag:'wx',flush:true});
-    await rename(temp,path.join(dir,plan.planId+'.json'));
+    await rename(temp,path.join(dir,id+'.json'));
     return job;
   });
+}
+export async function cancelDeployment(directory:string,id:string,expected:string){
+  const root=await realpath(directory),job=await readJob(root,id);
+  if(!job||job.plan.planId!==expected)throw new Error('Deployment approval mismatch.');
+  return advance(root,id,job.plan,'cancelled',job.liveDigest);
 }
 export async function deploymentStatus(directory:string,id:string){
   const root=await realpath(directory),job=await readJob(root,id);
   if(!job)throw new Error('Unknown deployment job.');
   const active=(await (await createMessageFileStore(root)).current())?.release.root??null;
   return {job,active,installed:active===job.plan.root,
-    resumable:active===job.plan.root||active===job.plan.expected&&phases.indexOf(job.phase)<3};
+    resumable:!closed(job.phase)&&(active===job.plan.root||active===job.plan.expected&&phases.indexOf(job.phase)<3)};
 }
 export async function deploymentRollback(directory:string,id:string,apps:readonly App[]){
   const {job,installed}=await deploymentStatus(directory,id);
@@ -72,9 +86,14 @@ export async function deploymentRollback(directory:string,id:string,apps:readonl
   return {bundle,plan:deploymentPlan(bundle,apps,job.plan.root)};
 }
 export async function runDeployment(directory:string,bundle:Bundle,apps:readonly App[],approval:string,
-  options:{live?:LiveCheck;progress?:(phase:Phase)=>void}={}){
-  const root=await realpath(directory),store=await createMessageFileStore(root);
-  const existing=await readJob(root,approval);
+  options:{executionId?:string;live?:LiveCheck;progress?:(phase:Phase)=>void}={}){
+  const root=await realpath(directory),id=options.executionId??approval;
+  const existing=await readJob(root,id);
+  if(existing && closed(existing.phase))throw new Error('Closed deployment.');
+  const store=await createMessageFileStore(root,async()=>{
+    const job=await readJob(root,id);
+    if(!job||closed(job.phase)||job.plan.planId!==approval)throw new Error('Closed or conflicting deployment.');
+  });
   const active=(await store.current())?.release.root??null;
   const plan=deploymentPlan(bundle,apps,existing?existing.plan.expected:active);
   if(plan.planId!==approval)throw new Error('Deployment approval mismatch.');
@@ -83,7 +102,7 @@ export async function runDeployment(directory:string,bundle:Bundle,apps:readonly
   const liveDigest=options.live?digest(options.live):null;
   if(existing && existing.liveDigest!==liveDigest)throw new Error('Live checks changed.');
   const mark=async(phase:Phase,proof?:string)=>{
-    const job=await advance(root,plan,phase,liveDigest,proof);
+    const job=await advance(root,id,plan,phase,liveDigest,proof);
     options.progress?.(job.phase);
     return job;
   };

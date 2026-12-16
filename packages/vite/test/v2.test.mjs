@@ -709,3 +709,23 @@ test('migration keeps nested bindings separate from global translation calls',as
   assert.equal(result.diagnostics[0].code,'SHADOWED_BINDING');
   assert.equal(result.diagnostics[0].line,1);
 });
+
+test('fresh execution after rollback preserves history and cancelled staging releases retention',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'job-replay-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const a=fixture(),b=fixture('Next {name}'),apps=[binding(a)];
+  const run=(f,from,options)=>api.runDeployment(root,f.bundle,apps,api.deploymentPlan(f.bundle,apps,from?.bundle.release.root??null).planId,options);
+  await run(a);
+  const first=await run(b,a);
+  await run(a,b);
+  await assert.rejects(run(b,a),/Stale/);
+  const executionId=api.newExecutionId();
+  await assert.rejects(run(b,a,{executionId,progress:p=>{if(p==='staging')throw Error('pause')}}),/pause/);
+  const result=await api.cancelDeployment(root,executionId,first.job.plan.planId);
+  assert.equal(result.phase,'cancelled');
+  await assert.rejects(run(b,a,{executionId}),/Closed/);
+  await api.planMessageRetention(root,{complete:true,roots:[],asOf:Date.now(),graceMs:60000});
+  const again=await run(b,a,{executionId:api.newExecutionId()});
+  assert.notEqual(first.job.executionId,again.job.executionId);
+  assert.equal(again.job.plan.planId,first.job.plan.planId);
+});

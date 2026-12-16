@@ -39,6 +39,7 @@ async function inventory(root:string, policy:Protection) {
   const entries=(await readdir(root)).sort();
   const jobs=entries.includes('.saylo-jobs')?await (await import('./message-jobs.js')).listJobs(root):[];
   for(const {phase,plan,updated} of jobs){
+    if(phase==='cancelled'||phase==='superseded')continue;
     if(phase==='staging'||phase==='planned')throw new Error('Incomplete staging inventory. Resume deployment before retention.');
     if(phase!=='verified'||updated>policy.asOf-rollbackMs){
       keep.add(plan.root);
