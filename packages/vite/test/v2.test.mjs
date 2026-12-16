@@ -772,3 +772,14 @@ test('incremental inspection reparses only one of 100 files and invalidates base
   await assert.rejects(buildMessageProject(file,projectId,reg));
   await assert.rejects(session.build());
 });
+
+test('sparse metadata patches round-trip removals, reject stale parents and corrupt roots',async()=>{
+  const {messagePatch,applyMessagePatch}=await import('@0disoft/saylo-core/v2');
+  const a=fixture(),b=compileMessages(registry,'en',a.catalogs.slice(0,1));
+  const p=messagePatch(a.bundle,b.bundle);
+  assert.equal(p.removedAddresses.length,2);
+  assert.deepEqual(applyMessagePatch(a.bundle,p),b.bundle);
+  assert.throws(()=>applyMessagePatch(b.bundle,p),/parent/);
+  assert.throws(()=>applyMessagePatch(a.bundle,{...p,nextRoot:'bad'}),/root/);
+  assert.deepEqual(applyMessagePatch(b.bundle,messagePatch(b.bundle,a.bundle)),a.bundle);
+});

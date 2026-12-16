@@ -497,3 +497,33 @@ export function applyMessageDelta(previous:Bundle,delta:ReturnType<typeof messag
   }
   return immutableSnapshot({release,segments});
 }
+
+export interface MessageReleasePatch {
+  format:'saylo-message-patch/v2';
+  parentRoot:string;
+  nextRoot:string;
+  changedAssets:Asset[];
+  removedAddresses:string[];
+  segments:Bundle['segments'];
+}
+export function messagePatch(previous:Bundle,next:Bundle):MessageReleasePatch{
+  check(previous.release.projectId===next.release.projectId && previous.release.baseLocale===next.release.baseLocale,'patch contract');
+  const remaining=new Map(previous.release.assets.map(a=>[addressOf(a.slot,a.locale),a]));
+  const changedAssets=next.release.assets.filter(row=>{
+    const address=addressOf(row.slot,row.locale),old=remaining.get(address);
+    remaining.delete(address);
+    return !old||row.digest!==old.digest||row.segment!==old.segment||row.approval!==old.approval;
+  });
+  return {format:'saylo-message-patch/v2',parentRoot:previous.release.root,nextRoot:next.release.root,
+    changedAssets,removedAddresses:[...remaining.keys()],segments:messageDelta(previous,next).segments};
+}
+export function applyMessagePatch(previous:Bundle,patch:MessageReleasePatch){
+  check(patch.format==='saylo-message-patch/v2'&&patch.parentRoot===previous.release.root,'patch parent');
+  const {projectId,baseLocale,assets}=previous.release;
+  const rows=new Map(assets.map(a=>[addressOf(a.slot,a.locale),a]));
+  for(const address of patch.removedAddresses)check(rows.delete(address),'unknown removal');
+  for(const row of patch.changedAssets)rows.set(addressOf(row.slot,row.locale),row);
+  const release=sealRelease(projectId,baseLocale,[...rows.values()]);
+  check(release.root===patch.nextRoot,'patch root');
+  return applyMessageDelta(previous,{parent:patch.parentRoot,release,segments:patch.segments});
+}
