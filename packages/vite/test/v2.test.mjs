@@ -304,3 +304,17 @@ test('verify projected SSR under the original app and reject substituted evidenc
     assert.throws(()=>api.capturePage(f.bundle,{...page,projection:{...page.projection,[field]:'bad'}}));
   assert.throws(()=>api.capturePage(f.bundle,{...page,app:binding(f,'other')}));
 });
+
+test('verification session bounds concurrency and reuses projected proofs',async()=>{
+  const f=fixture(), page=await projectedPage(f);
+  const session=api.createVerificationSession(f.bundle,[page.app]);
+  const pages=Array.from({length:20},(_,i)=>({...page,url:page.url+i}));
+  let active=0,peak=0;
+  const checks={concurrency:3,live:async()=>true,page:async()=>{
+    peak=Math.max(peak,++active);await new Promise(r=>setImmediate(r));active--;return true;
+  }};
+  const report=await session.verifyPages(pages,undefined,checks);
+  assert.equal(peak,3);
+  assert.equal((await session.verifyPages(pages,report,checks)).metrics.inherited,20);
+  await assert.rejects(session.verifyPages(pages,undefined,{...checks,signal:AbortSignal.abort()}),/abort/i);
+});
