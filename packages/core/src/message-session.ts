@@ -1,4 +1,5 @@
-import { createMessageRuntime, digest, type MessageOptions, type MessageRef, type MessageRuntime, type Segment } from './v2.js';
+import { createMessageRuntime, type MessageOptions, type MessageRuntime } from './message-runtime.js';
+import { digest, type MessageRef, type Segment } from './message-bundle.js';
 import { CatalogLoadQueue } from './loading-queue.js';
 import { immutableSnapshot } from './diagnostics.js';
 
