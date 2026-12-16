@@ -348,6 +348,14 @@ test('generated reference aliases, destructuring and unresolved calls produce gu
   const auto=await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en']});
   assert.deepEqual(auto.index.routes[0].bindings,['shop:hello']);
   const prefix="import {messages} from 'virtual:saylo/messages'; const hello='pay'; ";
+  const mutable=prefix+"let ref=messages.shop.hello; ";
+  for(const write of ['ref=messages.shop.pay;', '({pay:ref}=messages.shop);', 'for(ref of [messages.shop.pay]){}']){
+    await writeFile(file,mutable+write+" const alias=ref; view.t(alias,{amount:2});");
+    assert.equal((await analyze(input,f)).blocked,true,write);
+    assert.equal((await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en'],unresolved:'full'})).fallback,true);
+  }
+  await writeFile(file,mutable+"{let ref; ref=messages.shop.pay;} view.t(ref,{name:'T'});");
+  assert.deepEqual((await analyze(input,f)).evidence,api.routeEvidence(f.contract,{'/':[f.hello]}));
   await writeFile(file,prefix+"const {[hello]:h}=messages.shop; view.t(h,{amount:2});");
   assert.equal((await analyze(input,f)).blocked,true);
   assert.equal((await api.buildRouteAssets(f,{id:'shop',client:input,server:input,locales:['en'],unresolved:'full'})).fallback,true);

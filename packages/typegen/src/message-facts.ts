@@ -28,16 +28,20 @@ export function messageFacts(trees:readonly SourceTree[]) {
     for(let s=scopes.get(n);s;s=s.parent)if(s.names.has(id))return s.names.get(id)!;
     return id;
   }
-  function bind(pattern:unknown,s:Scope){
+  function identifiers(pattern:unknown,accept:(id:SourceNode)=>void){
     const p=node(pattern);
     if(!p)return;
-    if(p.type==='Identifier'){
+    if(p.type==='Identifier')accept(p);
+    else if(p.type==='ObjectPattern')for(const item of nodes(p.properties))identifiers(item.value??item.argument,accept);
+    else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))identifiers(item,accept);
+    else if(p.type==='AssignmentPattern'||p.type==='RestElement')identifiers(p.left??p.argument,accept);
+  }
+  function bind(pattern:unknown,s:Scope){
+    identifiers(pattern,p=>{
       const id=name(p);
       if(!s.names.has(id))s.names.set(id,s===global?id:'#'+(++serial)+':'+id);
       scopes.set(p,s);
-    }else if(p.type==='ObjectPattern')for(const item of nodes(p.properties))bind(item.value??item.argument,s);
-    else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))bind(item,s);
-    else if(p.type==='AssignmentPattern'||p.type==='RestElement')bind(p.left??p.argument,s);
+    });
   }
   for(const tree of trees)visit(tree.root,(n,parent)=>{
     let s=parent?scopes.get(parent)??global:global;
@@ -57,6 +61,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
   });
   const accesses:{shadowed:boolean;callee:string;key?:string;start:number;end:number;offset:number}[]=[];
   const exportedDeclarations=new Set<SourceNode>();
+  const reassigned=new Set<string>();
   function declare(pattern:unknown,parts:string[],external=false) {
     const n=node(pattern);
     if (n?.type==='Identifier') {
@@ -78,6 +83,8 @@ export function messageFacts(trees:readonly SourceTree[]) {
         if(declaration)exportedDeclarations.add(declaration);
       }
       if (n.type==='VariableDeclarator') declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
+      if(n.type==='AssignmentExpression'||n.type==='ForOfStatement'||n.type==='ForInStatement')
+        identifiers(n.left,id=>reassigned.add(resolve(id,name(id))));
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
@@ -109,5 +116,5 @@ export function messageFacts(trees:readonly SourceTree[]) {
         id:name(importing?item.local:item.exported)});
     }
   }
-  return {declarations,calls,selections,imports,accesses,shadows};
+  return {declarations,calls,selections,imports,accesses,shadows,reassigned};
 }
