@@ -348,3 +348,19 @@ test('generated reference aliases, destructuring and unresolved calls produce gu
   await writeFile(file,"view.t(keys[i]);");
   assert.equal((await analyze(input,f)).blocked,true);
 });
+
+test('project migration keeps duplicate basenames and nested imports',async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'project-migration-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  for(const dir of ['src/a','src/b','locales/en'])await mkdir(path.join(cwd,dir),{recursive:true});
+  const write=(name,body)=>writeFile(path.join(cwd,name),body);
+  await write('saylo.config.json','{"localesDir":"locales","baseLocale":"en"}');
+  await write('locales/en/shop.json','{"pay":"Pay"}');
+  for(const sub of ['a','b'])await write('src/'+sub+'/page.ts',"const messages=0; i18n.t('shop:pay')");
+  const cli=fileURLToPath(new URL('../../typegen/dist/catalog-cli.js',import.meta.url));
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'migrate','v2','--project','--project-id',projectId,...args],{cwd,encoding:'utf8'}));
+  const {planId}=run('--preview');
+  run('--apply','--expect-plan',planId);
+  for(const sub of ['a','b'])assert.match(await readFile(path.join(cwd,'saylo-v2/src/'+sub+'/page.ts'),'utf8'),/messages as _messages .*\.\.\/\.\.\/messages.mjs/);
+  assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);
+});
