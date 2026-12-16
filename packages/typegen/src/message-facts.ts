@@ -64,7 +64,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
-        const path=chain(n.callee);
+        const path=chain(n.callee,true);
         const head=path[0]??'';
         const callee=runtimeCallee(n.callee);
         const target=expression(callee,true);
