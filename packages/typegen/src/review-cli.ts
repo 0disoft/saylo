@@ -5,14 +5,14 @@ import { createCliCancellation } from './cli-cancellation.js';
 import { startReviewServer } from './review-server.js';
 
 export async function runReview(args: readonly string[]): Promise<void> {
-  const { values } = parseArgs({ args: [...args], options: { config: { type: 'string' }, port: { type: 'string' },
+  const { values } = parseArgs({ args: [...args], options: { page:{type:'string'},config: { type: 'string' }, port: { type: 'string' },
     metadata: { type: 'string' }, baseline: { type: 'string' }, file: { type: 'string' }, 'key-usage': { type: 'string' },
     resolutions: { type: 'string' }, 'batch-file': { type: 'string', multiple: true }, 'batch-manifest': { type: 'string' },
     'batch-checkpoint': { type: 'string' },
     selection: { type: 'string' },
     help: { type: 'boolean', short: 'h' } } });
   if (values.help) {
-    console.log('Usage: saylo review [--config saylo.config.json] [--metadata notes.json] [--port 0]\n'
+    console.log('Usage: saylo review [--page http://127.0.0.1:5173/] [--config saylo.config.json] [--metadata notes.json] [--port 0]\n'
       + '  --baseline <file.json>  Compare source changes with a saved snapshot.\n'
       + '  --file <workfile>      Compare JSON, PO or XLIFF drafts with current catalogs.\n'
       + '  --batch-file <workfile>  Preview and apply a batch from disk. Repeat for each workfile.\n'
@@ -43,6 +43,7 @@ export async function runReview(args: readonly string[]): Promise<void> {
   let server: Awaited<ReturnType<typeof startReviewServer>> | undefined;
   try {
     server = await startReviewServer(config, { port, signal: cancellation.signal,
+      ...(values.page?{page:values.page}:{}),
       ...(values.metadata === undefined ? {} : { metadataFile: values.metadata }),
       ...(values.file === undefined ? {} : { workFile: values.file }),
       ...(values['batch-file'] === undefined ? {} : { batchFiles: values['batch-file'] }),

@@ -852,3 +852,25 @@ test('doctor reports failed phases and records recovery without logging exceptio
   assert.equal(ok.pending.length,0);
   assert.ok(ok.totalBytes>0);
 });
+
+test('review DOM adapter is dev-only and validates parent and origin',async()=>{
+  const {JSDOM}=await import('jsdom');
+  const plugin=api.sayloMessages('unused',registry);
+  const id=plugin.resolveId('virtual:saylo/review');
+  const load=mode=>plugin.load.call({environment:{mode}},id);
+  assert.doesNotMatch(await load('build'),/postMessage|saylo:context/);
+  const dom=new JSDOM('<iframe></iframe>',{runScripts:'outside-only'});
+  const frame=dom.window.document.querySelector('iframe').contentWindow;
+  const bind=frame.eval((await load('dev')).replace('export const bindMessage=','window.bind='));
+  const f=fixture(),r=runtime(f);await r.prepare([f.hello]);
+  const el=frame.document.createElement('p');el.textContent='bonjour';
+  const origin='http://127.0.0.1:3310';
+  const stop=bind(el,r,f.hello,{key:'shop:hello',reviewOrigin:origin});
+  const send=(type,from=origin)=>frame.dispatchEvent(new frame.MessageEvent('message',{source:dom.window,origin:from,data:{type,key:'shop:hello',locale:'fr',draft:'salut'}}));
+  send('saylo:preview','http://localhost:4444');
+  assert.equal(el.textContent,'bonjour');
+  send('saylo:preview');
+  assert.equal(el.textContent,'salut');
+  stop();assert.equal(el.textContent,'bonjour');
+  r.dispose();dom.window.close();
+});

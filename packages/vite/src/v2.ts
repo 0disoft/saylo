@@ -1,3 +1,4 @@
+import {bindMessage} from './message-context.js';
 import {buildRouteAssets,type RouteBuild} from './message-routes.js';
 export * from './message-routes.js';
 import path from 'node:path';
@@ -47,7 +48,7 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
       for (const file of [path.resolve(config),project.localesDir,project.reviews,project.messageRegistry])
         if (file) server.watcher.add(file);
     },
-    resolveId(id) { if (id === name || (id.startsWith(name+'/')&&Object.hasOwn(scopes,id.slice(name.length+1))))return '\0'+id; },
+    resolveId(id) { if(id==='virtual:saylo/review')return '\0'+id; if (id === name || (id.startsWith(name+'/')&&Object.hasOwn(scopes,id.slice(name.length+1))))return '\0'+id; },
     async hotUpdate({file}) {
       if (!active || this.environment.name!=='client') return;
       const relative=path.relative(active.localesDir,file);
@@ -73,6 +74,8 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
       return [];
     },
     async load(id) {
+      if(id==='\0virtual:saylo/review')return this.environment.mode==='build'?
+        'export function bindMessage(){return ()=>{}}':'export const bindMessage='+bindMessage.toString()+';';
       const scope=id.startsWith('\0'+name+'/')?scopes[id.slice(name.length+2)]:undefined;
       if (id !== '\0' + name && !scope) return;
       const project=this.environment.mode==='build'?await (built??=build()):await build();

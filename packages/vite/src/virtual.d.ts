@@ -30,3 +30,9 @@ declare module 'virtual:saylo/catalog-release-contract' {
 declare module 'virtual:saylo/route-catalog-scopes' {
   export function catalogNamespacesForRoute(routeId: string | null | undefined, availableNamespaces?: readonly string[]): readonly string[];
 }
+
+declare module 'virtual:saylo/review' {
+  export function bindMessage(element:HTMLElement,runtime:import('@0disoft/saylo-core/v2').MessageReader,
+    ref:import('@0disoft/saylo-core/v2').MessageRef,
+    options:{key:string;reviewOrigin:string;source?:string;preview?:(draft:string)=>()=>void}):()=>void;
+}

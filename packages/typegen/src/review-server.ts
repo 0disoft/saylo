@@ -116,12 +116,16 @@ function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, 
 
 /** Loopback-only, authenticated local editor; all writes reuse guarded CLI import/approval plans. */
 export async function startReviewServer(config: SayloProjectConfig,
-  options: { readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
+  options: { readonly page?:string; readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
     readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string; readonly batchManifest?: string;
     readonly batchCheckpointFile?: string; readonly replaceBatchImport?: NonNullable<TranslationApplyOptions['replace']>;
     readonly resolutionsFile?: string; readonly replaceResolution?: NonNullable<ReviewWriteOptions['replace']> } = {}) {
   options.signal?.throwIfAborted();
+  const preview=options.page?new URL(options.page):undefined;
+  if(preview && (preview.protocol!=='http:'||!['localhost','127.0.0.1'].includes(preview.hostname)||
+    preview.username||preview.password||preview.search||preview.hash||!preview.port||Number(preview.port)===options.port))
+    throw new TypeError('Review page must use a separate loopback HTTP port without credentials or query.');
   const token = randomBytes(TOKEN_BYTES).toString('hex');
   const expected = Buffer.from('Bearer ' + token);
   const controller = new AbortController();
@@ -358,8 +362,8 @@ export async function startReviewServer(config: SayloProjectConfig,
         const nonce = randomBytes(CSP_NONCE_BYTES).toString('hex');
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
           'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
-        response.end(reviewPage(nonce)); return;
+          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; ${preview?'frame-src '+preview.origin+'; ':''}frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
+        response.end(reviewPage(nonce,preview)); return;
       }
       const action = authorizeReviewApi(request.headers, expected, origin, request.method, url.pathname);
       if (pending >= REVIEW_LIMITS.pendingRequests) throw new RequestError(503, 'Review queue is busy.');

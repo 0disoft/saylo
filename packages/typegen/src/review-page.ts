@@ -1,9 +1,10 @@
-export function reviewPage(nonce: string): string {
+export function reviewPage(nonce: string,preview?:URL): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Saylo translation review</title><style nonce="${nonce}">
 body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#fafafa}button,input,textarea{font:inherit;padding:.55rem}button{cursor:pointer}button:disabled{cursor:default}header,nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}main{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:1.5rem;margin-top:1rem}#list{max-height:70vh;overflow:auto}#list button{display:block;width:100%;text-align:left;margin-bottom:.3rem}textarea{box-sizing:border-box;width:100%;min-height:8rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{white-space:pre-wrap}label{display:block;margin:.8rem 0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4464db}@media(max-width:650px){main{grid-template-columns:1fr}#list{max-height:30vh}}</style></head>
 <body><header><h1>Translation review</h1><button id="reload" disabled>Refresh catalogs</button></header>
 <p>Changes stay local. Saving a translation and approving it are separate actions.</p>
+${preview?'<section><h2>Page preview</h2><p>Alt-click a bound message to inspect it. Validate a draft to preview it.</p><nav><input aria-label="Page path" id="page-path"><button id="open-page">Open page</button><button id="locate">Locate message</button><button id="restore-page">Reset preview</button></nav><p id="page-context" role="status"></p><iframe title="Development page" id="preview-page" width="100%" height="360" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></section>':''}
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
 <nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
 <pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre>
@@ -35,6 +36,38 @@ const token=location.hash.slice(1);
 const element=id=>document.getElementById(id);
 let state,selected,selectedRevision,activeRead,searchTimer,dirty=false,busy=false,editGeneration=0,page=1;
 let batchPreview;
+const previewUrl=${preview?JSON.stringify(preview.href).replaceAll('<','\\u003c'):'null'};
+function sendPreview(type,draft){
+ if(!previewUrl)return;
+ const row=selected;
+ element('preview-page').contentWindow.postMessage({type,draft,key:row&&row.namespace+':'+row.id,locale:row?.locale},new URL(previewUrl).origin);
+}
+if(previewUrl){
+ const frame=element('preview-page'),origin=new URL(previewUrl).origin;
+ element('page-path').value=new URL(previewUrl).pathname;
+ element('open-page').onclick=()=>{
+   const url=new URL(element('page-path').value,origin);
+   if(url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash)frame.src=url.href;
+ };
+ element('locate').onclick=()=>sendPreview('saylo:focus');
+ element('restore-page').onclick=()=>sendPreview('saylo:reset');
+ addEventListener('message',async event=>{
+   const data=event.data;
+   if(event.origin!==origin||event.source!==frame.contentWindow||data?.type!=='saylo:context'||
+      typeof data.key!=='string'||typeof data.locale!=='string'||busy||dirty||!state)return;
+   const key=data.key,locale=data.locale;
+   element('page-context').textContent=key+' · '+locale+' → '+data.resolved+' · '+data.messageId+' · '+(data.source||'');
+   element('filter').value='all';
+   element('locale-filter').value=locale;
+   element('namespace-filter').value=key.split(':')[0];
+   element('search').value=key.slice(key.indexOf(':')+1);
+   page=1;
+   await load({reuseSnapshot:true});
+   const row=state?.rows.find(r=>r.locale===locale&&r.namespace+':'+r.id===key);
+   if(row&&!dirty&&!busy)select(row);
+ });
+ frame.src=previewUrl;
+}
 const identity=row=>JSON.stringify([row.locale,row.namespace,row.id]);
 async function request(path,body,signal,send=fetch){
  const response=await send('/api/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),...(signal?{signal}:{})});
@@ -72,7 +105,7 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch-approve').disabled=busy||dirty||!state?.batchApprovalCount;
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
-function showSelection(){const row=selected,previous=row?.conflict?.previous;
+function showSelection(){sendPreview('saylo:reset');const row=selected,previous=row?.conflict?.previous;
  const moved=row?.movedFrom?' (moved from '+row.movedFrom+')':'';
  element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status+moved:'Select a message';
  element('context').textContent=JSON.stringify(row?.context,null,2)??'';
@@ -128,6 +161,7 @@ element('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(
 async function action(kind,choice){if(!selected||busy)return;busy=true;clearTimeout(searchTimer);cancelRead();controls();
  try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation:element('draft').value},reviewer:element('reviewer').value,...(choice?{choice}:{})});
  element('result').textContent=JSON.stringify(result,null,2);
+ if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',element('draft').value);
  if(kind!=='preview'&&!result.blocked){dirty=false;await load();}
  }catch(error){element('result').textContent=String(error)+'; refresh before retrying a stale draft.';}
  finally{busy=false;controls();}}
