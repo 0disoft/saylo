@@ -7,6 +7,13 @@ import { inspectProject } from './catalog-audit.js';
 import { loadProjectConfig } from './config.js';
 
 export function generateBindings(compiled: ReturnType<typeof compileMessages>, catalogs: readonly ParsedCatalog[]) {
+  const entries=new Map<string, [string,typeof compiled.refs[string]][]>();
+  for(const [key,ref] of Object.entries(compiled.refs)){
+    const i=key.indexOf(':'),name=key.slice(0,i);
+    const rows=entries.get(name)??[];
+    rows.push([key.slice(i+1),ref]);
+    entries.set(name,rows);
+  }
   const groups = new Map<string, string[]>();
   for (const catalog of catalogs) {
     if (catalog.locale !== compiled.contract.baseLocale) continue;
@@ -23,8 +30,7 @@ export function generateBindings(compiled: ReturnType<typeof compileMessages>, c
   const names = [...groups].map(([name, items]) => 'readonly ' + JSON.stringify(name) + ': {' + items.join('; ') + '}');
   const types = "import type { MessageRef, MessageContract } from '@0disoft/saylo-core/v2';\n" +
     'export declare const messages: {' + names.join('; ') + '};\nexport declare const contract: MessageContract;\n';
-  const nested = Object.fromEntries([...groups.keys()].map(name => [name, Object.fromEntries(
-    Object.entries(compiled.refs).filter(([key]) => key.startsWith(name + ':')).map(([key,ref]) => [key.slice(name.length+1),ref]))]));
+  const nested = Object.fromEntries([...groups.keys()].map(name => [name, Object.fromEntries(entries.get(name)??[])]));
   const code = 'export const messages = JSON.parse(' + JSON.stringify(JSON.stringify(nested)) + ');\n' +
     'export const contract = ' + JSON.stringify(compiled.contract) + ';\n';
   return { types, code };

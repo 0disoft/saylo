@@ -532,3 +532,17 @@ test('a foreground navigation keeps a shared load alive after prefetch cancellat
   assert.equal(requests,2);
   session.dispose();
 });
+
+test('bounded batch projections isolate cached results and scoped modules omit unrelated keys',async()=>{
+  const f=fixture(),app=binding(f),p=api.createRouteProjector(f.bundle,app,1);
+  const [view]=p.batch([{route:'/',locale:'fr'}]);
+  assert.throws(()=>{view.refs.length=0;},TypeError);
+  assert.deepEqual(p.project('/','fr'),api.projectRoute(f.bundle,app,'/','fr'));
+  p.project('/pay','en');
+  assert.equal(p.size(),1);
+  const scoped=api.scopedBindings(f,['shop:hello']);
+  const module=await import('data:text/javascript,'+encodeURIComponent(scoped.code));
+  assert.deepEqual(module.messages.shop,{hello:f.hello});
+  assert.deepEqual(module.contract.slots,app.client.routes['/']);
+  assert.throws(()=>api.scopedBindings(f,['shop:bad']));
+});

@@ -2,11 +2,28 @@ import path from 'node:path';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
 import type { MessageRegistryV2 } from '@0disoft/saylo-core/v2';
-import { digest } from '@0disoft/saylo-core/v2';
+import { digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
 export * from './message-verification.js';
 
-export function sayloMessages(config: string, registry: MessageRegistryV2): Plugin {
+export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessageProject>>,'refs'|'contract'>,keys:readonly string[]) {
+  const {projectId,baseLocale}=project.contract;
+  const groups=new Map<string,Array<[string,typeof project.refs[string]]>>();
+  const allowed=new Set(project.contract.slots);
+  const refs=[...new Set(keys)].map(key=>{
+    const ref=project.refs[key];
+    if(!ref||!allowed.has(slotOf(ref,projectId)))throw new Error('Unknown message '+key);
+    const i=key.indexOf(':'),name=key.slice(0,i),rows=groups.get(name)??[];
+    rows.push([key.slice(i+1),ref]);
+    groups.set(name,rows);
+    return ref;
+  });
+  const messages=Object.fromEntries([...groups].map(([k,v])=>[k,Object.fromEntries(v)]));
+  const contract=messageContract(projectId,baseLocale,refs);
+  return {messages,contract,code:'export const messages=JSON.parse('+JSON.stringify(JSON.stringify(messages))+');\nexport const contract='+JSON.stringify(contract)+';'};
+}
+
+export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}): Plugin {
   const name = 'virtual:saylo/messages';
   const event='saylo:messages:'+registry.projectId;
   let serial=0;
@@ -19,7 +36,7 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
       for (const file of [path.resolve(config),project.localesDir,project.reviews,project.messageRegistry])
         if (file) server.watcher.add(file);
     },
-    resolveId(id) { if (id === name) return '\0' + name; },
+    resolveId(id) { if (id === name || (id.startsWith(name+'/')&&Object.hasOwn(scopes,id.slice(name.length+1))))return '\0'+id; },
     async hotUpdate({file}) {
       if (!active || this.environment.name!=='client') return;
       const relative=path.relative(active.localesDir,file);
@@ -37,8 +54,10 @@ export function sayloMessages(config: string, registry: MessageRegistryV2): Plug
       return [];
     },
     async load(id) {
-      if (id !== '\0' + name) return;
+      const scope=id.startsWith('\0'+name+'/')?scopes[id.slice(name.length+2)]:undefined;
+      if (id !== '\0' + name && !scope) return;
       const project = await buildMessageProject(config,registry.projectId,registry);
+      if(scope)return scopedBindings(project,scope).code;
       if (this.environment.mode === 'build') {
         for (const [hash,data] of Object.entries(project.bundle.segments))
           this.emitFile({ type: 'asset', fileName: 'saylo/' + hash + '.json', source: JSON.stringify(data) });

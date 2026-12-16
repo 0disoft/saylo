@@ -1,4 +1,4 @@
-import {resolveMessageAssets} from '@0disoft/saylo-core/v2';
+import {resolveMessageAssets,snapshotMessages} from '@0disoft/saylo-core/v2';
 import { messageContract, chooseAsset, messageMeaning, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
@@ -220,6 +220,25 @@ async function runChecks(root:string,capture:(page:PageInput)=>PageProof,pages:r
 
 /** Prepare a self-contained route build. Precompute at build time and reuse on
  * the server and client. A new route or language requires its own projection. */
+export function createRouteProjector(input:Bundle, target:App, capacity=32) {
+  if(!Number.isSafeInteger(capacity)||capacity<0)throw new RangeError('Invalid projection capacity.');
+  const bundle=snapshotMessages(input),app=structuredClone(target);
+  const verified=verifyBundle(bundle);
+  planVerified(verified,[app],null);
+  const cache=new Map<string,ReturnType<typeof projectVerified>>();
+  function project(route:string,locale:string,policies:MessagePolicies={}) {
+    const key=digest([route,locale,policies]);
+    const value=cache.get(key)??projectVerified(bundle,app,route,locale,structuredClone(policies),verified);
+    cache.delete(key);
+    if(capacity)cache.set(key,value);
+    if(cache.size>capacity)cache.delete(cache.keys().next().value!);
+    return snapshotMessages(value);
+  }
+  return {project,clear:()=>cache.clear(),size:()=>cache.size,
+    batch:(requests:readonly {route:string;locale:string;policies?:MessagePolicies}[])=>
+      requests.map(r=>project(r.route,r.locale,r.policies))};
+}
+
 export function projectRoute(bundle: Bundle, app: App, route: string, locale: string, policies: MessagePolicies = {}) {
   const verified = verifyBundle(bundle);
   planVerified(verified,[app],null);
