@@ -139,6 +139,28 @@ test('SSR sends consumed and eager slots only and extends without losing the hyd
 });
 
 import { slotOf } from '@0disoft/saylo-core/v2';
+test('SSR hydrates rich-only and out-of-scope eager messages but omits unused scope entries',async t=>{
+  const catalogs=['en','fr'].map(locale=>parseCatalog(JSON.stringify({
+    hello:locale==='fr'?'<strong>Bonjour {name}</strong>':'<strong>Hello {name}</strong>',
+    pay:locale==='fr'?'Payer':'Pay',unused:'Unused'
+  }),{locale,namespace:'shop',richText:{hello:['strong']}}));
+  const app=compileMessages({...registry,entries:[...registry.entries,
+    {key:'shop:unused',messageId:digest('unused')}]},'en',catalogs);
+  const { 'shop:hello':hello,'shop:pay':pay,'shop:unused':unused }=app.refs;
+  const opts={source:bundleSource(app.bundle),contract:app.contract,locale:'fr'};
+  const page=await renderMessageRequest(opts,[hello,unused],s=>s.tParts(hello,{name:'Ada'}),[pay]);
+  assert.deepEqual(page.value,[{type:'tag',name:'strong',children:[{type:'text',value:'Bonjour Ada'}]}]);
+  const boot=JSON.parse(JSON.stringify(page.boot));
+  const slots=[hello,pay].map(ref=>slotOf(ref,projectId)).sort();
+  assert.deepEqual(boot.coverage,slots);
+  assert.deepEqual(Object.keys(boot.records).sort(),slots.flatMap(slot=>[slot+'/en',slot+'/fr']));
+  const browser=runtime(app,{boot});
+  t.after(()=>browser.dispose());
+  const snapshot=browser.getSnapshot();
+  assert.deepEqual(snapshot.tParts(hello,{name:'Ada'}),page.value);
+  assert.equal(snapshot.t(pay),'Payer');
+  assert.equal(snapshot.has(unused),false);
+});
 test('strict locale fallback is review-bound, per slot, and pinned on hydration',async()=>{
   const f=fixture('Hello {name}',new Set([JSON.stringify(['fr','shop','hello'])]));
   const slot=slotOf(f.hello,projectId);
