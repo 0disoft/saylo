@@ -124,7 +124,7 @@ export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
   const filter = parameters.get('filter');
   const locale = parameters.get('locale'), namespace = parameters.get('namespace');
   const requested = Number(parameters.get('page') ?? 1);
-  const desired = Number.isSafeInteger(requested) ? Math.max(1, requested) : 1;
+  let desired = Number.isSafeInteger(requested) ? Math.max(1, requested) : 1;
   const queue = filter === 'changed' ? view.changed : filter === 'conflict' ? view.conflict
     : filter === 'approval' ? view.approval : view.all;
   const localeRows = locale ? view.locales.get(locale) ?? [] : queue;
@@ -135,6 +135,18 @@ export function listReviewRows(view: ReturnType<typeof indexReviewRows>,
     : row.editable && (filter !== 'approval' || approvalStatuses.has(row.status));
   const matches = ({ row, searchText }: IndexedReviewRow) => (candidates === queue || inQueue(row)) &&
     (!locale || row.locale === locale) && (!namespace || row.namespace === namespace) && (!query || searchText.includes(query));
+  const locate = parameters.get('locate');
+  if (locate && locale && namespace) {
+    let position = 0;
+    for (const item of candidates) {
+      if (!matches(item)) continue;
+      if (item.row.namespace + ':' + item.row.id === locate) {
+        desired = Math.floor(position / pageSize) + 1;
+        break;
+      }
+      position++;
+    }
+  }
   const sliceQueue = !locale && !namespace && !query;
   let total = sliceQueue ? queue.length : 0;
   let rows: ReviewRow[] = [];

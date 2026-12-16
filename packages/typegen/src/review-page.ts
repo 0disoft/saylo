@@ -62,7 +62,7 @@ if(previewUrl){
    element('namespace-filter').value=key.split(':')[0];
    element('search').value=key.slice(key.indexOf(':')+1);
    page=1;
-   await load({reuseSnapshot:true});
+   await load({reuseSnapshot:true,locate:key});
    const row=state?.rows.find(r=>r.locale===locale&&r.namespace+':'+r.id===key);
    if(row&&!dirty&&!busy)select(row);
  });
@@ -129,7 +129,7 @@ function setFacet(id,values){
  for(const value of new Set(selectedValue?[...values,selectedValue]:values))select.add(new Option(value,value));
  select.value=selectedValue;
 }
-async function load({preserveSelection=false,reuseSnapshot=false}={}){
+async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  clearTimeout(searchTimer);
  const refresh=!reuseSnapshot||!state||activeRead?.refresh;
  cancelRead();
@@ -140,6 +140,7 @@ async function load({preserveSelection=false,reuseSnapshot=false}={}){
  if(refresh)query.set('facets','1');
  for(const name of ['locale','namespace']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
  query.set('q',element('search').value);
+ if(locate)query.set('locate',locate);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
  if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);}

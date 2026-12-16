@@ -338,6 +338,35 @@ test('a write cancels an obsolete list read and reports a genuine current read e
   assert.match(f.element('status').textContent, /current refresh failed/);
 });
 
+test('Alt-click selects the page containing the exact key among substring matches',async t=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),'saylo-context-'));
+  let server;
+  t.after(async()=>{await server?.close();await rm(root,{recursive:true,force:true});});
+  const localesDir=path.join(root,'locales');
+  const entries=Array.from({length:200},(_,i)=>['a'+i,'Pay later']);
+  entries.push(['pay','Pay']);
+  for(const locale of ['en','ko']){
+    await mkdir(path.join(localesDir,locale),{recursive:true});
+    await writeFile(path.join(localesDir,locale,'demo.json'),JSON.stringify(Object.fromEntries(entries)));
+  }
+  const origin='http://127.0.0.1:5173';
+  server=await startReviewServer({localesDir,baseLocale:'en',checkLocales:['ko']},{page:origin+'/'});
+  const html=await (await fetch(server.url)).text();
+  const f=mount(t,html,(url,options)=>fetch(new URL(url,server.url),{
+    ...options,headers:{...options.headers,Origin:server.url}
+  }),undefined,server.launchUrl);
+  await wait(()=>f.element('list').children.length===200);
+  const frame=f.element('preview-page');
+  f.window.dispatchEvent(new f.window.MessageEvent('message',{origin,source:frame.contentWindow,
+    data:{type:'saylo:context',key:'demo:pay',locale:'ko',resolved:'ko'}}));
+  await wait(()=>f.element('identity').textContent.includes('ko demo:pay '));
+  assert.equal(f.element('page').textContent,'Page 2 of 2');
+  assert.equal(f.element('list').firstChild.getAttribute('aria-current'),'true');
+  f.element('previous').click();
+  await wait(()=>f.element('page').textContent==='Page 1 of 2');
+  assert.equal(f.element('list').children.length,200);
+});
+
 test('preserved drafts still conflict with external catalog changes instead of overwriting them', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'saylo-review-page-'));
   let server;
