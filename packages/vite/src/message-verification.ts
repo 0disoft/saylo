@@ -1,3 +1,4 @@
+import {resolveMessageAssets} from '@0disoft/saylo-core/v2';
 import { messageContract, chooseAsset, messageMeaning, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
@@ -234,8 +235,7 @@ function projectVerified(bundle:Bundle, app:App, route:string, locale:string, po
   const contract = messageContract(projectId,baseLocale,refs);
   const groups = new Map<string,Asset[]>();
   for (const slot of slots) {
-    const selected = chooseAsset(index,slot,locale,baseLocale,policies);
-    const base = index.get(addressOf(slot,baseLocale))!;
+    const {base,selected}=resolveMessageAssets(index,slot,locale,baseLocale,policies);
     for (const asset of new Set([base,selected])) {
       const rows = groups.get(asset.segment) ?? [];
       rows.push(asset);

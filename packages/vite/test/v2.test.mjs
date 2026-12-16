@@ -499,3 +499,13 @@ test('Vite dev server transforms the live module and sends validated updates',as
   assert.ok(update.bundle,update.error);
   api.verifyBundle(update.bundle);
 });
+
+test('delivery includes actual policy fallback and rejects unavailable approvals',()=>{
+  const f=fixture(),app=binding(f),slot=app.client.routes['/'][0];
+  const budget={locales:{'fr-CA':1},policies:{[slot]:{'fr-CA':{locales:['fr']}}}};
+  const result=api.optimizeDelivery(f.bundle,[app],budget);
+  assert.equal(result.before.peakRequests,2);
+  assert.equal(result.policyDigest,digest(budget.policies));
+  budget.policies[slot]['fr-CA'].approvedOnly=true;
+  assert.throws(()=>api.optimizeDelivery(f.bundle,[app],budget),/eligible/);
+});

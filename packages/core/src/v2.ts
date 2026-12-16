@@ -236,6 +236,12 @@ export function chooseAsset(index: ReadonlyMap<string,Asset>, slot: string, loca
   }
   throw new Error('No eligible translation for ' + slot + '/' + locale);
 }
+export function resolveMessageAssets(index:ReadonlyMap<string,Asset>,slot:string,locale:string,baseLocale:string,policies:MessagePolicies={}) {
+  const base=index.get(addressOf(slot,baseLocale));
+  check(base,'missing base');
+  const selected=chooseAsset(index,slot,locale,baseLocale,policies);
+  return {base,selected,reason:selected.locale===locale?'exact':selected===base?'base':'fallback'};
+}
 export interface MessageOptions {
   policies?: MessagePolicies;
   source: MessageSource;
@@ -277,9 +283,8 @@ export function createMessageRuntime(options: MessageOptions) {
   }
   function needed(slot: string, locale: string) {
     check(allowed.has(slot), 'unbound slot');
-    const base = index.get(addressOf(slot,baseLocale))!;
-    const selected = chooseAsset(index,slot,locale,baseLocale,policies);
-    return { base, selected };
+    const {base,selected}=resolveMessageAssets(index,slot,locale,baseLocale,policies);
+    return {base,selected};
   }
   function snapshot(locale: string, slots: readonly string[], input: Segment['records']): MessageSnapshot {
     check(canonical(locale) && new Set(slots).size === slots.length, 'coverage');

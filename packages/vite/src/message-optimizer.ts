@@ -1,5 +1,5 @@
 import { gzipSync,brotliCompressSync } from 'node:zlib';
-import { addressOf, type Asset,type Bundle } from '@0disoft/saylo-core/v2';
+import { addressOf, resolveMessageAssets, digest, type MessagePolicies, type Asset,type Bundle } from '@0disoft/saylo-core/v2';
 import { deploymentPlan, repack, verifyBundle, type App } from './message-verification.js';
 
 function candidates(bundle: Bundle, apps: readonly App[], maxBytes = 65536, requestCost = 1024) {
@@ -56,6 +56,7 @@ export function optimizeSegments(...args:Parameters<typeof candidates>){
   return report;
 }
 export interface DeliveryBudget {
+  policies?: MessagePolicies;
   compression?: 'gzip'|'brotli'|'raw';
   routes?: Record<string,number>;
   locales?: Record<string,number>;
@@ -88,9 +89,10 @@ export function optimizeDelivery(bundle:Bundle,apps:readonly App[],budget:Delive
     for(const app of apps)for(const [route,slots] of Object.entries(app.client.routes))for(const locale of locales){
       const weight=(budget.routes?.[route]??1)*(budget.locales?.[locale]??1);
       const ids=new Set<string>();
-      for(const slot of slots)for(const language of [release.baseLocale,locale]){
-        const asset=index.get(addressOf(slot,language));
-        if(asset)ids.add(asset.segment);
+      for(const slot of slots){
+        const {base,selected}=resolveMessageAssets(index,slot,locale,release.baseLocale,budget.policies);
+        ids.add(base.segment);
+        ids.add(selected.segment);
       }
       let size=0;
       for(const id of ids){
@@ -108,5 +110,5 @@ export function optimizeDelivery(bundle:Bundle,apps:readonly App[],budget:Delive
   }
   const before=measure(bundle),after=measure(candidate);
   const selected=after.passed&&(!before.passed||before.cost-after.cost>minSavings);
-  return {compression,before,after,selected,passed:selected||before.passed,bundle:selected?candidate:bundle};
+  return {...(budget.policies?{policyDigest:digest(budget.policies)}:{}),compression,before,after,selected,passed:selected||before.passed,bundle:selected?candidate:bundle};
 }
