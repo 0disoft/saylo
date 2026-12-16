@@ -474,10 +474,33 @@ test('live runtime commits edits once and preserves the previous snapshot after 
   let calls=0;live.subscribe(()=>calls++);
   await live.update(fixture('Updated {name}').bundle);
   assert.equal(live.getSnapshot().t(f.hello,{name:'A'}),'Updated A');
+  const committed=live.getSnapshot();
   await assert.rejects(live.update(fixture('Updated {name} {newArg}').bundle));
+  assert.strictEqual(live.getSnapshot(),committed);
+  assert.equal(live.getSnapshot().t(f.hello,{name:'A'}),'Updated A');
   assert.equal(calls,1);
   assert.equal(old.t(f.hello,{name:'A'}),'Hello A');
   live.dispose();
+});
+
+test('only the newest live update publishes and disposal invalidates pending edits',async t=>{
+  const f=fixture(),live=createLiveMessages({source:bundleSource(f.bundle),contract:f.contract,locale:'en'});
+  t.after(()=>live.dispose());
+  await live.prepare([f.hello]);
+  const seen=[];
+  const title=()=>live.getSnapshot().t(f.hello,{name:'Ada'});
+  live.subscribe(()=>seen.push(title()));
+  const stale=live.update(fixture('Stale {name}').bundle);
+  const latest=live.update(fixture('Latest {name}').bundle);
+  await Promise.all([assert.rejects(stale,/Superseded live update/),latest]);
+  assert.deepEqual(seen,['Latest Ada']);
+  assert.equal(title(),'Latest Ada');
+  const committed=live.getSnapshot();
+  const pending=live.update(fixture('Late {name}').bundle);
+  live.dispose();
+  await assert.rejects(pending,/Superseded live update/);
+  assert.strictEqual(live.getSnapshot(),committed);
+  assert.deepEqual(seen,['Latest Ada']);
 });
 
 test('verify-consumer invokes installed TypeScript against the generated declarations',async t=>{
