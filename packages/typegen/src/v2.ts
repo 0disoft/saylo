@@ -3,7 +3,9 @@ import type { ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, planMessageRegistry, readMessageRegistry } from './message-registry.js';
 import { approvalIdentity, readReviewApprovals, reviewApprovalStatus } from './catalog-approvals.js';
 import { catalogSourceHashes,createCatalogWorkIndex } from './catalog-work-index.js';
-import { inspectProject } from './catalog-audit.js';
+import { stat,realpath } from 'node:fs/promises';
+import {readCatalogFile,type CatalogInspection} from './catalog-files.js';
+import { analyzeCatalogs,inspectProject } from './catalog-audit.js';
 import { loadProjectConfig } from './config.js';
 
 export function generateBindings(compiled: ReturnType<typeof compileMessages>, catalogs: readonly ParsedCatalog[]) {
@@ -53,7 +55,10 @@ type FileCache=NonNullable<import('./catalog-files.js').CatalogScanOptions['coll
 export function createMessageBuildSession(configFile:string,projectId?:string,prior?:MessageRegistryV2){
   let files:FileCache=new Map(),configKey='',cache=buildCache(),compiler=createIncrementalCompiler();
   let tail=Promise.resolve(),parsed=0;
-  async function scan(changed?:string){
+  let last:CatalogInspection|undefined;
+  async function scan(changed?:string,batch?:Set<string>){
+    const previous=last;
+    last=undefined;
     const config=loadProjectConfig(configFile);
     const key=digest(config);
     if(key!==configKey){
@@ -61,22 +66,60 @@ export function createMessageBuildSession(configFile:string,projectId?:string,pr
     }
     if(changed)files.delete(changed);
     const collected:FileCache=new Map();
-    const result=await buildMessageProject(configFile,projectId,prior,{},compiler.compile,{cache,files,collected,config});
+    let indexed:CatalogInspection|undefined;
+    if(previous&&batch?.size&&[...batch].every(file=>files.has(file))&&
+       await realpath(config.localesDir)===previous.root){
+      const next=new Map(files);
+      let valid=true;
+      for(const file of batch){
+        const old=files.get(file)!.data.catalog;
+        const info=await stat(file,{bigint:true}).catch((e:NodeJS.ErrnoException)=>{
+          if(e.code!=='ENOENT')throw e;
+        });
+        if(!info?.isFile()){valid=false;break;}
+        const richText=config.richText&&Object.hasOwn(config.richText,old.namespace)?config.richText[old.namespace]:undefined;
+        const data=await readCatalogFile(previous.root,file,old.locale,old.namespace,undefined,old,{richText});
+        const after=await stat(file,{bigint:true});
+        const stamp=[info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
+        if(stamp!==[after.dev,after.ino,after.size,after.mtimeNs,after.ctimeNs].join(':'))
+          throw new Error('Catalog changed during scan: '+file);
+        next.set(file,{stamp,data});
+      }
+      if(valid){
+        for(const [file,row] of next)collected.set(file,row);
+        indexed={...previous,files:previous.files.map(row=>next.get(row.file)!.data)};
+      }
+    }
+    const result=await buildMessageProject(configFile,projectId,prior,{},compiler.compile,
+      {cache,files,collected,config,indexed,capture:value=>{last=value;}}).catch(error=>{last=undefined;throw error;});
     parsed=[...collected].filter(([file,value])=>files.get(file)!==value).length;
     files=collected;
     return result;
   }
-  return {build(changed?:string){
+  let pending:{files:Set<string>;task:Promise<Awaited<ReturnType<typeof buildMessageProject>>>}|undefined;
+  return {enqueue(file:string){
+    if(pending){pending.files.add(file);return pending.task;}
+    const files=new Set([file]);
+    const task=tail.then(()=>{
+      if(pending?.files===files)pending=undefined;
+      return scan(undefined,files);
+    });
+    pending={files,task};
+    tail=task.then(()=>{},()=>{});
+    return task;
+  },build(changed?:string){
+    pending=undefined;
     const task=tail.then(()=>scan(changed));
     tail=task.then(()=>{},()=>{});
     return task;
   },stats:()=>({parsed,files:files.size,reusedNamespaces:compiler.reused()})};
 }
 
-export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages, session?:{cache:ReturnType<typeof buildCache>;files:FileCache;collected:FileCache;config:ReturnType<typeof loadProjectConfig>}) {
+export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages, session?:{indexed?:CatalogInspection|undefined;capture?:(value:CatalogInspection)=>void;cache:ReturnType<typeof buildCache>;files:FileCache;collected:FileCache;config:ReturnType<typeof loadProjectConfig>}) {
   const config = session?.config??loadProjectConfig(configFile);
-  const { inspection, report } = await inspectProject(config,session?{cachedFiles:session.files,collected:session.collected,validated:session.cache.validated}:{});
+  const { inspection, report } = session?.indexed?{inspection:session.indexed,report:analyzeCatalogs(config,session.indexed,session.cache.validated)}:await inspectProject(config,session?{cachedFiles:session.files,collected:session.collected,validated:session.cache.validated}:{});
   if (report.summary.errors || inspection.invalidCatalogs.length) throw new Error('Fix catalog errors before migrating.');
+  session?.capture?.(inspection);
   const { baseLocale } = config;
   const keys = catalogMessageKeys(inspection, baseLocale);
   const existing = config.messageRegistry ? await readMessageRegistry(config.messageRegistry, keys) : undefined;

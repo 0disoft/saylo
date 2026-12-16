@@ -15,7 +15,7 @@ export interface MessagePluginOptions {
   config:string;
   registry:MessageRegistryV2;
   scopes?:Readonly<Record<string,readonly string[]>>;
-  development?:{updates?:boolean|'patch'};
+  development?:{updates?:boolean|'patch';indexed?:boolean};
   routes?:RouteBuild;
 }
 export function sayloMessages(options:MessagePluginOptions):Plugin;
@@ -54,7 +54,7 @@ export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRe
         (relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.json'))) return;
       const ticket=++serial;
       try {
-        const project=await build(file);
+        const project=session&&development?.indexed?await session.enqueue(file):await build(file);
         if(ticket!==serial) return [];
         if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Regenerate bindings before reloading.');
         const previous=latest;

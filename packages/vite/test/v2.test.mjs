@@ -1072,6 +1072,11 @@ test('incremental inspection reparses only one of 100 files and invalidates base
   const base=path.join(root,'locales/en/n4.json');
   await writeFile(base,'{"x":"{name}"}');
   await writeFile(changed,'{"x":"Salut {name}"}');
+  const batch=session.enqueue(base);
+  assert.equal(batch,session.enqueue(changed));
+  const indexed=await batch;
+  assert.equal(session.stats().parsed,2);
+  assert.deepEqual(indexed.bundle,(await buildMessageProject(file,projectId,reg)).bundle);
   const updated=await session.build();
   assert.notEqual(updated.bindings,b.bindings);
   await writeFile(base,'{"x":"No parameters"}');
