@@ -1,3 +1,4 @@
+import {analyzeBindings} from './message-bindings.js';
 import {node,visit,type SourceNode,type SourceTree} from './auto-key-ast.js';
 const nodes = (v:unknown) => Array.isArray(v) ? v.flatMap(x=>node(x) ?? []) : [];
 const name = (v:unknown) => String(node(v)?.name ?? node(v)?.value ?? '');
@@ -25,56 +26,9 @@ export function messageFacts(trees:readonly SourceTree[]) {
   const selections:{callIndex?:number;offset:number;callee:string[];parts:string[]}[]=[];
   const imports:{spec:string;original:string;id:string;importing:boolean}[]=[];
   const shadows=new Set<string>();
-  type Scope={parent?:Scope;names:Map<string,string>;fn:boolean};
-  const localObjects=new Set<string>();
-  const global:Scope={names:new Map(),fn:true};
-  const scopes=new WeakMap<SourceNode,Scope>();
-  let serial=0;
-  function resolve(n:SourceNode,id:string){
-    for(let s=scopes.get(n);s;s=s.parent)if(s.names.has(id))return s.names.get(id)!;
-    return id;
-  }
-  function identifiers(pattern:unknown,accept:(id:SourceNode)=>void){
-    const p=node(pattern);
-    if(!p)return;
-    if(p.type==='Identifier')accept(p);
-    else if(['TSNonNullExpression','TSAsExpression','TSTypeAssertion','TSSatisfiesExpression'].includes(p.type))
-      identifiers(p.expression,accept);
-    else if(p.type==='ObjectPattern')for(const item of nodes(p.properties))identifiers(item.value??item.argument,accept);
-    else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))identifiers(item,accept);
-    else if(p.type==='AssignmentPattern'||p.type==='RestElement')identifiers(p.left??p.argument,accept);
-  }
-  function bind(pattern:unknown,s:Scope){
-    identifiers(pattern,p=>{
-      const id=name(p);
-      if(!s.names.has(id))s.names.set(id,s===global?id:'#'+(++serial)+':'+id);
-      scopes.set(p,s);
-    });
-  }
-  for(const tree of trees)visit(tree.root,(n,parent)=>{
-    let s=parent?scopes.get(parent)??global:global;
-    if(parent?.type==='SwitchStatement' && parent.discriminant===n)s=s.parent??global;
-    if(n.type==='ImportDeclaration')for(const item of nodes(n.specifiers))bind(item.local,s);
-    if(n.type==='FunctionDeclaration'||n.type==='ClassDeclaration')bind(n.id,s);
-    const fn=Array.isArray(n.params);
-    // Body var declarations are not visible while parameter initializers run.
-    const separateVars=n.type==='BlockStatement' && parent?.body===n &&
-      nodes(parent.params).some(p=>p.type==='AssignmentPattern'||p.type==='ObjectPattern'||p.type==='ArrayPattern');
-    if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn:fn||separateVars};
-    scopes.set(n,s);
-    if(n.type==='FunctionExpression'||n.type==='ClassExpression')bind(n.id,s);
-    if(fn)for(const p of nodes(n.params))bind(p,s);
-    if(n.type==='CatchClause')bind(n.param,s);
-    if(n.type==='VariableDeclarator'){
-      while(parent?.kind==='var'&&!s.fn&&s.parent)s=s.parent;
-      bind(n.id,s);
-      if(s===global && node(n.id)?.type==='Identifier' && node(n.init)?.type==='ObjectExpression')
-        localObjects.add(name(n.id));
-    }
-  });
+  const {resolve,localObjects,reassigned,isGlobal,globalNames}=analyzeBindings(trees);
   const accesses:{shadowed:boolean;callee:string;key?:string;start:number;end:number;offset:number}[]=[];
   const exportedDeclarations=new Set<SourceNode>();
-  const reassigned=new Set<string>();
   function declare(pattern:unknown,parts:string[],external=false) {
     const n=node(pattern);
     if (n?.type==='Identifier') {
@@ -99,16 +53,14 @@ export function messageFacts(trees:readonly SourceTree[]) {
         const init=node(n.init),call=node(init?.object),loader=node(call?.callee);
         const args=nodes(call?.arguments);
         // The CommonJS migrator emits a top-level const alias for require(...).messages.
-        if(parent?.kind==='const' && scopes.get(n)===global && node(n.id)?.type==='Identifier' &&
+        if(parent?.kind==='const' && isGlobal(n) && node(n.id)?.type==='Identifier' &&
           init?.type==='MemberExpression' && !init.computed && name(init.property)==='messages' &&
           call?.type==='CallExpression' && loader?.type==='Identifier' && name(loader)==='require' &&
-          !global.names.has('require') && args.length===1 && args[0]?.type==='StringLiteral' &&
+          !globalNames.has('require') && args.length===1 && args[0]?.type==='StringLiteral' &&
           /(^|\/)messages\.mjs$/.test(name(args[0]))){
           imports.push({spec:name(args[0]),original:'messages',id:name(n.id),importing:true});
         }else declare(n.id,expression(n.init),!!parent && exportedDeclarations.has(parent));
       }
-      if(n.type==='AssignmentExpression'||n.type==='ForOfStatement'||n.type==='ForInStatement')
-        identifiers(n.left,id=>reassigned.add(resolve(id,name(id))));
       if (n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration') links.push(n);
       if (n.type==='CallExpression'||n.type==='OptionalCallExpression') {
         const arg=nodes(n.arguments)[0];
@@ -128,7 +80,10 @@ export function messageFacts(trees:readonly SourceTree[]) {
         // positions until route analysis resolves the callee's binding.
         if(target.length)selections.push({offset,callee:target,parts:expression(nodes(n.arguments)[1]),
           ...(direct?{callIndex:calls.length}:{})});
-        if(direct)calls.push({offset,parts:expression(arg)});
+        if(direct){
+          const parts=expression(arg);
+          calls.push({offset,parts,...(parts.length?{}:{code:arg?.computed?'DYNAMIC_ACCESS':'UNSUPPORTED_EXPRESSION'})});
+        }
       }
       if(Array.isArray(n.params))for(const p of nodes(n.params)){
         visit(p,child=>{if(child.type==='Identifier')shadows.add(name(child));});
