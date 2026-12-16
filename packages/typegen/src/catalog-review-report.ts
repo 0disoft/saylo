@@ -174,8 +174,11 @@ export function printCatalogReviewReport(report: ReturnType<typeof createCatalog
   return lines.join('\n');
 }
 
-export async function readRouteReviewKeys(file: string, ids: readonly string[], baseLocale: string) {
+export async function readRouteReviewKeys(file: string, ids: readonly string[], baseLocale: string,
+  inspection?:CatalogInspection, registry?:import('./message-registry.js').MessageRegistry) {
   const data: unknown = JSON.parse(await readFile(file, 'utf8'));
+  if(inspection && object(data) && data.format==='saylo-route-scope-evidence/v2')
+    return (await import('./route-review.js')).managedRouteKeys(data,ids,baseLocale,inspection,registry);
   if (!object(data) || data.format !== 'saylo-route-catalog-recommendations/v1' ||
     data.baseLocale !== baseLocale || !Array.isArray(data.routes)) throw new TypeError('Expected matching route recommendations.');
   const keys = new Set<string>();

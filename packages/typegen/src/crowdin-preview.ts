@@ -74,7 +74,7 @@ async function preview(input: Preview) {
       planId: translationImportPlanId(plan), relocations: inputs.relocations };
   }
   const allowed = input.routes && await (await import('./catalog-review-report.js'))
-    .readRouteReviewKeys(input.routes.file, input.routes.ids, baseLocale);
+    .readRouteReviewKeys(input.routes.file, input.routes.ids, baseLocale, inspection, registry);
   const entries = [...review.values()].filter(row => !allowed || allowed.has(row.namespace + ':' + row.id));
   const selection = registry ? encodeManagedSelection(baseLocale, entries, registry) : createTranslationSelection(baseLocale, entries);
   return { importPreview, selection, unresolved: [...unresolved.values()] };

@@ -583,3 +583,13 @@ test('incremental compiler reuses unaffected namespaces and deltas reject stale 
   assert.deepEqual(applyMessageDelta(first.bundle,delta),after.bundle);
   assert.throws(()=>applyMessageDelta(after.bundle,delta),/parent/);
 });
+
+test('v2 review selects changed route slots and refuses stale ABI or contract evidence',async()=>{
+  const {routeReviewChanges,routeReviewKeys}=await import('@0disoft/saylo-typegen/v2');
+  const a=fixture(),b=fixture('Hallo {name}');
+  const diff=routeReviewChanges(b,binding(b).client,a,binding(a).client);
+  assert.deepEqual([...routeReviewKeys(b,diff,['/'])],['shop:hello']);
+  assert.deepEqual([...routeReviewKeys(a,routeReviewChanges(a,binding(a).client,a,binding(a).client),['/'])],[]);
+  assert.throws(()=>routeReviewKeys(b,{...diff,contract:'x'},['/']),/stale/);
+  assert.throws(()=>routeReviewKeys(b,{...diff,routes:{'/':['x']}},['/']),/stale/);
+});

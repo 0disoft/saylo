@@ -144,7 +144,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
         if (result.blocked) await emitJson(result, true, false);
         else {
           const keys = values['route-report'] && values.route
-            ? await readRouteReviewKeys(values['route-report'], values.route, config.baseLocale) : undefined;
+            ? await readRouteReviewKeys(values['route-report'], values.route, config.baseLocale, inspected.inspection, registry) : undefined;
           const selected = selectReviewWork(result, keys);
           await emitJson(registry ? encodeManagedSelection(config.baseLocale, selected.entries, registry) : selected, false, true);
         }

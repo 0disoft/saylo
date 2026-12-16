@@ -41,6 +41,7 @@ export function createMessageAnalysisSession() {
       }
     }
     const routes:Record<string,MessageRef[]>=Object.create(null);
+    const locations:{route:string;key:string;file:string;offset:number}[]=[];
     const issues:{route:string;file:string;offset:number;reason:string}[]=[];
     for (const row of report.routes) {
       const uses:MessageRef[]=[];
@@ -59,12 +60,15 @@ export function createMessageAnalysisSession() {
           parts=next.length ? [...next,...parts.slice(1)] : [];
         }
         const ref=parts.length===3 && parts[0]==='@' ? project.refs[parts[1]+':'+parts[2]] : undefined;
-        if(ref) uses.push(ref);
+        if(ref){
+          uses.push(ref);
+          locations.push({route:row.routeId,key:parts[1]+':'+parts[2],file:call.file,offset:call.offset});
+        }
         else issues.push({route:row.routeId,file:call.file,offset:call.offset,reason:'Unresolved message reference'});
       }
       routes[row.routeId]=uses;
     }
-    return { blocked:!!issues.length, issues, evidence:issues.length ? null : routeEvidence(project.contract,routes) };
+    return { locations,blocked:!!issues.length, issues, evidence:issues.length ? null : routeEvidence(project.contract,routes) };
   };
 }
 export const inspectMessageRoutes=(...args:Parameters<ReturnType<typeof createMessageAnalysisSession>>) =>
