@@ -53,6 +53,7 @@ export function messageFacts(trees:readonly SourceTree[]) {
   }
   for(const tree of trees)visit(tree.root,(n,parent)=>{
     let s=parent?scopes.get(parent)??global:global;
+    if(parent?.type==='SwitchStatement' && parent.discriminant===n)s=s.parent??global;
     if(n.type==='ImportDeclaration')for(const item of nodes(n.specifiers))bind(item.local,s);
     if(n.type==='FunctionDeclaration'||n.type==='ClassDeclaration')bind(n.id,s);
     const fn=Array.isArray(n.params);
