@@ -2,8 +2,8 @@ import path from 'node:path';
 import { loadProjectConfig } from '@0disoft/saylo-typegen/config';
 import type { Plugin } from 'vite';
 import type { MessageRegistryV2 } from '@0disoft/saylo-core/v2';
-import { createIncrementalCompiler,messageDelta,type Bundle,digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
-import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
+import { messageDelta,type Bundle,digest, messageContract, slotOf } from '@0disoft/saylo-core/v2';
+import { buildMessageProject,createMessageBuildSession } from '@0disoft/saylo-typegen/v2';
 export * from './message-verification.js';
 
 export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessageProject>>,'refs'|'contract'>,keys:readonly string[]) {
@@ -26,8 +26,8 @@ export function scopedBindings(project:Pick<Awaited<ReturnType<typeof buildMessa
 export function sayloMessages(config: string, registry: MessageRegistryV2, scopes:Readonly<Record<string,readonly string[]>>={}, incremental=false): Plugin {
   const name = 'virtual:saylo/messages';
   const event='saylo:messages:'+registry.projectId;
-  const compiler=createIncrementalCompiler();
-  const build=()=>buildMessageProject(config,registry.projectId,registry,{},incremental?compiler.compile:undefined);
+  const session=incremental?createMessageBuildSession(config,registry.projectId,registry):undefined;
+  const build=(file?:string)=>session?session.build(file):buildMessageProject(config,registry.projectId,registry);
   let built:ReturnType<typeof build>|undefined;
   let emitted=false;
   let latest:Bundle|undefined;
@@ -53,7 +53,7 @@ export function sayloMessages(config: string, registry: MessageRegistryV2, scope
         (relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.json'))) return;
       const ticket=++serial;
       try {
-        const project=await build();
+        const project=await build(file);
         if(ticket!==serial) return [];
         if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Regenerate bindings before reloading.');
         const previous=latest;

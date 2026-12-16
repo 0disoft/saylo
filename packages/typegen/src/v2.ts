@@ -1,8 +1,8 @@
-import { registryKeys, compileMessages, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
+import { createIncrementalCompiler,digest,registryKeys, compileMessages, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import type { ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, planMessageRegistry, readMessageRegistry } from './message-registry.js';
 import { approvalIdentity, readReviewApprovals, reviewApprovalStatus } from './catalog-approvals.js';
-import { createCatalogWorkIndex } from './catalog-work-index.js';
+import { catalogSourceHashes,createCatalogWorkIndex } from './catalog-work-index.js';
 import { inspectProject } from './catalog-audit.js';
 import { loadProjectConfig } from './config.js';
 
@@ -36,9 +36,46 @@ export function generateBindings(compiled: ReturnType<typeof compileMessages>, c
   return { types, code };
 }
 
-export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages) {
-  const config = loadProjectConfig(configFile);
-  const { inspection, report } = await inspectProject(config);
+function buildCache(){
+  const hashes=new WeakMap<ParsedCatalog,ReturnType<typeof catalogSourceHashes>>();
+  return {
+    validated:new WeakMap<ParsedCatalog,ParsedCatalog>(),
+    approvals:new WeakMap<ParsedCatalog,{base:ParsedCatalog;ledger:string;ids:string[]}>(),
+    hash(catalog:ParsedCatalog){
+      const value=hashes.get(catalog)??catalogSourceHashes(catalog);
+      hashes.set(catalog,value);
+      return value;
+    },
+    bindings:new Map<string,ReturnType<typeof generateBindings>>()
+  };
+}
+type FileCache=NonNullable<import('./catalog-files.js').CatalogScanOptions['collected']>;
+export function createMessageBuildSession(configFile:string,projectId?:string,prior?:MessageRegistryV2){
+  let files:FileCache=new Map(),configKey='',cache=buildCache(),compiler=createIncrementalCompiler();
+  let tail=Promise.resolve(),parsed=0;
+  async function scan(changed?:string){
+    const config=loadProjectConfig(configFile);
+    const key=digest(config);
+    if(key!==configKey){
+      files.clear();cache=buildCache();compiler=createIncrementalCompiler();configKey=key;
+    }
+    if(changed)files.delete(changed);
+    const collected:FileCache=new Map();
+    const result=await buildMessageProject(configFile,projectId,prior,{},compiler.compile,{cache,files,collected,config});
+    parsed=[...collected].filter(([file,value])=>files.get(file)!==value).length;
+    files=collected;
+    return result;
+  }
+  return {build(changed?:string){
+    const task=tail.then(()=>scan(changed));
+    tail=task.then(()=>{},()=>{});
+    return task;
+  },stats:()=>({parsed,files:files.size,reusedNamespaces:compiler.reused()})};
+}
+
+export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages, session?:{cache:ReturnType<typeof buildCache>;files:FileCache;collected:FileCache;config:ReturnType<typeof loadProjectConfig>}) {
+  const config = session?.config??loadProjectConfig(configFile);
+  const { inspection, report } = await inspectProject(config,session?{cachedFiles:session.files,collected:session.collected,validated:session.cache.validated}:{});
   if (report.summary.errors || inspection.invalidCatalogs.length) throw new Error('Fix catalog errors before migrating.');
   const { baseLocale } = config;
   const keys = catalogMessageKeys(inspection, baseLocale);
@@ -53,14 +90,26 @@ export async function buildMessageProject(configFile: string, projectId?: string
     throw new Error('Conflicting project identities.');
   const approvals = config.reviews ? (await readReviewApprovals(config.reviews, baseLocale, false, existing)).approvals.entries : [];
   const ledger = new Map(approvals.map(a => [approvalIdentity(a),a]));
-  const hashes = createCatalogWorkIndex(inspection.files,baseLocale).sourceHashes();
+  const hashes = createCatalogWorkIndex(inspection.files,baseLocale,session?.cache.hash).sourceHashes();
   const catalogs = inspection.files.map(f => f.catalog);
   const reviewed = new Set<string>();
-  for (const catalog of catalogs) for (const [id,message] of Object.entries(catalog.messages)) {
-    const { locale, namespace } = catalog;
-    const key = approvalIdentity({ locale,namespace,id });
-    if ((!prior || existing || !prior.entries.some(e => e.key === null)) &&
-        reviewApprovalStatus(ledger.get(key), hashes[namespace + ':' + id]!, message) === 'approved') reviewed.add(key);
+  const bases=new Map(catalogs.filter(c=>c.locale===baseLocale).map(c=>[c.namespace,c]));
+  const ledgerId=digest(approvals);
+  if(!prior||existing||!prior.entries.some(e=>e.key===null))for(const catalog of catalogs){
+    const {locale,namespace}=catalog,base=bases.get(namespace)!;
+    const hit=session?.cache.approvals.get(catalog);
+    if(hit && hit.base===base && hit.ledger===ledgerId){
+      for(const key of hit.ids)reviewed.add(key);
+      continue;
+    }
+    const ids:string[]=[];
+    for(const [id,message] of Object.entries(catalog.messages)){
+      const key=approvalIdentity({locale,namespace,id});
+      if(reviewApprovalStatus(ledger.get(key),hashes[namespace+':'+id]!,message)==='approved'){
+        reviewed.add(key);ids.push(key);
+      }
+    }
+    session?.cache.approvals.set(catalog,{base,ledger:ledgerId,ids});
   }
   const compiled = compile(registry,baseLocale,catalogs,reviewed,options);
   if (config.requireReviewedTranslations || config.requireCompleteTranslations) {
@@ -76,7 +125,11 @@ export async function buildMessageProject(configFile: string, projectId?: string
     const { namespace, id, ...approval } = entry;
     return [{ ...approval, messageId:compiled.refs[namespace + ':' + id]!.messageId }];
   }) };
-  return { ...compiled, registry, managed, bindings: generateBindings(compiled,catalogs), reviewed: reviewed.size };
+  const signature=digest(compiled.refs);
+  const bindings=session?.cache.bindings.get(signature)??generateBindings(compiled,catalogs);
+  session?.cache.bindings.clear();
+  session?.cache.bindings.set(signature,Object.freeze(bindings));
+  return { ...compiled, registry, managed, bindings, reviewed: reviewed.size };
 }
 
 export function moveMessages(registry: MessageRegistryV2, moves: ReadonlyMap<string,string>): MessageRegistryV2 {

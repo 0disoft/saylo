@@ -21,6 +21,9 @@ export interface CatalogInspection {
 }
 
 export interface CatalogScanOptions {
+  readonly cachedFiles?:ReadonlyMap<string,{stamp:string;data:CatalogFile}>;
+  readonly collected?:Map<string,{stamp:string;data:CatalogFile}>;
+  readonly validated?:WeakMap<ParsedCatalog,ParsedCatalog>;
   readonly signal?: AbortSignal;
   readonly read?: (file: string, signal?: AbortSignal) => Promise<string>;
   /** Prior parsed catalogs, matched by file. The current scan still reads and checks disk bytes. */
@@ -97,14 +100,30 @@ async function scanDirectory(directory: string, richText: Readonly<Record<string
       const file = path.join(directory, name);
       if (!(await stat(file)).isFile()) throw new Error(`Catalog is not a file: ${file}`);
       const namespace = name.slice(0, -5);
+      const stamp=async()=>{
+        const info=await stat(file,{bigint:true});
+        return [info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
+      };
+      const version=options.collected?await stamp():'';
+      const old=options.cachedFiles?.get(file);
+      if(old && old.stamp===version && old.data.catalog.locale===locale){
+        await assertInside(root,file);
+        options.collected?.set(file,old);
+        return {file:old.data};
+      }
       try {
-        return { file: await readCatalogFile(root, file, locale, namespace, async () => {
+        const data=await readCatalogFile(root, file, locale, namespace, async () => {
           signal?.throwIfAborted();
           const source = await read(file, signal);
           signal?.throwIfAborted();
           return source;
         }, options.previousCatalogs?.get(file),
-          { richText: richText && Object.hasOwn(richText, namespace) ? richText[namespace] : undefined }) };
+          { richText: richText && Object.hasOwn(richText, namespace) ? richText[namespace] : undefined });
+        if(options.collected){
+          if(await stamp()!==version)throw new Error('Catalog changed during scan: '+file);
+          options.collected.set(file,{stamp:version,data});
+        }
+        return {file:data};
       } catch (error) {
         if (!collectErrors || !(error instanceof CatalogError)) throw error;
         return { invalid: { file, locale, namespace }, diagnostics: error.diagnostics };

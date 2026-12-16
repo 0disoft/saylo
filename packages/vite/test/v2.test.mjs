@@ -739,3 +739,36 @@ test('review distinguishes text changes, dependent translations and source offse
   const same=routeReviewImpact(a,binding(a).client,a,binding(a).client);
   assert.deepEqual(same.changes,[]);
 });
+
+test('incremental inspection reparses only one of 100 files and invalidates base changes',async t=>{
+  const {createMessageBuildSession,buildMessageProject}=await import('@0disoft/saylo-typegen/v2');
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-incremental-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const file=path.join(root,'saylo.config.json');
+  await writeFile(file,JSON.stringify({baseLocale:'en',localesDir:'locales'}));
+  const entries=[];
+  for(const locale of ['en','fr']){
+    await mkdir(path.join(root,'locales',locale),{recursive:true});
+    for(let i=0;i<50;i++){
+      const key='n'+i+':x';
+      if(locale==='en')entries.push({key,messageId:digest(key)});
+      await writeFile(path.join(root,'locales',locale,'n'+i+'.json'),'{"x":"old"}');
+    }
+  }
+  const reg={...registry,entries},session=createMessageBuildSession(file,projectId,reg);
+  const a=await session.build();
+  const changed=path.join(root,'locales/fr/n4.json');
+  await writeFile(changed,'{"x":"new"}');
+  const b=await session.build(changed);
+  assert.deepEqual(session.stats(),{files:100,parsed:1,reusedNamespaces:49});
+  assert.equal(a.bindings,b.bindings);
+  assert.deepEqual(b.bundle,(await buildMessageProject(file,projectId,reg)).bundle);
+  const base=path.join(root,'locales/en/n4.json');
+  await writeFile(base,'{"x":"{name}"}');
+  await writeFile(changed,'{"x":"Salut {name}"}');
+  const updated=await session.build();
+  assert.notEqual(updated.bindings,b.bindings);
+  await writeFile(base,'{"x":"No parameters"}');
+  await assert.rejects(buildMessageProject(file,projectId,reg));
+  await assert.rejects(session.build());
+});

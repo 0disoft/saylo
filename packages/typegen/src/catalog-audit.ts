@@ -30,7 +30,7 @@ export function reportIssues(baseLocale: string, locales: readonly string[], dia
 }
 
 /** Pure schema/completeness analysis over one consistent, read-only disk inspection. */
-export function analyzeCatalogs(config: SayloProjectConfig, input: CatalogInspection): CatalogCheckReport {
+export function analyzeCatalogs(config: SayloProjectConfig, input: CatalogInspection, validated?:CatalogScanOptions["validated"]): CatalogCheckReport {
   const baseLocale = config.baseLocale;
   const diagnostics: CatalogIssue[] = input.diagnostics.map(diagnostic => ({ ...diagnostic, severity: 'error' }));
   const { catalogs, bases, targets, baseUnavailable, missingTranslations } = catalogValidation(input, config);
@@ -54,7 +54,9 @@ export function analyzeCatalogs(config: SayloProjectConfig, input: CatalogInspec
         sourceName: catalog.sourceName, message: 'Translation namespace has no base catalog.' });
       continue;
     }
-    try { validateTranslation(schema, catalog); }
+    const base=bases.get(catalog.namespace)!;
+    if(validated?.get(catalog)===base)continue;
+    try { validateTranslation(schema, catalog); validated?.set(catalog,base); }
     catch (error) {
       if (!(error instanceof CatalogError)) throw error;
       diagnostics.push(...error.diagnostics.map(diagnostic => ({ ...diagnostic, severity: 'error' as const })));
@@ -75,5 +77,5 @@ export async function inspectProject(config: SayloProjectConfig,
   options: CatalogScanOptions = {}): Promise<{ inspection: CatalogInspection; report: CatalogCheckReport }> {
   const inspection = await inspectCatalogs(config.localesDir, config.richText, options);
   options.signal?.throwIfAborted();
-  return { inspection, report: analyzeCatalogs(config, inspection) };
+  return { inspection, report: analyzeCatalogs(config, inspection, options.validated) };
 }
