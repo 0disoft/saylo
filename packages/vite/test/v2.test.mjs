@@ -700,6 +700,43 @@ test('a foreground navigation keeps a shared load alive after prefetch cancellat
   session.dispose();
 });
 
+test('only the last cancelled consumer aborts a shared segment and late data stays out of cache',async t=>{
+  const f=fixture(), physical=bundleSource(f.bundle);
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  const french=f.bundle.release.assets.find(row=>row.locale==='fr' && row.slot===slotOf(f.hello,projectId)).segment;
+  let reads=0;
+  const source={...physical,async load(id,signal){
+    if(id===french && ++reads===1){
+      started.resolve(signal);
+      await release.promise;
+    }
+    return physical.load(id,signal);
+  }};
+  const session=await createMessageSession({route:'/',locale:'en',
+    resolve:async()=>({contract:f.contract,refs:[f.hello],source})});
+  t.after(()=>{release.resolve();session.dispose();});
+  const initial=session.getSnapshot(), before=session.stats();
+  const background=new AbortController(), foreground=new AbortController();
+  const prefetch=session.prefetch('/','fr',background.signal);
+  const navigation=session.navigate('/','fr',foreground.signal);
+  const signal=await started.promise;
+  foreground.abort();
+  await assert.rejects(navigation,{name:'AbortError'});
+  assert.equal(signal.aborted,false);
+  assert.equal(reads,1);
+  background.abort();
+  await assert.rejects(prefetch,{name:'AbortError'});
+  assert.equal(signal.aborted,true);
+  release.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.strictEqual(session.getSnapshot(),initial);
+  assert.equal(session.stats().entries,before.entries);
+  assert.equal(session.stats().bytes,before.bytes);
+  const next=await session.navigate('/','fr');
+  assert.equal(next.t(f.hello,{name:'Ada'}),'Bonjour Ada');
+  assert.equal(reads,2);
+});
+
 test('bounded batch projections isolate cached results and scoped modules omit unrelated keys',async()=>{
   const f=fixture(),app=binding(f),p=api.createRouteProjector(f.bundle,app,1);
   const [view]=p.batch([{route:'/',locale:'fr'}]);
