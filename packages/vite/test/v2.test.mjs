@@ -1574,3 +1574,40 @@ test('disposed runtimes and sessions reject indexed subscriptions even before de
     assert.throws(()=>subscribeMessages(reader,[f.pay],()=>{}),/abort|disposed/i);
   }
 });
+
+test('disconnect drops queued HMR updates and ignores late errors without affecting active connections',async()=>{
+  const {messageConnector}=await import('../dist/message-hmr.js');
+  const {applyMessageDelta,applyMessagePatch,messagePatch}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),next=fixture('Updated {name}'),patch=messagePatch(f.bundle,next.bundle);
+  const listeners=new Set(),sent=[],errors=[];
+  const hot={on:(_,fn)=>listeners.add(fn),off:(_,fn)=>listeners.delete(fn),send:name=>sent.push(name)};
+  const connect=messageConnector(hot,'hmr',f.bundle,applyMessageDelta,applyMessagePatch);
+  const emit=()=>listeners.forEach(fn=>fn({patch}));
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const live=createLiveMessages({source:bundleSource(f.bundle),locale:'en',contract:f.contract});
+  await live.prepare([f.hello]);
+  const received=[];
+  const stop=connect(live,error=>errors.push(error));
+  const keep=connect({async update(bundle){received.push(bundle.release.root);}},error=>errors.push(error));
+  emit();
+  stop();live.dispose();
+  await flush();
+  assert.deepEqual(received,[next.bundle.release.root]);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(sent,[]);
+  keep();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  let calls=0;
+  const end=connect({update(){calls++;started.resolve();return pending.promise;}},error=>errors.push(error));
+  emit();await started.promise;emit();
+  end();pending.reject(new Error('disposed'));await flush();
+  assert.equal(calls,1);
+  assert.equal(listeners.size,0);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(sent,[]);
+  const failure=new Error('active');
+  const cleanup=connect({async update(){throw failure;}},error=>errors.push(error));
+  emit();await flush();cleanup();
+  assert.deepEqual(errors,[failure]);
+  assert.deepEqual(sent,['hmr:sync']);
+});

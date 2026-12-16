@@ -13,19 +13,25 @@ interface Channel {
 export function messageConnector(hot:Channel|undefined,event:string,initial:Bundle,
   delta:typeof applyMessageDelta,patch:typeof applyMessagePatch){
   return function connectMessages(runtime:{update(bundle:Bundle):Promise<unknown>},onError:(error:unknown)=>void=console.error){
-    let current=initial,work=Promise.resolve();
+    let current=initial,work=Promise.resolve(),connected=true;
     const listener:Listener=msg=>{
       work=work.then(async()=>{
+        if(!connected)return;
         if('error' in msg)return onError(msg.error);
         const next='bundle' in msg?msg.bundle:'patch' in msg?patch(current,msg.patch):delta(current,msg.delta);
         await runtime.update(next);
         current=next;
       }).catch(error=>{
+        if(!connected)return;
         if('delta' in msg||'patch' in msg)hot?.send(event+':sync',{});
         onError(error);
       });
     };
     hot?.on(event,listener);
-    return ()=>hot?.off(event,listener);
+    return ()=>{
+      if(!connected)return;
+      connected=false;
+      hot?.off(event,listener);
+    };
   };
 }
