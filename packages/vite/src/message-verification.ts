@@ -1,4 +1,4 @@
-import { messageContract, chooseAsset, createMessageRuntime, bundleSource, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
+import { messageContract, chooseAsset, messageMeaning, type MessageBoot, type MessagePolicies, sealRelease, messageAbi, digest, slotOf, addressOf, readRecord, verifyRelease, type MessageContract, type MessageRef,
   type Asset, type Segment, type Bundle, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import { createBaseSchema, validateTranslation } from '@0disoft/saylo-core/runtime';
 import { mapConcurrently } from './scheduling.js';
@@ -141,7 +141,7 @@ export function createVerificationSession(input:Bundle, bindings:readonly App[])
     const hit = hashes.get(row.digest);
     if (hit) return hit;
     const message = readRecord(row,packed).messages[row.slot]!;
-    const hash = digest([row.slot,message.source,message.richTextTags ?? null]);
+    const hash = messageMeaning(row.slot,row.locale,message);
     hashes.set(row.digest,hash);
     return hash;
   }

@@ -318,3 +318,14 @@ test('verification session bounds concurrency and reuses projected proofs',async
   assert.equal((await session.verifyPages(pages,report,checks)).metrics.inherited,20);
   await assert.rejects(session.verifyPages(pages,undefined,{...checks,signal:AbortSignal.abort()}),/abort/i);
 });
+
+test('stable records isolate source positions without losing the position map',()=>{
+  const build=title=>compileMessages(registry,'en',fixture(title).catalogs,new Set(),{stablePositions:true});
+  const a=build('Hello {name}'),b=build('Longer greeting {name}');
+  const pay=slotOf(a.refs['shop:pay'],projectId);
+  const row=app=>app.bundle.release.assets.find(r=>r.slot===pay&&r.locale==='en');
+  assert.equal(row(a).digest,row(b).digest);
+  assert.notEqual(a.debugPositions[pay+'/en'].hash,b.debugPositions[pay+'/en'].hash);
+  assert.notEqual(a.bundle.release.root,b.bundle.release.root);
+  api.verifyBundle(b.bundle);
+});

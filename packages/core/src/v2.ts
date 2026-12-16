@@ -147,8 +147,18 @@ export function httpMessageSource(release: Release, directory: URL, request: typ
   } };
 }
 
+export function messageMeaning(slot:string, locale:string, message:ParsedMessage) {
+  return digest([slot,locale,message.source,message.richTextTags ?? null]);
+}
+export interface CompilePolicy { readonly stablePositions?:boolean }
+function withoutLocations(message:ParsedMessage):ParsedMessage {
+  return { ...message,position:{offset:0,line:1,column:1},
+    ast:JSON.parse(JSON.stringify(message.ast,(key,value) =>
+      key === 'location' && value?.start?.offset !== undefined && value?.end?.offset !== undefined ? undefined : value)) };
+}
 export function compileMessages(registry: MessageRegistryV2, baseLocale: string, catalogs: readonly ParsedCatalog[],
-  reviewed: ReadonlySet<string> = new Set()) {
+  reviewed: ReadonlySet<string> = new Set(), options:CompilePolicy = {}) {
+  const debugPositions:Record<string,{source:string; position:ParsedMessage['position']; hash:string}> = {};
   const keys = registryKeys(registry);
   const refs = new Map<string, MessageRef>();
   const bases = new Map<string, ParsedCatalog>();
@@ -178,8 +188,11 @@ export function compileMessages(registry: MessageRegistryV2, baseLocale: string,
     for (const id of Object.keys(catalog.messages).sort()) {
       const key = catalog.namespace + ':' + id;
       const slot = slotOf(refs.get(key)!, registry.projectId);
+      const original = catalog.messages[id]!;
+      if (options.stablePositions) debugPositions[addressOf(slot,catalog.locale)] = {
+        source:catalog.sourceName, position:original.position,hash:digest([catalog.sourceName,original.position]) };
       const packed = encodeCatalog({ namespace: 'v2', sourceName: slot, locale: catalog.locale,
-        messages: { [slot]: catalog.messages[id]! } });
+        messages: { [slot]: options.stablePositions ? withoutLocations(original) : original } });
       records[addressOf(slot, catalog.locale)] = packed;
       const row = { slot, locale: catalog.locale, digest: digest(packed) };
       if (base === catalog) hashes.set(slot,row.digest);
@@ -191,7 +204,7 @@ export function compileMessages(registry: MessageRegistryV2, baseLocale: string,
     segments[segment] = data;
     for (const row of entries) rows.push({ ...row, segment });
   }
-  return immutableSnapshot({ refs: Object.fromEntries(refs),
+  return immutableSnapshot({ ...(options.stablePositions ? {debugPositions} : {}), refs: Object.fromEntries(refs),
     contract: messageContract(registry.projectId, baseLocale, [...refs.values()]),
     bundle: { release: sealRelease(registry.projectId, baseLocale, rows), segments } });
 }

@@ -30,7 +30,7 @@ export function generateBindings(compiled: ReturnType<typeof compileMessages>, c
   return { types, code };
 }
 
-export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2) {
+export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}) {
   const config = loadProjectConfig(configFile);
   const { inspection, report } = await inspectProject(config);
   if (report.summary.errors || inspection.invalidCatalogs.length) throw new Error('Fix catalog errors before migrating.');
@@ -56,7 +56,7 @@ export async function buildMessageProject(configFile: string, projectId?: string
     if ((!prior || existing || !prior.entries.some(e => e.key === null)) &&
         reviewApprovalStatus(ledger.get(key), hashes[namespace + ':' + id]!, message) === 'approved') reviewed.add(key);
   }
-  const compiled = compileMessages(registry,baseLocale,catalogs,reviewed);
+  const compiled = compileMessages(registry,baseLocale,catalogs,reviewed,options);
   if (config.requireReviewedTranslations || config.requireCompleteTranslations) {
     const assets = new Map(compiled.bundle.release.assets.map(row => [row.slot + '/' + row.locale,row]));
     for (const locale of config.checkLocales ?? report.locales) if (locale !== baseLocale)
