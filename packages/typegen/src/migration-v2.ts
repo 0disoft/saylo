@@ -9,6 +9,10 @@ import { digest } from '@0disoft/saylo-core/v2';
 import { buildMessageProject } from './v2.js';
 
 export function checkTemplate(file:string,source:string) {
+  const diagnostics:string[]=[];
+  function collect(items:readonly {message:string}[]){
+    for(const item of items)diagnostics.push(item.message);
+  }
   const absolute=path.resolve(file);
   const load=createRequire(absolute);
   if(file.endsWith('.vue')){
@@ -19,11 +23,12 @@ export function checkTemplate(file:string,source:string) {
     if(descriptor.template){
       const result=compiler.compileTemplate({id:'saylo',source:descriptor.template.content,filename:absolute});
       if(result.errors.length)throw result.errors[0];
+      collect(result.tips??[]);
     }
   }else if(file.endsWith('.svelte')){
-    load('svelte/compiler').compile(source,{filename:absolute,generate:false});
+    collect(load('svelte/compiler').compile(source,{filename:absolute,generate:false}).warnings);
   }
-  return messageFacts(sourceTrees(source,absolute));
+  return {...messageFacts(sourceTrees(source,absolute)),diagnostics};
 }
 
 export function convert(file: string, source: string, refs: ReadonlySet<string>, binding: string, modulePath:string,templates=false):{text:string;manual:string[]} {
@@ -40,7 +45,8 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
   let local='messages';
   while (source.includes(local)) local='_'+local;
 
-  const {accesses,shadows}=framework?checkTemplate(file,source):messageFacts(sourceTrees(source,file));
+  const prior=framework?checkTemplate(file,source):undefined;
+  const {accesses,shadows}=prior??messageFacts(sourceTrees(source,file));
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];
   if(shadows.has(binding))manual.push(file+': shadowed '+binding);
@@ -51,7 +57,7 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
     else changes.push({start,end,text:local+key.split(':').map(part=>'['+JSON.stringify(part)+']').join('')});
   }
   if(framework && changes.length){
-    const uncertain=/v-for\s*=|v-slot|#each\s|#snippet\s|let:|<script[^>]*\b(?:module|context|src)\b/i;
+    const uncertain=/v-for\s*=|v-slot|#await|#each\s|#snippet\s|let:|<script[^>]*\b(?:module|context|src)\b/i;
     if(uncertain.test(source)||shadows.has(binding)||(!file.endsWith('.astro')&&(source.match(/<script\b/gi)?.length??0)>1))
       return {text:source,manual:[file+': ambiguous template scope']};
     const statement='import { messages'+(local==='messages'?'':' as '+local)+' } from '+JSON.stringify(modulePath)+';\n';
@@ -66,7 +72,13 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
       source=source.slice(0,change.start)+replacement+source.slice(change.end);
     }
     source=source.slice(0,pos)+insertion+source.slice(pos);
-    checkTemplate(file,source);
+    const after=checkTemplate(file,source);
+    const existing=[...prior!.diagnostics];
+    for(const warning of after.diagnostics){
+      const previous=existing.indexOf(warning);
+      if(previous<0)manual.push(file+': new compiler diagnostic: '+warning);
+      else existing.splice(previous,1);
+    }
     return {text:source,manual};
   }
   for (const change of changes.sort((a,b)=>b.start-a.start)) source = source.slice(0,change.start) + change.text + source.slice(change.end);
