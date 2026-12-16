@@ -1529,3 +1529,26 @@ test('impact facets match route and reason on one change and ICU preview restore
   assert.equal(el.textContent,'2 items');undo();assert.equal(el.textContent,'old');
   dom.window.close();
 });
+
+test('route asset resolver hydrates policy-bound SSR records only for the matching policy',async()=>{
+  const {slotOf,createRouteAssetResolver,createMessageSession,renderMessageRequest}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),slot=slotOf(f.hello,projectId);
+  const signal=new AbortController().signal;
+  const out=await api.buildRouteAssets(f,{...binding(f),locales:['fr'],policies:{[slot]:{fr:{locales:['en']}}}});
+  const options={index:'https://test/saylo/routes.json',fetch:async url=>new Response(out.files.get(url.pathname.slice(7)))};
+  const target=await createRouteAssetResolver(options).resolve('/','fr',signal);
+  const page=await renderMessageRequest({...target,locale:'fr'},target.refs,s=>s.t(f.hello,{name:'Ada'}));
+  assert.equal(page.value,'Hello Ada');
+  const requests=[];
+  const {resolve}=createRouteAssetResolver({...options,boot:page.boot,fetch:async url=>{
+    requests.push(url.pathname);
+    return options.fetch(url);
+  }});
+  const session=await createMessageSession({route:'/',locale:'fr',resolve});
+  const descriptor=out.index.routes.find(row=>row.route==='/').variants[0].file;
+  assert.deepEqual(requests,['/saylo/routes.json','/saylo/'+descriptor]);
+  assert.equal(session.getServerSnapshot().t(f.hello,{name:'Ada'}),page.value);
+  session.dispose();
+  const mismatch=createRouteAssetResolver({...options,boot:{...page.boot,contract:digest(target.contract)}});
+  assert.equal((await mismatch.resolve('/','fr',signal)).boot,undefined);
+});

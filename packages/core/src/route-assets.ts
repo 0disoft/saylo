@@ -61,7 +61,7 @@ export function createRouteAssetResolver(options:RouteAssetOptions){
     const boot=options.boot;
     return {contract,refs,policies,source:httpMessageSource(release,directory,request),
       timeZone:options.timeZone??boot?.timeZone??'UTC',
-      ...(boot&&boot.root===release.root&&boot.locale===locale&&boot.contract===digest(contract)?{boot}:{})};
+      ...(boot&&boot.root===release.root&&boot.locale===locale&&boot.contract===digest(Object.keys(policies).length?[contract,policies]:contract)?{boot}:{})};
   }
   return {resolve};
 }
