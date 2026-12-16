@@ -115,6 +115,10 @@ export function createVerificationSession(input:Bundle, bindings:readonly App[])
   const app = byId.get(page.app.id);
   if (!app || digest(page.app)!==digest(app)) throw new Error('Conflicting app.');
   const { index,release } = verified;
+  if (typeof boot.locale !== 'string' || Intl.getCanonicalLocales(boot.locale)[0] !== boot.locale ||
+      typeof boot.timeZone !== 'string') throw new Error('Invalid boot locale or time zone.');
+  // Match the time zone accepted by the translator during hydration.
+  new Intl.DateTimeFormat('en', { timeZone:boot.timeZone });
   const key = page.projection && digest([app.id,route,boot.locale,policies]);
   let view = key ? projections.get(key) : undefined;
   if (key && !view) {
@@ -127,7 +131,7 @@ export function createVerificationSession(input:Bundle, bindings:readonly App[])
   const contractId = digest(Object.keys(active).length ? [contract,active] : contract);
   if (boot.format !== 'saylo-boot-v3' || boot.root !== (view?.bundle.release.root ?? release.root) ||
       boot.contract !== contractId || !Array.isArray(boot.coverage) || new Set(boot.coverage).size !== boot.coverage.length ||
-      Intl.getCanonicalLocales(boot.locale)[0] !== boot.locale || !boot.coverage.every(slot=>contract.slots.includes(slot)))
+      !boot.coverage.every(slot=>contract.slots.includes(slot)))
     throw new Error('Invalid boot identity or coverage.');
   const records = new Set<string>();
   const allowed = app.client.routes[route];

@@ -988,3 +988,24 @@ test('resetting a review preview preserves an identical newly rendered live tran
   send('saylo:reset');
   assert.equal(el.textContent,'Welcome Ada');
 });
+
+test('page verification rejects invalid hydration locales and time zones before certifying SSR',async()=>{
+  const f=fixture(),app=binding(f),instance=runtime(f,{timeZone:'Asia/Seoul'});
+  const checks={live:async()=>true,page:async()=>true};
+  try{
+    const boot=(await instance.prepare([f.hello])).boot();
+    const page={app,boot,route:'/',url:'https://test/',html:'demo'};
+    assert.equal(api.capturePage(f.bundle,page).timeZone,'Asia/Seoul');
+    for(const timeZone of [undefined,'Moon/Ocean']){
+      const invalid=JSON.parse(JSON.stringify({...boot,timeZone}));
+      assert.throws(()=>runtime(f,{boot:invalid,timeZone}));
+      await assert.rejects(api.verifyPages(f.bundle,[{...page,boot:invalid}],undefined,checks),/time zone/i);
+    }
+    const empty=(await instance.prepare([])).boot();
+    assert.equal(api.capturePage(f.bundle,{...page,boot:empty}).complete,true);
+    const missing=JSON.parse(JSON.stringify({...empty,locale:undefined}));
+    assert.throws(()=>api.capturePage(f.bundle,{...page,boot:missing}),/locale/);
+    const projected=await projectedPage(f);
+    assert.throws(()=>api.capturePage(f.bundle,{...projected,boot:{...projected.boot,timeZone:null}}),/time zone/i);
+  }finally{instance.dispose();}
+});
