@@ -78,7 +78,12 @@ export function registerFileProbe(active) {
   const hooks = registerHooks({ load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
     if (url !== target) return loaded;
-    let code = String(loaded.source);
+    const source = String(loaded.source);
+    // Cached directory scans also check containment, but only reads belong to the sample.
+    const readers = [...source.matchAll(/^export async function readCatalogFile\([^\n]*\{[\s\S]*?^\}/gm)];
+    if (readers.length !== 1) throw new Error('Missing or ambiguous readCatalogFile probe target.');
+    const [reader] = readers;
+    let code = reader[0];
     const boundaries = [
       ['await assertInside(root, file);', "await measureFileAsync('pathCheckMs', () => assertInside(root, file));"],
       ['const source = await read();', "const source = await measureFileAsync('fileReadMs', read);"],
@@ -90,6 +95,7 @@ export function registerFileProbe(active) {
     const parse = /const catalog = (parseCatalog\([^\n]+\));/g;
     if ([...code.matchAll(parse)].length !== 1) throw new Error('Missing or ambiguous catalog parse probe boundary.');
     code = code.replace(parse, (_, expression) => `const catalog = measureFileSync('catalogParseMs', () => ${expression}, { sourceLength: source.length, hasPrevious: previous !== undefined });`);
+    code = source.slice(0, reader.index) + code + source.slice(reader.index + reader[0].length);
     transformed = true;
     return { ...loaded, source: `import { measureFileSync, measureFileAsync } from '${import.meta.url}';\n${code}` };
   } });
