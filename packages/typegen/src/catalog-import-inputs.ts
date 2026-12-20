@@ -27,7 +27,7 @@ async function readSelection({ selectionFile, baseLocale, registry, signal, mode
   if (selectionFile === undefined) return {};
   if (mode !== 'checkpoint') return { selection: await readTranslationSelection(selectionFile, baseLocale, undefined, registry) };
   const bytes = await readFile(selectionFile, { signal });
-  const entries = parseTranslationSelectionEntries(bytes.toString('utf8'), baseLocale, undefined, registry);
+  const entries = parseTranslationSelectionEntries(bytes, baseLocale, undefined, registry);
   return { selection: new Set(entries.map(workIdentity)),
     digest: { file: path.resolve(selectionFile), sha256: createHash('sha256').update(bytes).digest('hex') } };
 }

@@ -246,6 +246,20 @@ test('a malformed approval ID cannot approve a valid replacement-character key',
   assert.match(f.run(2, ...args).error.message, /Unable to read review approvals/);
 });
 
+test('malformed selection bytes cannot redirect approval checks or checkpoint imports', async t => {
+  const f = await fixture(t);
+  const { prepareTranslationImportInputs } = await import('../dist/catalog-import-inputs.js');
+  const selectionFile = path.join(f.root, 'team.json');
+  const bytes = Buffer.from(JSON.stringify({ format: 'saylo-translation-selection/v1', baseLocale: 'en',
+    entries: [{ locale: 'fr', namespace: 'common', id: 'cafX' }] }));
+  bytes[bytes.indexOf('cafX') + 3] = 0xe9;
+  await writeFile(selectionFile, bytes);
+  const result = f.run(2, '--selection', 'team.json', '--require-approved', '--json');
+  assert.match(result.error.message, /utf-8/i);
+  await assert.rejects(prepareTranslationImportInputs({ mode: 'checkpoint', baseLocale: 'en',
+    files: [], selectionFile }), /utf-8/i);
+});
+
 test('the scoped approval gate checks every selection entry against the current catalogs and ledger', async t => {
   const f = await fixture(t);
   const [base, fr, ko] = f.files;

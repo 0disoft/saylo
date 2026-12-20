@@ -37,11 +37,12 @@ export function encodeManagedSelection(baseLocale: string, entries: readonly Tra
 
 export async function readTranslationSelectionEntries(file: string, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
   Promise<readonly TranslationWorkIdentity[]> {
-  return parseTranslationSelectionEntries(await readFile(file, 'utf8'), baseLocale, targets, registry);
+  return parseTranslationSelectionEntries(await readFile(file), baseLocale, targets, registry);
 }
 
-export function parseTranslationSelectionEntries(source: string, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
+export function parseTranslationSelectionEntries(input: string | Uint8Array, baseLocale: string, targets?: readonly string[], registry?: MessageRegistry):
   readonly TranslationWorkIdentity[] {
+  const source = typeof input === 'string' ? input : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input);
   let value: unknown = JSON.parse(source.replace(/^\uFEFF/, ''));
   const isObject = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
   if (registry) {
