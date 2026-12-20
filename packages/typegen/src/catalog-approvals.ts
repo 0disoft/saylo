@@ -100,7 +100,7 @@ export function validReviewAttribution(value: { readonly reviewer?: unknown; rea
 
 export async function readReviewApprovals(file: string, baseLocale: string, allowMissing = false, registry?: MessageRegistry): Promise<ApprovalFile> {
   let source: string;
-  try { source = await readFile(file, 'utf8'); }
+  try { source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file)); }
   catch (cause) {
     if (allowMissing && (cause as NodeJS.ErrnoException).code === 'ENOENT')
       return { file, source: null, approvals: { format: 'saylo-review-approvals/v1', baseLocale, entries: [] },

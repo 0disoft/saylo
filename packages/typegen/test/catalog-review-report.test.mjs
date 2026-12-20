@@ -224,6 +224,28 @@ test('review report requires matching evidence and treats unreadable base namesp
   assert.ok(report.diagnostics.some(issue => issue.locale === 'en'));
 });
 
+test('a malformed approval ID cannot approve a valid replacement-character key', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.root, 'reviews.json');
+  const ledger = JSON.parse(await readFile(file, 'utf8'));
+  const entry = ledger.entries.find(e => e.locale === 'fr' && e.id === 'same');
+  const id = 'caf\uFFFD';
+  await f.write(f.files[0], { [id]: 'Unchanged' });
+  await f.write(f.files[1], { [id]: 'Même' });
+  await f.write(f.files[2], { [id]: '그대로' });
+  await f.write('team.json', { format: 'saylo-translation-selection/v1', baseLocale: 'en',
+    entries: [{ locale: 'fr', namespace: 'common', id }] });
+  const args = ['--selection', 'team.json', '--require-approved', '--json'];
+  const valid = JSON.stringify({ ...ledger, entries: [{ ...entry, id }] });
+  await writeFile(file, valid);
+  assert.equal(f.run(0, ...args).approvalGate.entries[0].status, 'approved');
+  const malformed = Buffer.from(valid.replace(id, 'cafX'));
+  malformed[malformed.indexOf('cafX') + 3] = 0xe9;
+  assert.equal(malformed.toString('utf8'), valid);
+  await writeFile(file, malformed);
+  assert.match(f.run(2, ...args).error.message, /Unable to read review approvals/);
+});
+
 test('the scoped approval gate checks every selection entry against the current catalogs and ledger', async t => {
   const f = await fixture(t);
   const [base, fr, ko] = f.files;
