@@ -1,4 +1,5 @@
 import { parse } from '@babel/parser';
+import { visit } from './auto-key-ast.js';
 
 /** Patch only a static config object; never execute an application's config. */
 export function connectVite(source: string, astro = false): string {
@@ -38,8 +39,14 @@ export function connectVite(source: string, astro = false): string {
   }
   if (imports.some(node => node.source.value === '@0disoft/saylo-vite'))
     throw new Error('Vite already imports Saylo. Keep the existing integration instead of running init.');
+  const identifiers = new Set<string>();
+  if (source.includes('\\u')) {
+    visit(ast, item => {
+      if (item.type === 'Identifier' && typeof item.name === 'string') identifiers.add(item.name);
+    });
+  }
   let binding = '__sayloPlugin';
-  while (source.includes(binding)) binding += '_';
+  while (source.includes(binding) || identifiers.has(binding)) binding += '_';
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const insertion = array ? array.start! + 1 : config.start! + 1;
   const addition = insertVite ? `${newline}  vite: { plugins: [${binding}] },` : array ? `${binding}, ` : `${newline}  plugins: [${binding}],`;

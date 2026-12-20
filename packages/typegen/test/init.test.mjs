@@ -35,6 +35,19 @@ async function fixture(t, config = "import { defineConfig } from 'vite';\nexport
   return { root, run, snapshot };
 }
 
+test('init preserves escaped plugin bindings and remains idempotent after applying', async t => {
+  const existing = '__sayloPl\\u0075gin';
+  const declaration = 'const ' + existing + ' = { name: "existing" };';
+  const f = await fixture(t, declaration + '\nexport default { plugins: [' + existing + '] };\n');
+  const plan = planInit(f.root);
+  await applyInit(plan);
+  const patched = await readFile(path.join(f.root, 'vite.config.mjs'), 'utf8');
+  assert.ok(patched.includes(declaration));
+  assert.ok(patched.includes("import __sayloPlugin_ from './saylo.vite.mjs'"));
+  assert.ok(patched.includes('plugins: [__sayloPlugin_, ' + existing + ']'));
+  assert.deepEqual(planInit(f.root).changes, []);
+});
+
 test('init previews exact contents, applies once, and reruns without touching existing app or package files', async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
