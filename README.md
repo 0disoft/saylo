@@ -13,6 +13,8 @@ Saylo updates translation text in place during development when you edit locale 
 
 The [Astro content starter](examples/astro-starter/README.md) generates translated article URLs, language links, and a sitemap. It also offers editorial checks, opt-in advertising, and a deployment audit.
 
+[Migration, translation review and runtime fixes in v2.48.1](releases/2.48.1.md)
+
 [V2 setup, route loading, delivery costs and review in v2.40–2.48](releases/2.48.0.md)
 
 [Incremental builds, route assets, deployment jobs and page review in v2.30–2.39](releases/2.39.0.md)
