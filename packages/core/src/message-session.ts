@@ -96,8 +96,10 @@ export async function createMessageSession(options:SessionOptions) {
   function notify(){for(const fn of [...listeners]) fn();}
   async function navigate(path:string,language=locale,external?:AbortSignal){
     external?.throwIfAborted();
-    pending?.abort();
+    const previous=pending;
     const controller=pending=new AbortController();
+    // An abort listener can synchronously start a newer navigation.
+    previous?.abort();
     const signal=AbortSignal.any([life.signal,controller.signal,...(external?[external]:[])]);
     const next=await open(path,language,signal,false);
     if(signal.aborted){next.dispose();signal.throwIfAborted();}

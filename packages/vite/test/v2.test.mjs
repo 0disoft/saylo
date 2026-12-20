@@ -626,6 +626,29 @@ test('navigation rejects a corrupt segment without committing or caching it and 
   assert.equal(next.has(f.hello),false);
 });
 
+test('navigation started by an abort listener supersedes the request that triggered it',async t=>{
+  const f=fixture(), gate=Promise.withResolvers();
+  let latest;
+  const session=await createMessageSession({route:'/',locale:'fr',async resolve(route,locale,signal){
+    if(route==='/first')signal.addEventListener('abort',()=>{
+      latest=session.navigate('/latest','en');
+    },{once:true});
+    if(route==='/second')await gate.promise;
+    return {contract:f.contract,source:bundleSource(f.bundle),refs:[f.hello]};
+  }});
+  t.after(()=>session.dispose());
+  const published=[];
+  session.subscribe(()=>published.push(session.stats().route));
+  const first=assert.rejects(session.navigate('/first'),{name:'AbortError'});
+  const second=assert.rejects(session.navigate('/second'),{name:'AbortError'});
+  await latest;
+  gate.resolve();
+  await Promise.all([first,second]);
+  assert.deepEqual(published,['/latest']);
+  assert.equal(session.stats().route,'/latest');
+  assert.equal(session.getSnapshot().locale,'en');
+});
+
 test('navigation reuses prefetched segments, aborts superseded work and retains the last good page',async()=>{
   const f=fixture(), gate=Promise.withResolvers();
   const session=await createMessageSession({route:'/',locale:'fr',maxEntries:4,async resolve(route,locale){
