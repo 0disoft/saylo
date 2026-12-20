@@ -32,6 +32,17 @@ test('migration flattens nested keys, preserves prototype names, empty strings, 
   assert.equal(Object.getPrototypeOf(resource), Object.prototype);
 });
 
+test('unmatched closing delimiters block migration before, between and after interpolations', () => {
+  for (const text of ['a}}b {{name}}', '{{name}} a}}b {{name}}', '{{name}} a}}b']) {
+    const result = migrateI18next(JSON.stringify({ text }), options);
+    assert.equal(result.blocked, true, text);
+    assert.equal(result.catalog, null);
+    assert.deepEqual(result.issues.map(({ key, code }) => [key, code]), [['text', 'UNSUPPORTED_INTERPOLATION']]);
+  }
+  const { t } = translator({ text: '{{name}}{{name}}' });
+  assert.equal(t('shop:text', { name: 'A' }), 'AA');
+});
+
 test('migration combines cardinal plurals with exact-zero overrides, raw count interpolation and literal #', () => {
   const { t } = translator({ cart_zero: 'Empty', cart_one: '{{count}} item #', cart_other: '{{count}} items #' });
   for (const [count, expected] of [[0, 'Empty'], [1, '1 item #'], [2, '2 items #'], [1000, '1000 items #'], [-1, '-1 item #'], [1.5, '1.5 items #']])

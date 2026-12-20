@@ -65,9 +65,16 @@ export function migrateI18next(source: string, options: MigrationOptions) {
     if (value.includes('$t(') || /_ordinal_|_plural$|_\d+$/.test(key)) {
       issue(key, 'UNSUPPORTED_SYNTAX', 'Nesting, ordinals and legacy plural suffixes require manual conversion.'); return;
     }
+    function unbalanced(segment: string): boolean {
+      if (!segment.includes('{{') && !segment.includes('}}')) return false;
+      issue(key, 'UNSUPPORTED_INTERPOLATION', 'Unbalanced interpolation delimiters require manual conversion.');
+      return true;
+    }
     let result = '', cursor = 0;
     for (const match of value.matchAll(/{{([\s\S]*?)}}/g)) {
-      result += literal(value.slice(cursor, match.index), plural);
+      const segment = value.slice(cursor, match.index);
+      if (unbalanced(segment)) return;
+      result += literal(segment, plural);
       const argument = /^\s*(-\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(match[1]!);
       if (!argument) { issue(key, 'UNSUPPORTED_INTERPOLATION', 'Nested model paths and custom formatters require manual conversion.'); return; }
       if (!argument[1] && options.escapeValue !== false) {
@@ -76,10 +83,9 @@ export function migrateI18next(source: string, options: MigrationOptions) {
       result += `{${argument[2]}}`;
       cursor = match.index + match[0].length;
     }
-    if (value.slice(cursor).includes('{{') || value.slice(cursor).includes('}}')) {
-      issue(key, 'UNSUPPORTED_INTERPOLATION', 'Unbalanced interpolation delimiters require manual conversion.'); return;
-    }
-    return result + literal(value.slice(cursor), plural);
+    const tail = value.slice(cursor);
+    if (unbalanced(tail)) return;
+    return result + literal(tail, plural);
   }
   const groups = new Map<string, Map<string, string>>();
   for (const key of entries.keys()) {
