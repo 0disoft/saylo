@@ -48,6 +48,28 @@ test('init preserves escaped plugin bindings and remains idempotent after applyi
   assert.deepEqual(planInit(f.root).changes, []);
 });
 
+test('init rejects malformed config bytes before planning and before applying a stale plan', async t => {
+  const prefix = 'export default { define: { label: "';
+  const suffix = '" } };\n';
+  const valid = prefix + '\uFFFD' + suffix;
+  const malformed = Buffer.concat([Buffer.from(prefix), Buffer.from([0xff]), Buffer.from(suffix)]);
+  const f = await fixture(t, valid);
+  const config = path.join(f.root, 'vite.config.mjs');
+  await writeFile(path.join(f.root, 'bun.lockb'), Buffer.from([0xff, 0]));
+  const plan = planInit(f.root);
+  await writeFile(config, malformed);
+  const before = await f.snapshot();
+  await assert.rejects(applyInit(plan), /Invalid UTF-8 in vite\.config\.mjs/);
+  const result = f.run(['--apply', '--json']);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  assert.match(result.stderr + result.stdout, /Invalid UTF-8 in vite\.config\.mjs/);
+  assert.deepEqual(await readFile(config), malformed);
+  assert.deepEqual(await f.snapshot(), before);
+  await writeFile(config, valid);
+  await applyInit(plan);
+  assert.ok((await readFile(config, 'utf8')).includes('label: "\uFFFD"'));
+});
+
 test('init previews exact contents, applies once, and reruns without touching existing app or package files', async t => {
   const f = await fixture(t);
   const before = await f.snapshot();

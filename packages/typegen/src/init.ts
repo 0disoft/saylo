@@ -30,6 +30,11 @@ export function readInitFile(root: string, file: string): string | null {
   assertSafePath(root, target);
   try {
     if (!lstatSync(target).isFile()) throw new Error(`Expected a regular file: ${file}`);
+    if (file.startsWith('vite.config.') || file.startsWith('astro.config.')) {
+      const bytes = readFileSync(target);
+      try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+      catch (cause) { throw new Error('Invalid UTF-8 in ' + file, { cause }); }
+    }
     return readFileSync(target, 'utf8');
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }
