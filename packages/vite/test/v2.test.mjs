@@ -158,6 +158,26 @@ test('SSR sends consumed and eager slots only and extends without losing the hyd
 });
 
 import { slotOf } from '@0disoft/saylo-core/v2';
+test('caught out-of-scope reads do not expand SSR coverage during hydration',async t=>{
+  const f=fixture(), opts={source:bundleSource(f.bundle),contract:f.contract,locale:'fr'};
+  for(const method of ['t','tParts']){
+    const render=s=>{
+      const greeting=s.t(f.hello,{name:'Ada'});
+      try { return [greeting,s[method](f.pay,{amount:2})]; }
+      catch(error){
+        assert.match(error.message,/unprepared message/);
+        return [greeting,'missing'];
+      }
+    };
+    const page=await renderMessageRequest(opts,[f.hello],render);
+    assert.deepEqual(page.value,['Bonjour Ada','missing']);
+    assert.deepEqual(page.boot.coverage,[slotOf(f.hello,projectId)]);
+    const browser=runtime(f,{boot:JSON.parse(JSON.stringify(page.boot))});
+    t.after(()=>browser.dispose());
+    assert.deepEqual(render(browser.getSnapshot()),page.value);
+  }
+});
+
 test('SSR hydrates rich-only and out-of-scope eager messages but omits unused scope entries',async t=>{
   const catalogs=['en','fr'].map(locale=>parseCatalog(JSON.stringify({
     hello:locale==='fr'?'<strong>Bonjour {name}</strong>':'<strong>Hello {name}</strong>',

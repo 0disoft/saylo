@@ -203,9 +203,11 @@ export async function renderMessageRequest<T>(options: MessageOptions, scope: re
   render: (snapshot: MessageSnapshot) => T | Promise<T>, eager: readonly MessageRef[] = []) {
   const instance = createMessageRuntime(options);
   const used = new Map<string,MessageRef>();
-  const mark = (ref: MessageRef) => used.set(slotOf(ref,options.contract.projectId),ref);
   try {
     const initial = await instance.prepare([...scope,...eager]);
+    const mark = (ref: MessageRef) => {
+      if (initial.has(ref)) used.set(slotOf(ref,options.contract.projectId),ref);
+    };
     eager.forEach(mark);
     const value = await render({ ...initial,
       t(ref,...args) { mark(ref); return initial.t(ref,...args); },
