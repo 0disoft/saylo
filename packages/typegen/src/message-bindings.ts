@@ -40,7 +40,8 @@ export function analyzeBindings(trees:readonly SourceTree[]){
     // Body var declarations are not visible while parameter initializers run.
     const separateVars=n.type==='BlockStatement' && parent?.body===n &&
       nodes(parent.params).some(p=>p.type==='AssignmentPattern'||p.type==='ObjectPattern'||p.type==='ArrayPattern');
-    if(fn||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn:fn||separateVars};
+    const staticBlock=n.type==='StaticBlock';
+    if(fn||staticBlock||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn:fn||staticBlock||separateVars};
     scopes.set(n,s);
     if(n.type==='FunctionExpression'||n.type==='ClassExpression')bind(n.id,s);
     if(fn)for(const p of nodes(n.params))bind(p,s);

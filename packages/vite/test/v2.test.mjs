@@ -1036,6 +1036,18 @@ test('multiple production scopes emit a single directory and separate bindings',
   for(const chunk of chunks)assert.equal(registry.entries.filter(e=>chunk.code.includes(e.messageId)).length,1);
 });
 
+test('migration isolates lexical and var declarations in class static blocks',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  for(const kind of ['const','var']){
+    const block=`static { ${kind} i18n=other; i18n.t('shop:pay'); }`;
+    const source=`class C { ${block} static { i18n.t('shop:pay'); } }\ni18n.t('shop:pay');`;
+    const result=migrateMessageSource('app.ts',source,new Set(['shop:pay']),'i18n','./messages.mjs');
+    assert.ok(result.text.includes(block));
+    assert.equal(result.text.split('i18n.t(messages["shop"]["pay"])').length-1,2);
+    assert.deepEqual(result.diagnostics.map(d=>d.code),['SHADOWED_BINDING']);
+  }
+});
+
 test('migration keeps nested bindings separate from global translation calls',async()=>{
   const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
   const inner="function show(){ const i18n={t:k=>k}; return i18n.t('shop:pay') }";
