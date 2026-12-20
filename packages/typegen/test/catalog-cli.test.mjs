@@ -86,6 +86,25 @@ test('import previews and applies partial completed work, preserves unrelated ke
   assert.deepEqual(await f.snapshot(), after);
 });
 
+test('import rejects invalid UTF-8 bytes in JSON and PO without corrupting translations', async t => {
+  const f = await fixture(t, { checkLocales: ['fr'] });
+  await f.write('ko', 'common', { title: 'Title' });
+  const work = JSON.parse(f.run(['export']).stdout);
+  work.entries[0].translation = 'Titre';
+  for (const [file, source] of [['work.json', JSON.stringify(work)], ['work.po', serializeTranslationPo(work)]]) {
+    const bytes = Buffer.from(source);
+    const start = bytes.indexOf('Titre');
+    assert.ok(start >= 0);
+    bytes[start] = 0xff;
+    await writeFile(path.join(f.root, file), bytes);
+    const before = await f.snapshot();
+    const result = f.run(['import', '--file', file, '--apply', '--json']);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr + result.stdout, /utf-8/i);
+    assert.deepEqual(await f.snapshot(), before);
+  }
+});
+
 test('batch import merges JSON and PO proposals into one diff and applies each catalog once', async t => {
   const f = await fixture(t, { checkLocales: ['fr'] });
   await f.write('ko', 'common', { title: 'Title', summary: 'Summary' });

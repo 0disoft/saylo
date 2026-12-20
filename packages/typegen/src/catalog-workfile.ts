@@ -125,7 +125,7 @@ async function loadTranslationWorkfile(filename: string, baseLocale: string, xli
         : xliff.parseTranslationXliffExchange(source, decoder.decode(await read(xliffCheckpoint)), baseLocale, xliffProfile);
     }
     if (xliffCheckpoint !== undefined) throw new Error('A separate XLIFF checkpoint requires an .xlf or .xliff input.');
-    const source = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await read(filename));
+    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await read(filename));
     return filename.endsWith('.po') ? (await import('./catalog-po.js')).parseTranslationPo(source, baseLocale)
       : parseTranslationWorkfile(source, baseLocale);
   }
