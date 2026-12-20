@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import {messageFacts} from './message-facts.js';
-import {node} from './auto-key-ast.js';
+import {node,visit} from './auto-key-ast.js';
 import {sourceTrees} from './auto-key-sources.js';
 import path from 'node:path';
 
@@ -45,11 +45,16 @@ export function convert(file: string, source: string, refs: ReadonlySet<string>,
 
 function convertBody(file:string,source:string,refs:ReadonlySet<string>,binding:string,modulePath:string,
   framework:boolean,prefix:string):ReturnType<typeof convert> {
-  let local='messages';
-  while (source.includes(local)) local='_'+local;
-
   const prior=framework?checkTemplate(file,source):undefined;
   const trees=framework?[]:sourceTrees(source,prefix?file+'.ts':file);
+  let local='messages';
+  const identifiers=new Set<string>();
+  if(source.includes('\\u')){
+    for(const tree of framework?sourceTrees(source,file):trees)visit(tree.root,n=>{
+      if(n.type==='Identifier' && typeof n.name==='string')identifiers.add(n.name);
+    });
+  }
+  while (source.includes(local)||identifiers.has(local)) local='_'+local;
   const {accesses,shadows}=prior??messageFacts(trees);
   const changes:{start:number;end:number;text:string}[]=[];
   const manual:string[]=[];

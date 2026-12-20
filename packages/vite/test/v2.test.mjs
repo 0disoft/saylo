@@ -1065,6 +1065,16 @@ test('migration resolves TypeScript parameter properties and their defaults in c
   assert.deepEqual(result.diagnostics.map(d=>d.code),['SHADOWED_BINDING']);
 });
 
+test('migration avoids decoded identifier collisions at module and nested call sites',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  const source="const mess\\u0061ges = {}; function pay(_mess\\u{61}ges){ return i18n.t('shop:pay'); }";
+  const result=migrateMessageSource('app.mjs',source,new Set(['shop:pay']),'i18n','./messages.mjs');
+  assert.deepEqual(result.manual,[]);
+  assert.ok(result.text.includes('import { messages as __messages }'));
+  assert.ok(result.text.includes('return i18n.t(__messages["shop"]["pay"])'));
+  execFileSync(process.execPath,['--input-type=module','--check'],{input:result.text});
+});
+
 test('migration keeps nested bindings separate from global translation calls',async()=>{
   const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
   const inner="function show(){ const i18n={t:k=>k}; return i18n.t('shop:pay') }";
