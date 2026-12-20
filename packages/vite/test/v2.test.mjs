@@ -59,6 +59,13 @@ test('migration guards writes, preserves inputs and rolls back only unchanged ou
   const original = "// \uFFFD\ni18n.t('shop:hello',{name:'N'})";
   await write('app.ts',original);
   const {planId}=run('--preview');
+  const malformed=Buffer.concat([Buffer.from('// '),Buffer.from([0xff]),Buffer.from(original.slice(4))]);
+  assert.equal(malformed.toString('utf8'),original);
+  await write('app.ts',malformed);
+  assert.throws(()=>run('--apply','--expect-plan',planId),error=>error.status===2 && /utf-8/i.test(error.stderr));
+  assert.deepEqual(await readFile(path.join(cwd,'app.ts')),malformed);
+  await assert.rejects(readFile(path.join(cwd,'saylo-v2','migration.json')),{code:'ENOENT'});
+  await write('app.ts',original);
   assert.throws(()=>run('--apply','--expect-plan','bad'));
   const partialWrite=`
     import fs from 'node:fs/promises';

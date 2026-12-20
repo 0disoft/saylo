@@ -111,7 +111,7 @@ export async function runMigrationV2(args: string[]) {
     if (!/\.(?:[cm]?[jt]sx?|astro|svelte|vue)$/.test(name) || files.has(name)) throw new Error('Unsupported or duplicate source: ' + input);
     let output;
     try{
-      const text=await readFile(input,'utf8');
+      const text=await readMigrationSource(input);
       output=convert(input,text,new Set(Object.keys(app.refs)),v.binding ?? 'i18n',rel,v.templates);
       if(v['compare-routes']){
         const comparison=compareReferences(input,text,output.text,v.binding??'i18n');
