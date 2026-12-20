@@ -44,7 +44,13 @@ export async function assertInside(root: string, file: string): Promise<void> {
   }
 }
 
-export async function readCatalogFile(root: string, file: string, locale: string, namespace: string, read: () => string | Promise<string> = () => readFile(file, 'utf8'), previous?: ParsedCatalog,
+async function readCatalogText(file: string, signal?: AbortSignal): Promise<string> {
+  const bytes = await readFile(file, signal ? { signal } : undefined);
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch (cause) { throw new Error('Invalid UTF-8 in catalog: ' + file, { cause }); }
+}
+
+export async function readCatalogFile(root: string, file: string, locale: string, namespace: string, read: () => string | Promise<string> = () => readCatalogText(file), previous?: ParsedCatalog,
   options: Pick<CatalogOptions, 'richText'> = {}): Promise<CatalogFile> {
   await assertInside(root, file);
   const source = await read();
@@ -70,8 +76,7 @@ export function inspectCatalogs(directory: string, richText?: Readonly<Record<st
 
 async function scanDirectory(directory: string, richText: Readonly<Record<string, NonNullable<CatalogOptions['richText']>>> | undefined,
   collectErrors: boolean, options: CatalogScanOptions = {}): Promise<CatalogInspection> {
-  const { signal, read = (file, activeSignal) =>
-    readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
+  const { signal, read = readCatalogText } = options;
   signal?.throwIfAborted();
   const root = await realpath(directory);
   signal?.throwIfAborted();

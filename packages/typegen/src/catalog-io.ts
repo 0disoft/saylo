@@ -17,9 +17,10 @@ export function assertCurrent(root: string, guards: readonly ImportGuard[], sign
   signal?.throwIfAborted();
   for (const guard of guards) {
     assertSafePath(root, guard.file);
-    let current: string | null;
-    try { current = readFileSync(guard.file, 'utf8'); }
+    let current: Buffer | null;
+    try { current = readFileSync(guard.file); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; current = null; }
-    if (current !== guard.source) throw new Error(`Catalog changed during import: ${guard.file}`);
+    if (current === null ? guard.source !== null : guard.source === null || !current.equals(Buffer.from(guard.source)))
+      throw new Error(`Catalog changed during import: ${guard.file}`);
   }
 }

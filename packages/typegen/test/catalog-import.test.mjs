@@ -33,6 +33,27 @@ async function fixture(t, locales = ['en']) {
   return { root, base, config, plan, assertClean };
 }
 
+test('import preserves unrelated bytes when a target contains invalid UTF-8 before or after planning', async t => {
+  const f = await fixture(t);
+  const target = path.join(f.root, 'en/common.json');
+  await mkdir(path.dirname(target));
+  await writeFile(f.base, '{"title":"Title","other":"Other"}');
+  const original = '{"other":"\uFFFD"}';
+  await writeFile(target, original);
+  const { inspection, report } = await inspectProject(f.config);
+  const work = createTranslationWorkfile(inspection, report);
+  work.entries.find(entry => entry.id === 'title').translation = 'Title';
+  const plan = planTranslationImport(inspection, report, f.config, work);
+  assert.equal(plan.files.length, 1);
+  const malformed = Buffer.concat([Buffer.from('{"other":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+  assert.equal(malformed.toString('utf8'), original);
+  await writeFile(target, malformed);
+  await assert.rejects(applyTranslationImport(plan), /Catalog changed during import/);
+  await assert.rejects(inspectProject(f.config), /Invalid UTF-8 in catalog/);
+  assert.deepEqual(await readFile(target), malformed);
+  await f.assertClean();
+});
+
 test('an external edit between planning and rename blocks replacement and cleans owned resources', async t => {
   const f = await fixture(t);
   await assert.rejects(applyTranslationImport(f.plan, { replace: async (...args) => {
