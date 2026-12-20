@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createStore, parseCatalog } from '@0disoft/saylo-core';
 import { writeCatalogOutput } from '../dist/catalog-output.js';
-import { planCallRewrite } from '../dist/migrate-calls.js';
+import { applyCallRewrite, planCallRewrite } from '../dist/migrate-calls.js';
 import {
   DirectoryMigrationApplyError, applyDirectoryMigration, planDirectoryMigration,
 } from '../dist/migrate-directory.js';
@@ -377,6 +377,24 @@ test('opt-in call rewrite changes literal keys only and leaves hook wiring intac
   assert.match(rewritten, /t\("shop:header\.title", \{ name: 'Ada' \}\)/);
   assert.match(rewritten, /const known = t\('shop:header\.title'\)/);
   assert.ok(report.writtenFiles.some(file => file.endsWith('shop.tsx')));
+});
+
+test('call rewrite rejects malformed bytes before planning and checks the original bytes on apply', async t => {
+  const f = await fixture(t);
+  const sourceDir = path.join(f.root, 'src');
+  const file = path.join(sourceDir, 'app.ts');
+  const code = "import { t } from 'i18next';\nexport const label = t('header.title');";
+  await writeFile(file, '\uFEFF// \uFFFD\n' + code);
+  const plan = await planCallRewrite({ sourceDir, namespace: 'shop', targets: ['header.title'] });
+  assert.ok(plan.guards[0].after.startsWith('\uFEFF// \uFFFD\n'));
+  const malformed = Buffer.concat([Buffer.from('\uFEFF// '), Buffer.from([0xff]), Buffer.from('\n' + code)]);
+  await writeFile(file, malformed);
+  await assert.rejects(applyCallRewrite(plan), /source changed after preview/);
+  const result = f.run([...directoryArgs, '--apply', '--rewrite-calls', '--source-dir', 'src', '--namespace', 'shop']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /utf-8/i);
+  assert.deepEqual(await readFile(file), malformed);
+  assert.deepEqual(await readdir(path.join(f.root, 'output')), []);
 });
 
 test('call rewrite preserves source bytes outside validated literal ranges', async t => {

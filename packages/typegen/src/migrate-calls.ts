@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { lstat, open, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { readMigrationSource } from './migration-source.js';
 import { parse } from '@babel/parser';
 import type { ParserPlugin } from '@babel/parser';
 import { assertSafePath } from './catalog-io.js';
@@ -95,7 +96,7 @@ const unsafeCallOptions = new Set([
 ]);
 const MAX_TRANSLATION_CALL_ARGUMENTS = 2;
 
-function hash(source: string): string {
+function hash(source: string | Uint8Array): string {
   return createHash('sha256').update(source).digest('hex');
 }
 
@@ -443,8 +444,7 @@ function rewriteFile(source: string, file: string, namespace: string, targets: R
 export async function planCallRewrite(options: CallRewriteOptions): Promise<CallRewritePlan> {
   if (!options.namespace.trim() || options.namespace.includes(':'))
     throw new Error('--namespace must be one nonempty namespace without a colon.');
-  const { signal, readSource = (file, activeSignal) =>
-    readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
+  const { signal, readSource = readMigrationSource } = options;
   const issues: CallRewriteIssue[] = [];
   const root = path.resolve(options.sourceDir);
   const files = await sourceFiles(root, issues, signal, options.readDirectory);
@@ -482,7 +482,7 @@ export async function planCallRewrite(options: CallRewriteOptions): Promise<Call
 function assertCallSourceCurrent(guard: CallRewriteGuard): void {
   const info = lstatSync(guard.file);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Call rewrite source changed type: ' + guard.file);
-  if (hash(readFileSync(guard.file, 'utf8')) !== guard.sourceHash) throw new Error('Call rewrite source changed after preview: ' + guard.file);
+  if (hash(readFileSync(guard.file)) !== guard.sourceHash) throw new Error('Call rewrite source changed after preview: ' + guard.file);
 }
 
 /** Apply staged source edits atomically per file under a source-root lock. */
