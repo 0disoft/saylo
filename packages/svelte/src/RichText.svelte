@@ -4,15 +4,16 @@
   import type { RichTextProps } from './rich-text.js';
 
   let { parts, renderers = {} }: RichTextProps = $props();
-  const entries = $derived(keyedRichTextParts(parts));
+  const entries = $derived(keyedRichTextParts(parts).map(({ key, part }) => ({
+    key, part,
+    renderer: part.type === 'tag' && Object.hasOwn(renderers, part.name) ? renderers[part.name] : undefined,
+  })));
 </script>
 
-{#each entries as entry (entry.key)}
-  {#if entry.part.type === 'text'}
-    {entry.part.value}
+{#each entries as { key, part, renderer } (key)}
+  {#if part.type === 'text'}
+    {part.value}
   {:else}
-    {@const part = entry.part}
-    {@const renderer = Object.hasOwn(renderers, part.name) ? renderers[part.name] : undefined}
     {#snippet children()}<RichText parts={part.children} {renderers} />{/snippet}
     {#if typeof renderer === 'function'}
       {@render renderer(children)}
