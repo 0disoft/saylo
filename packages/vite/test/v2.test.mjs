@@ -56,7 +56,7 @@ test('migration guards writes, preserves inputs and rolls back only unchanged ou
     {cwd,encoding:'utf8',stdio:'pipe'}));
   await write('app.ts','i18n.t(key)');
   assert.throws(()=>run('--check'));
-  const original = "i18n.t('shop:hello',{name:'N'})";
+  const original = "// \uFFFD\ni18n.t('shop:hello',{name:'N'})";
   await write('app.ts',original);
   const {planId}=run('--preview');
   assert.throws(()=>run('--apply','--expect-plan','bad'));
@@ -80,6 +80,18 @@ test('migration guards writes, preserves inputs and rolls back only unchanged ou
   assert.equal(run('--verify').planId,planId);
   assert.match(await readFile(path.join(cwd,'saylo-v2/app.ts'),'utf8'),/messages\["shop"\]/);
   assert.equal(await readFile(path.join(cwd,'app.ts'),'utf8'),original);
+  const output=path.join(cwd,'saylo-v2/app.ts');
+  const valid=await readFile(output);
+  const offset=valid.indexOf('\uFFFD');
+  assert.ok(offset>=0);
+  const edited=Buffer.concat([valid.subarray(0,offset),Buffer.from([0xff]),valid.subarray(offset+3)]);
+  await writeFile(output,edited);
+  for(const args of [['--verify'],['--rollback','--expect-plan',planId]]){
+    assert.throws(()=>run(...args),error=>error.status===2 && /utf-8/i.test(error.stderr));
+    assert.deepEqual(await readFile(output),edited);
+  }
+  await writeFile(output,valid);
+  assert.equal(run('--verify').planId,planId);
   assert.equal(run('--rollback','--expect-plan',planId).rolledBack,true);
 });
 

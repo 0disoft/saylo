@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, open, writeFile, unlink, rmdir, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { readMigrationSource } from './migration-source.js';
 import {messageFacts} from './message-facts.js';
 import {sourceTrees} from './auto-key-sources.js';
 import {node,visit} from './auto-key-ast.js';
@@ -55,7 +56,7 @@ export async function runMigrationV2(args: string[]) {
   const dir = path.resolve(v.out ?? 'saylo-v2');
   if (v.rollback || v.verify || v['verify-consumer']) {
     if (!(await lstat(dir)).isDirectory()) throw new Error('Invalid migration directory.');
-    const manifest = JSON.parse(await readFile(path.join(dir,'migration.json'),'utf8'));
+    const manifest = JSON.parse(await readMigrationSource(path.join(dir,'migration.json')));
     const dirs:string[]=[];
     const files=await collect(dir,'',dirs);
     if (manifest.format !== 'saylo-migration/v2' || digest(manifest.hashes) !== manifest.planId ||
@@ -63,12 +64,12 @@ export async function runMigrationV2(args: string[]) {
       throw new Error('Migration plan mismatch.');
     for (const name of files) if (name !== 'migration.json') {
       const file = path.join(dir,name);
-      if (!(await lstat(file)).isFile() || digest(await readFile(file,'utf8')) !== manifest.hashes[name])
+      if (!(await lstat(file)).isFile() || digest(await readMigrationSource(file)) !== manifest.hashes[name])
         throw new Error('Modified migration output: ' + name);
     }
     if (v['verify-consumer']) {
       if(v.templates)for(const name of files.filter(n=>/\.(vue|svelte|astro)$/.test(n)))
-        checkTemplate(path.join(dir,name),await readFile(path.join(dir,name),'utf8'));
+        checkTemplate(path.join(dir,name),await readMigrationSource(path.join(dir,name)));
       const require=createRequire(path.join(process.cwd(),'package.json'));
       const manifest=require.resolve('typescript/package.json');
       const ts=JSON.parse(await readFile(manifest,'utf8'));
