@@ -13,7 +13,7 @@ function quote(text: string): string {
   return result + '"';
 }
 function unquote(text: string): string {
-  if (!text.startsWith('"') || !text.endsWith('"')) throw new TypeError('Invalid PO quoted string.');
+  if (text.length < 2 || !text.startsWith('"') || !text.endsWith('"')) throw new TypeError('Invalid PO quoted string.');
   if (/[\uD800-\uDFFF]/u.test(text)) throw new TypeError('PO text must contain well-formed Unicode.');
   // C octal escapes represent bytes. Keep bytes until all continuation lines
   // are joined, since a UTF-8 character can span multiple quoted fragments.

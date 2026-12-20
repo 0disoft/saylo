@@ -36,6 +36,14 @@ test('gettext multiline fields and fuzzy drafts retain checkpoints without becom
   assert.equal(parseTranslationPo(text, 'en').entries[0].translation, null);
 });
 
+test('PO distinguishes an empty continuation from a truncated opening quote', () => {
+  const original = work();
+  const text = serializeTranslationPo(original);
+  const field = 'msgstr "<link>{count}</link>"';
+  assert.deepEqual(parseTranslationPo(text.replace(field, field + '\n""'), 'en'), original);
+  assert.throws(() => parseTranslationPo(text.replace(field, field + '\n"'), 'en'), /Invalid PO quoted string/);
+});
+
 test('PO decodes UTF-8 octal bytes across continuation lines and refuses invalid encodings', () => {
   const original = work(); original.entries = [original.entries[2]];
   original.entries[0].translation = '\uFEFF안녕 😀 {count}';
