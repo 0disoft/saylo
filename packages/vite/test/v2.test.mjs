@@ -1048,6 +1048,23 @@ test('migration isolates lexical and var declarations in class static blocks',as
   }
 });
 
+test('migration resolves TypeScript parameter properties and their defaults in constructor scope',async()=>{
+  const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
+  const migrate=source=>migrateMessageSource('app.ts',source,new Set(['shop:pay']),'i18n','./messages.mjs');
+  for(const param of ['private i18n: Other','public readonly i18n: Other = other']){
+    const inner="class C { constructor("+param+") { i18n.t('shop:pay'); } }";
+    const result=migrate(inner+"\ni18n.t('shop:pay');");
+    assert.ok(result.text.includes(inner));
+    assert.ok(result.text.endsWith('i18n.t(messages["shop"]["pay"]);'));
+    assert.deepEqual(result.diagnostics.map(d=>d.code),['SHADOWED_BINDING']);
+  }
+  const body="var i18n = other; i18n.t('shop:pay');";
+  const result=migrate("class C { constructor(private label = i18n.t('shop:pay')) { "+body+" } }");
+  assert.ok(result.text.includes('private label = i18n.t(messages["shop"]["pay"])'));
+  assert.ok(result.text.includes(body));
+  assert.deepEqual(result.diagnostics.map(d=>d.code),['SHADOWED_BINDING']);
+});
+
 test('migration keeps nested bindings separate from global translation calls',async()=>{
   const {migrateMessageSource}=await import('@0disoft/saylo-typegen/v2');
   const inner="function show(){ const i18n={t:k=>k}; return i18n.t('shop:pay') }";

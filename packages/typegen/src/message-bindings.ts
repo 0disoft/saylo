@@ -22,6 +22,9 @@ export function analyzeBindings(trees:readonly SourceTree[]){
     else if(p.type==='ArrayPattern')for(const item of nodes(p.elements))identifiers(item,accept);
     else if(p.type==='AssignmentPattern'||p.type==='RestElement')identifiers(p.left??p.argument,accept);
   }
+  function parameters(n:SourceNode){
+    return nodes(n.params).map(p=>p.type==='TSParameterProperty'?node(p.parameter)??p:p);
+  }
   function bind(pattern:unknown,s:Scope){
     identifiers(pattern,p=>{
       const id=name(p);
@@ -39,12 +42,12 @@ export function analyzeBindings(trees:readonly SourceTree[]){
     const fn=Array.isArray(n.params);
     // Body var declarations are not visible while parameter initializers run.
     const separateVars=n.type==='BlockStatement' && parent?.body===n &&
-      nodes(parent.params).some(p=>p.type==='AssignmentPattern'||p.type==='ObjectPattern'||p.type==='ArrayPattern');
+      parameters(parent).some(p=>p.type==='AssignmentPattern'||p.type==='ObjectPattern'||p.type==='ArrayPattern');
     const staticBlock=n.type==='StaticBlock';
     if(fn||staticBlock||['BlockStatement','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','ClassExpression'].includes(n.type))s={parent:s,names:new Map(),fn:fn||staticBlock||separateVars};
     scopes.set(n,s);
     if(n.type==='FunctionExpression'||n.type==='ClassExpression')bind(n.id,s);
-    if(fn)for(const p of nodes(n.params))bind(p,s);
+    if(fn)for(const p of parameters(n))bind(p,s);
     if(n.type==='CatchClause')bind(n.param,s);
     if(n.type==='VariableDeclarator'){
       while(parent?.kind==='var'&&!s.fn&&s.parent)s=s.parent;
