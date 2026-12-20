@@ -102,6 +102,22 @@ const directoryArgs = [
   '--escape-value', 'false', '--json',
 ];
 
+test('invalid UTF-8 in i18next resources blocks single and directory output without replacing bytes', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.root, 'locales/en/shop.json');
+  const malformed = Buffer.concat([Buffer.from('{"title":"'), Buffer.from([0xff]), Buffer.from('itle"}')]);
+  await writeFile(file, malformed);
+  const single = f.run(['--from', 'i18next', '--file', file, '--locale', 'en', '--namespace', 'shop',
+    '--out-file', 'output/shop.json', '--json']);
+  assert.equal(single.status, 2, single.stdout + single.stderr);
+  assert.match(single.stdout + single.stderr, /utf-8/i);
+  const directory = f.run([...directoryArgs, '--apply']);
+  assert.equal(directory.status, 1, directory.stdout + directory.stderr);
+  assert.ok(JSON.parse(directory.stdout).issues.some(issue => issue.code === 'READ_FAILED'));
+  assert.deepEqual(await readdir(path.join(f.root, 'output')), []);
+  assert.deepEqual(await readFile(file), malformed);
+});
+
 test('selected namespaces migrate across locales without reading or writing an unsupported neighboring namespace', async t => {
   const { root, run } = await fixture(t);
   const source = path.join(root, 'locales'), output = path.join(root, 'output');

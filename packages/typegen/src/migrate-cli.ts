@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readMigrationSource } from './migration-source.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseCatalog } from '@0disoft/saylo-core';
@@ -217,8 +217,8 @@ export async function runMigration(args: readonly string[]): Promise<void> {
   if (!!values['base-file'] !== !!values['base-locale']) throw new CatalogUsageError('--base-file and --base-locale must be specified together.');
   const cancellation = values['out-file'] ? createCliCancellation() : undefined;
   try {
-    const source = await readFile(values.file, 'utf8');
-    const baseCatalog = values['base-file'] ? parseCatalog(await readFile(values['base-file'], 'utf8'),
+    const source = await readMigrationSource(values.file);
+    const baseCatalog = values['base-file'] ? parseCatalog(await readMigrationSource(values['base-file']),
       { locale: values['base-locale']!, namespace: values.namespace, sourceName: values['base-file'] }) : undefined;
     const result = migrateI18next(source, { locale: values.locale, namespace: values.namespace,
       ...(values['escape-value'] === 'false' ? { escapeValue: false } : {}), ...(baseCatalog ? { baseCatalog } : {}) });

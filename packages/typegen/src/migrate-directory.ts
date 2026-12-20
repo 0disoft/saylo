@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
+import { readMigrationSource } from './migration-source.js';
 import { CatalogError, createBaseSchema, parseCatalog, validateTranslation } from '@0disoft/saylo-core';
 import { assertSafePath } from './catalog-io.js';
 import { CatalogOutputError, writeCatalogOutput } from './catalog-output.js';
@@ -196,7 +197,7 @@ function validateBaseLocaleContracts(files: DirectoryMigrationFile[], baseLocale
 /** Preflight every catalog in scope before any output path is written. */
 export async function planDirectoryMigration(options: DirectoryMigrationOptions): Promise<DirectoryMigrationPlan> {
   const { signal, readDirectory = (directory) => readdir(directory, { withFileTypes: true }),
-    readSource = (file, activeSignal) => readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
+    readSource = readMigrationSource } = options;
   signal?.throwIfAborted();
   const namespaces = selectedNamespaces(options.namespaces);
   const baseLocale = options.baseLocale === undefined ? undefined : Intl.getCanonicalLocales(options.baseLocale)[0];
@@ -398,8 +399,7 @@ function reportFor(plan: DirectoryMigrationPlan, writtenFiles: readonly string[]
 export async function applyDirectoryMigration(plan: DirectoryMigrationPlan,
   options: DirectoryMigrationApplyOptions = {}): Promise<DirectoryMigrationReport> {
   if (plan.blocked) throw new Error('Cannot apply a blocked directory migration.');
-  const { signal, readSource = (file, activeSignal) =>
-    readFile(file, activeSignal ? { encoding: 'utf8', signal: activeSignal } : 'utf8') } = options;
+  const { signal, readSource = readMigrationSource } = options;
   const outDir = await assertRootDirectory(plan.outDir, '--out-dir');
   const lockFile = path.join(outDir, '.saylo-migrate.lock');
   assertSafePath(outDir, lockFile);
