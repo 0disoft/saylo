@@ -1,5 +1,5 @@
 /** Independent Vite entry and output directory for a client preset. */
-export function clientDemoFiles(viteFile: string, framework: 'React' | 'Vue', entry: string): Readonly<Record<string, string>> {
+export function clientDemoFiles(viteFile: string, framework: 'React' | 'Vue' | 'Routes', entry: string): Readonly<Record<string, string>> {
   return {
     'saylo.html': `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />

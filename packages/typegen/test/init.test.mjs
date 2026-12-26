@@ -449,6 +449,88 @@ test('v2 bindings check is read-only and write updates only generated declaratio
   assert.equal(await readFile(file, 'utf8'), updated);
 });
 
+test('v2 routes starter builds typed pages and requests only the active route over HTTP',async t=>{
+  const f=await fixture(t), before=await f.snapshot();
+  assert.notEqual(f.run(['--routes','--apply']).status,0);
+  const preview=f.run(['--v2','--routes','--preview','--json']);
+  assert.equal(preview.status,0,preview.stderr);
+  assert.deepEqual(await f.snapshot(),before);
+  const applied=f.run(['--v2','--routes','--apply','--json']);
+  assert.equal(applied.status,0,applied.stderr);
+  assert.deepEqual(planInit(f.root,'en',{v2:true,routes:true}).changes,[]);
+  const check=spawnSync(process.execPath,[cli,'bindings','--v2','--check'],{cwd:f.root,encoding:'utf8'});
+  assert.equal(check.status,0,check.stdout+check.stderr);
+  await writeFile(path.join(f.root,'tsconfig.json'),JSON.stringify({compilerOptions:{
+    module:'ESNext',moduleResolution:'Bundler',target:'ES2022',strict:true,noEmit:true,noUncheckedIndexedAccess:true
+  },include:['src']}));
+  const types=spawnSync(process.execPath,[path.join(repository,'node_modules/typescript/bin/tsc'),'-p',f.root],{encoding:'utf8'});
+  assert.equal(types.status,0,types.stdout+types.stderr);
+
+  const options={root:f.root,configFile:path.join(f.root,'saylo.demo.config.mjs'),logLevel:'silent'};
+  await build(options);
+  const dist=path.join(f.root,'dist-saylo-demo');
+  const asset=async file=>JSON.parse(await readFile(path.join(dist,'saylo',file),'utf8'));
+  assert.equal((await asset('delivery-report.json')).scope,'resolver');
+  const index=await asset('routes.json');
+  const descriptor=route=>index.routes.find(r=>r.route===route).variants.find(v=>v.locale==='en').file;
+  const detail=await asset(descriptor('/detail')),home=await asset(descriptor('/'));
+  const exclusive=detail.release.assets.filter(a=>!home.release.assets.some(b=>a.segment===b.segment));
+  assert.ok(exclusive.length>0);
+  const {preview:serve}=await import('vite');
+  const {JSDOM}=await import('jsdom');
+  const server=await serve({...options,preview:{host:'127.0.0.1',port:0,open:false}});
+  const requests=[];
+  server.httpServer.on('request',req=>requests.push(req.url));
+  try{
+    const url='http://127.0.0.1:'+server.httpServer.address().port+'/saylo.html';
+    const dom=new JSDOM(await (await fetch(url)).text(),{url});
+    const {window}=dom,{document}=window;
+    const globals={window,document,Option:window.Option,MutationObserver:window.MutationObserver};
+    const previous=Object.getOwnPropertyDescriptors(globalThis);
+    try{
+      Object.assign(globalThis,globals);
+      const script=document.querySelector('script[type=module]').getAttribute('src');
+      const ready=new Promise((resolve,reject)=>{
+        const observer=new window.MutationObserver(()=>{
+          if(document.querySelector('h1')?.textContent){observer.disconnect();resolve();}
+          else if(!document.querySelector('h1')&&document.body.textContent.trim()){
+            observer.disconnect();reject(new Error(document.body.textContent));
+          }
+        });
+        observer.observe(document.body,{childList:true,subtree:true});
+        window.setTimeout(()=>{observer.disconnect();reject(new Error('Route demo did not render'));},10000);
+      });
+      await Promise.all([import(pathToFileURL(path.join(dist,script)).href),ready]);
+      assert.equal(document.querySelector('h1').textContent,'Home page');
+      assert.ok(requests.includes('/saylo/'+descriptor('/')));
+      assert.ok(!requests.includes('/saylo/'+descriptor('/detail')));
+      const detailRequested=()=>requests.some(url=>exclusive.some(a=>url==='/saylo/'+a.segment+'.json'));
+      assert.equal(detailRequested(),false);
+      await document.querySelector('#prefetch').onclick();
+      assert.equal(document.querySelector('output').textContent,'Prefetched');
+      assert.equal(detailRequested(),true);
+      const count=requests.length;
+      await document.querySelector('#detail').onclick();
+      assert.equal(document.querySelector('h1').textContent,'Detail page');
+      assert.equal(requests.length,count);
+      const language=document.querySelector('select');
+      language.value='ko';
+      await language.onchange();
+      assert.equal(document.querySelector('h1').textContent,'상세 페이지');
+      assert.equal(document.querySelector('p').textContent,'안녕하세요 Saylo');
+      await document.querySelector('#home').onclick();
+      assert.equal(document.querySelector('h1').textContent,'홈 페이지');
+    }finally{
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.close();
+      for(const key of Object.keys(globals)){
+        if(previous[key])Object.defineProperty(globalThis,key,previous[key]);
+        else delete globalThis[key];
+      }
+    }
+  }finally{await server.close();}
+});
+
 test('v2 init previews, applies, typechecks and builds real virtual bindings',async t=>{
   const f=await fixture(t);
   const before=await f.snapshot();

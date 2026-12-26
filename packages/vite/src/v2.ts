@@ -18,9 +18,12 @@ export interface MessagePluginOptions {
   development?:{updates?:boolean|'patch';indexed?:boolean};
   routes?:RouteBuild;
 }
-export function sayloMessages(options:MessagePluginOptions):Plugin;
+type RoutePlanOptions = Omit<MessagePluginOptions,'routes'> & {
+  routes(project:Pick<Awaited<ReturnType<typeof buildMessageProject>>,'contract'|'refs'>):RouteBuild;
+};
+export function sayloMessages(options:MessagePluginOptions|RoutePlanOptions):Plugin;
 export function sayloMessages(config:string,registry:MessageRegistryV2,scopes?:MessagePluginOptions['scopes'],incremental?:boolean|'patch',routes?:RouteBuild):Plugin;
-export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRegistryV2,groups:MessagePluginOptions['scopes']={},mode:boolean|'patch'=false,delivery?:RouteBuild):Plugin {
+export function sayloMessages(input:string|MessagePluginOptions|RoutePlanOptions,prior?:MessageRegistryV2,groups:MessagePluginOptions['scopes']={},mode:boolean|'patch'=false,delivery?:RouteBuild):Plugin {
   if(typeof input==='string'&&!prior)throw new TypeError('Missing message registry');
   const {config,registry,scopes={},development,routes}=typeof input==='string'?
     {config:input,registry:prior!,scopes:groups,development:{updates:mode},routes:delivery}:input;
@@ -80,7 +83,8 @@ export function sayloMessages(input:string|MessagePluginOptions,prior?:MessageRe
       if(scope && this.environment.mode!=='build')return scopedBindings(project,scope).code;
       if (this.environment.mode === 'build' && !emitted) {
         emitted=true;
-        const output=routes?await buildRouteAssets(project,routes):undefined;
+        const plan=typeof routes==='function'?routes({contract:project.contract,refs:project.refs}):routes;
+        const output=plan?await buildRouteAssets(project,plan):undefined;
         const bundle=output?.bundle??project.bundle;
         if(output&&!output.fallback){
           if(output.report)this.emitFile({type:'asset',fileName:'saylo/delivery-report.json',source:JSON.stringify(output.report)});

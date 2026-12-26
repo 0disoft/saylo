@@ -2,6 +2,24 @@
 
 TypeScript declaration generator (`AppSchema`, `AppRichTextSchema`) and `saylo` catalog workflow CLI (initialization, validation, migration, PO/XLIFF exchange, workfiles, and review approvals).
 
+## Route demo for Vite
+
+In an existing Vite app with a static ESM config and an unused Saylo integration path, preview the changes first. Use the project-local CLI and Vite binaries.
+
+```sh
+saylo init --v2 --routes --preview
+saylo init --v2 --routes --apply
+saylo bindings --v2 --check
+vite build --config saylo.demo.config.mjs
+vite preview --config saylo.demo.config.mjs
+```
+
+Install the dependencies listed by the CLI before building. Open `/saylo.html`. The default demo uses English and Korean. Korean base locales get English as the alternate. Other base locales start with English sample copy and a Korean alternate. Replace sample text with your own translations.
+
+The Vite dev server uses live updates with all demo messages available. In the production preview, open the network panel with browser caching disabled. Home should request the route index, home descriptor and shared and home translations. Choose **Prefetch detail**, then **Detail**. The second action should reuse the prefetched assets. Switch language and return home. The static estimates in `dist-saylo-demo/saylo/delivery-report.json` include resolver metadata and segments.
+
+The demo uses logical pages from `src/saylo/routes.ts` and leaves the app router intact. Both client and server scopes use the same list. The generated page runs on the client. The production resolver caches four descriptors. Call `dispose()` on the object returned by `createAppI18n()` when unmounting.
+
 ## Vite v2 declaration sync
 
 For a project created by `saylo init --v2`, run these commands from the app root.

@@ -1,28 +1,32 @@
 import { declarationPath, markDeclaration, viteDeclaration } from './vite-declarations.js';
 import {digest,compileMessages} from '@0disoft/saylo-core/v2';
-import type {ParsedCatalog} from '@0disoft/saylo-core';
+import {parseCatalog} from '@0disoft/saylo-core';
 import {parseMessageRegistry,planMessageRegistry} from './message-registry.js';
+import {routeStarter} from './init-routes.js';
 import {generateBindings} from './v2.js';
 
-export function v2Starter(root:string,catalog:ParsedCatalog,previous:string|null,
-  add:(file:string,text:string)=>void,adapter?:string){
-  const base=catalog.locale;
+export function v2Starter(root:string,base:string,catalog:string,previous:string|null,
+  add:(file:string,text:string)=>void,adapter?:string,routeConfig?:string){
+  const demo=routeConfig?routeStarter(base,routeConfig,add):undefined;
+  if(!demo)add('locales/'+base+'/saylo.json',catalog);
+  const catalogs=demo?.catalogs??[parseCatalog(catalog,{locale:base,namespace:'saylo'})];
+  const keys=catalogs.filter(c=>c.locale===base).flatMap(c=>Object.keys(c.messages).map(id=>c.namespace+':'+id));
   const projectId=previous?parseMessageRegistry(previous).projectId:digest(['saylo-init',root]);
-  const registry={...planMessageRegistry(projectId,['saylo:greeting']),format:'saylo-message-registry/v2' as const};
-  const compiled=compileMessages(registry,base,[catalog]);
-  const types=generateBindings(compiled,[catalog]).types;
+  const registry={...planMessageRegistry(projectId,keys),format:'saylo-message-registry/v2' as const};
+  const compiled=compileMessages(registry,base,catalogs);
+  const types=generateBindings(compiled,catalogs).types;
   add('saylo.registry.json',JSON.stringify(registry,null,2)+'\n');
   add('saylo.config.json',JSON.stringify({format:'saylo-project/v1',localesDir:'locales',baseLocale:base,
     messageRegistry:'saylo.registry.json',timeZone:'UTC'},null,2)+'\n');
   add('saylo.vite.mjs',`import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
-import {sayloMessages} from '@0disoft/saylo-vite/v2';
+import {sayloMessages${demo?',routeEvidence':''}} from '@0disoft/saylo-vite/v2';
 const config=fileURLToPath(new URL('./saylo.config.json',import.meta.url));
 const registry=JSON.parse(readFileSync(new URL('./saylo.registry.json',import.meta.url),'utf8'));
-export default sayloMessages({config,registry,development:{updates:'patch'}});
+${demo?.plugin??"export default sayloMessages({config,registry,development:{updates:'patch'}});"}
 `);
   add(declarationPath, markDeclaration(viteDeclaration(types)));
-  add('src/saylo/i18n.ts',`import {bundleSource,createLiveMessages,httpMessageSource} from '@0disoft/saylo-core/v2';
+  if(!demo)add('src/saylo/i18n.ts',`import {bundleSource,createLiveMessages,httpMessageSource} from '@0disoft/saylo-core/v2';
 import {contract,messages,developmentBundle,connectMessages} from 'virtual:saylo/messages';
 export {messages};
 export async function createAppI18n(locale=contract.baseLocale){
@@ -51,6 +55,7 @@ export function ${adapter==='svelte'?'selectGreeting':'useGreeting'}(runtime:Mes
   return ${selector}(runtime,messages.saylo.greeting,{name});
 }
 `);
+  if(demo)return;
   add('saylo.html','<!doctype html><meta charset="utf-8"><title>Saylo</title><p id="greeting"></p><script type="module" src="./src/saylo/demo.ts"></script>\n');
   add('src/saylo/demo.ts',`import {createAppI18n,messages} from './i18n';
 async function start(){
