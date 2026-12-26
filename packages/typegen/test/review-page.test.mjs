@@ -67,6 +67,22 @@ test('review opens the first message, groups notices and keeps translation const
   assert.match(f.element('condition').textContent,/Save this draft/);
 });
 
+test('editing invalidates the validation report and the bound page preview',async t=>{
+  const f=mount(t,reviewPage('fixture-nonce',new URL('http://localhost:5173/')),
+    async (_,options)=>response(options.method==='GET'?state():{blocked:false}));
+  await wait(()=>f.element('list').children.length===2);
+  const messages=[];
+  f.element('preview-page').contentWindow.postMessage=message=>messages.push(message.type);
+  f.element('validate').click();
+  await wait(()=>f.element('feedback').textContent.includes('Draft validated'));
+  assert.deepEqual(messages,['saylo:preview']);
+  f.input('draft','Changed {');
+  assert.equal(f.element('feedback').textContent,'');
+  assert.equal(f.element('result').textContent,'');
+  assert.deepEqual(messages,['saylo:preview','saylo:reset']);
+  assert.equal(f.protectedDraft(),true);
+});
+
 test('the review shell opened without a launch fragment does not request catalogs', async t => {
   const f = mount(t, reviewPage('fixture-nonce'), () => assert.fail('Unexpected review request'), undefined, 'http://localhost/');
   await settle();

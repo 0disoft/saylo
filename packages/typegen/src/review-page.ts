@@ -200,7 +200,12 @@ function feedback(message,warning){
  more.onclick=()=>element('report').showModal();
  box.append(part('span','',message),more);
 }
-function showSelection(){sendPreview('saylo:reset');const row=selected,previous=row?.conflict?.previous;
+let validationVisible=false;
+function clearValidation(){
+ if(!validationVisible)return;
+ validationVisible=false;element('result').textContent='';feedback('',false);
+}
+function showSelection(){clearValidation();sendPreview('saylo:reset');const row=selected,previous=row?.conflict?.previous;
  const moved=row?.movedFrom?' (moved from '+row.movedFrom+')':'';
  const heading=element('identity');
  element('selection').hidden=!row;
@@ -281,7 +286,10 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
    if(refresh&&state?.impactStatus)element('impact-status').textContent='Impact refresh failed. The displayed report may be stale.';
  }}
  finally{if(activeRead===read)activeRead=undefined;}}
-function markDirty(){dirty=true;editGeneration++;controls();}
+function markDirty(){
+ if(validationVisible){clearValidation();sendPreview('saylo:reset');}
+ dirty=true;editGeneration++;controls();
+}
 element('draft').oninput=()=>{uneditedDraft=undefined;markDirty();};
 element('reload').onclick=()=>{if(!dirty||confirm('Discard this unsaved draft and refresh?'))void load();};
 for(const id of ['filter','locale-filter','namespace-filter','route-filter','reason-filter'])element(id).onchange=()=>{page=1;void load({preserveSelection:true,reuseSnapshot:true});};
@@ -300,8 +308,12 @@ element('search').oninput=()=>{
  },200);
 };
 async function action(kind,choice){if(!selected||busy)return;busy=true;clearTimeout(searchTimer);cancelRead();controls();
+ const target=selected;
+ if(validationVisible){clearValidation();sendPreview('saylo:reset');}
  const translation=uneditedDraft??element('draft').value;
  try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation},reviewer:element('reviewer').value,...(choice?{choice}:{})});
+ if(kind==='preview'&&selected!==target)return;
+ validationVisible=kind==='preview';
  element('result').textContent=JSON.stringify(result,null,2);
  const issues=(result.diagnostics??[]).map(issue=>issue.message||issue.code);
  const outcome=result.blocked?'Action blocked.':kind==='preview'?'Draft validated.':kind==='approve'?'Translation approved.':
@@ -309,7 +321,10 @@ async function action(kind,choice){if(!selected||busy)return;busy=true;clearTime
  feedback([outcome,...new Set(issues)].join('\\n'),!!result.blocked);
  if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',translation);
  if(kind!=='preview'&&!result.blocked){dirty=false;await load();}
- }catch(error){element('result').textContent=String(error)+'; refresh before retrying a stale draft.';feedback(element('result').textContent,true);}
+ }catch(error){
+ if(kind==='preview'&&selected!==target)return;
+ validationVisible=kind==='preview';
+ element('result').textContent=String(error)+'; refresh before retrying a stale draft.';feedback(element('result').textContent,true);}
  finally{busy=false;controls();}}
 element('validate').onclick=()=>void action('preview');
 element('save').onclick=()=>selected?.conflict?void action('resolve','save'):void action('save');
