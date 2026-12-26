@@ -619,6 +619,66 @@ test('v2 init previews, applies, typechecks and builds real virtual bindings',as
   assert.ok(result.output.some(row=>row.fileName==='saylo/release.json'));
 });
 
+test('v2 starter reports stalled release and segment reads and renders on a fresh load',async t=>{
+  const f=await fixture(t);
+  await applyInit(planInit(f.root,'en',{v2:true}));
+  const options={root:f.root,logLevel:'silent'};
+  await build({...options,build:{rollupOptions:{input:path.join(f.root,'saylo.html')}}});
+  const dist=path.join(f.root,'dist');
+  const release=JSON.parse(await readFile(path.join(dist,'saylo/release.json'),'utf8'));
+  const manifest='/saylo/release.json',segment='/saylo/'+release.assets[0].segment+'.json';
+  const {preview}=await import('vite');
+  const {JSDOM}=await import('jsdom');
+  let stalled;
+  const requests=[];
+  const server=await preview({...options,preview:{host:'127.0.0.1',port:0,open:false},
+    plugins:[{name:'stall-catalog-read',configurePreviewServer(server){
+      server.middlewares.use((req,res,next)=>{
+        if(req.url===manifest||req.url===segment)requests.push(req.url);
+        if(req.url!==stalled)return next();
+        res.writeHead(200,{'Content-Type':'application/json'});
+        res.write('{');
+        const timer=setTimeout(()=>res.end('}'),10000);
+        res.once('close',()=>clearTimeout(timer));
+      });
+    }}]});
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.httpServer.address().port+'/saylo.html';
+  const html=await (await fetch(url)).text();
+  for(const [scenario,file] of [['release',manifest],['segment',segment],['healthy',null]]){
+    stalled=file;
+    requests.length=0;
+    const {window}=new JSDOM(html,{url});
+    const {document,MutationObserver}=window;
+    const previous=Object.getOwnPropertyDescriptors(globalThis);
+    try{
+      Object.assign(globalThis,{window,document,MutationObserver});
+      const target=document.getElementById('greeting');
+      const rendered=new Promise((resolve,reject)=>{
+        const observer=new MutationObserver(()=>{
+          if(target.textContent){observer.disconnect();resolve(target.textContent);}
+        });
+        observer.observe(target,{childList:true});
+        window.setTimeout(()=>{observer.disconnect();reject(new Error('No startup result: '+scenario));},15000);
+      });
+      const script=document.querySelector('script[type=module]').getAttribute('src');
+      const entry=pathToFileURL(path.join(dist,script));
+      entry.searchParams.set('scenario',scenario);
+      const [,text]=await Promise.all([import(entry.href),rendered]);
+      assert.deepEqual(requests,file===manifest?[manifest]:[manifest,segment]);
+      if(file)assert.match(text,/timeout|abort/i,scenario);
+      else assert.equal(text,'Hello Saylo');
+    }finally{
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.close();
+      for(const key of ['window','document','MutationObserver']){
+        if(previous[key])Object.defineProperty(globalThis,key,previous[key]);
+        else delete globalThis[key];
+      }
+    }
+  }
+});
+
 test('v2 framework presets generate matching typed selector adapters',async t=>{
   for(const framework of ['react','vue','svelte']){
     const f=await fixture(t);
