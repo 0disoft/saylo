@@ -1,3 +1,4 @@
+import { declarationPath, markDeclaration, viteDeclaration } from './vite-declarations.js';
 import {digest,compileMessages} from '@0disoft/saylo-core/v2';
 import type {ParsedCatalog} from '@0disoft/saylo-core';
 import {parseMessageRegistry,planMessageRegistry} from './message-registry.js';
@@ -20,14 +21,7 @@ const config=fileURLToPath(new URL('./saylo.config.json',import.meta.url));
 const registry=JSON.parse(readFileSync(new URL('./saylo.registry.json',import.meta.url),'utf8'));
 export default sayloMessages({config,registry,development:{updates:'patch'}});
 `);
-  add('src/saylo/generated.d.ts',`/// <reference types="vite/client" />
-declare module 'virtual:saylo/messages' {
-${types.replaceAll('export declare','export')}
-  import type {Bundle,createLiveMessages} from '@0disoft/saylo-core/v2';
-  export const developmentBundle:Bundle|undefined;
-  export function connectMessages(runtime:ReturnType<typeof createLiveMessages>):()=>void;
-}
-`);
+  add(declarationPath, markDeclaration(viteDeclaration(types)));
   add('src/saylo/i18n.ts',`import {bundleSource,createLiveMessages,httpMessageSource} from '@0disoft/saylo-core/v2';
 import {contract,messages,developmentBundle,connectMessages} from 'virtual:saylo/messages';
 export {messages};

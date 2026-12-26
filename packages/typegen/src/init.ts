@@ -7,6 +7,7 @@ import { initFrameworks, initPresets, type InitFramework, type InitPreset } from
 import { astroConfig } from './init-astro.js';
 import { connectVite } from './init-vite.js';
 import {v2Starter} from './init-v2.js';
+import { declarationPath, markDeclaration } from './vite-declarations.js';
 import { renderTypes } from './render.js';
 
 export const initFrameworkError = `init framework must be ${initFrameworks.slice(0, -1).join(', ')} or ${initFrameworks.at(-1)}.`;
@@ -73,6 +74,10 @@ export function planInit(directory: string, baseLocale = 'en', options: InitOpti
     const before = readInitFile(root, file);
     guards.push({ file, source: before });
     if (before === after) return;
+    if (options.v2 && file === declarationPath && before !== null) {
+      const normalized = before.replaceAll('\r\n', '\n');
+      if (normalized === after || markDeclaration(normalized) === after) return;
+    }
     if (before !== null) throw new Error(`init will not overwrite ${file}. Keep the existing integration or choose an empty integration path.`);
     changes.push({ file, before, after });
   };

@@ -244,6 +244,7 @@ async function runCatalog(args: readonly string[]): Promise<void> {
 try {
   const args = process.argv.slice(2);
   if (args[0] === 'init') await (await import('./init-cli.js')).runInit(args.slice(1));
+  else if (args[0] === 'bindings') await (await import('./bindings-cli.js')).runBindings(args.slice(1));
   else if (args[0] === 'doctor') await (await import('./doctor-cli.js')).runDoctor(args.slice(1));
   else if (args[0] === 'migrate' && args[1] === 'v2') await (await import('./migration-v2.js')).runMigrationV2(args.slice(2));
   else if (args[0] === 'migrate') await (await import('./migrate-cli.js')).runMigration(args.slice(1));

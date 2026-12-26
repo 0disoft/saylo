@@ -2,6 +2,19 @@
 
 TypeScript declaration generator (`AppSchema`, `AppRichTextSchema`) and `saylo` catalog workflow CLI (initialization, validation, migration, PO/XLIFF exchange, workfiles, and review approvals).
 
+## Vite v2 declaration sync
+
+For a project created by `saylo init --v2`, run these commands from the app root.
+
+```sh
+saylo bindings --v2 --write
+saylo bindings --v2 --check
+```
+
+Use exactly one mode. Add `--config path/to/saylo.config.json` to select a project or `--json` for machine-readable output. The target is always `src/saylo/generated.d.ts` relative to the config directory. Register new keys before regenerating. Reload the app after a message signature change.
+
+Check mode never writes. It exits 0 for current declarations, 1 for missing, stale or unmarked declarations, and 2 on errors. Write mode creates missing declarations and atomically replaces intact generated files. An older starter file can be adopted when its body matches the current generator. If an old file differs or a managed file was edited, move it aside first, regenerate and review the diff. Keep custom types in a separate file. Neither command updates the registry or standalone migration outputs.
+
 ## Installation
 
 ```sh

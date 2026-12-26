@@ -399,6 +399,56 @@ const app = createAppI18n(); document.body.textContent = app.store.getSnapshot()
   second.dispose();
 });
 
+test('v2 bindings check is read-only and write updates only generated declarations', async t => {
+  const f = await fixture(t);
+  await applyInit(planInit(f.root, 'en', { v2: true }));
+  const file = path.join(f.root, 'src/saylo/generated.d.ts');
+  const catalog = path.join(f.root, 'locales/en/saylo.json');
+  const run = (status, ...args) => {
+    const result = spawnSync(process.execPath, [cli, 'bindings', ...args, '--json'],
+      { cwd: f.root, encoding: 'utf8' });
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const check = status => run(status, '--v2', '--check').status;
+  const write = () => run(0, '--v2', '--write').status;
+  const original = await readFile(file, 'utf8');
+  assert.equal(check(0), 'current');
+  run(2, '--v2', '--write', '--check');
+  run(2, '--write');
+  run(2, '--v2');
+  await writeFile(file, original.slice(original.indexOf('\n') + 1));
+  assert.deepEqual(planInit(f.root, 'en', { v2: true }).changes, []);
+  assert.equal(check(1), 'unmarked');
+  assert.equal(write(), 'written');
+  assert.equal(await readFile(file, 'utf8'), original);
+  await writeFile(file, original.replaceAll('\n', '\r\n'));
+  assert.equal(check(0), 'current');
+  await writeFile(catalog, JSON.stringify({ greeting: 'Welcome {name}' }));
+  assert.equal(check(0), 'current');
+  await writeFile(catalog, JSON.stringify({ greeting: 'Welcome {person}' }));
+  const before = await f.snapshot();
+  assert.equal(check(1), 'stale');
+  assert.deepEqual(await f.snapshot(), before);
+  assert.equal(write(), 'written');
+  const updated = await readFile(file, 'utf8');
+  assert.match(updated, /"person":/);
+  assert.equal(write(), 'current');
+  assert.equal(await readFile(file, 'utf8'), updated);
+  for (const edited of [updated + '// custom', 'export type Manual = string;']) {
+    await writeFile(file, edited);
+    assert.match(run(2, '--v2', '--write').error.message, /Refusing/);
+    assert.equal(await readFile(file, 'utf8'), edited);
+  }
+  await rm(file);
+  assert.equal(check(1), 'missing');
+  assert.equal(write(), 'written');
+  assert.equal(await readFile(file, 'utf8'), updated);
+  await writeFile(catalog, JSON.stringify({ other: 'Unregistered' }));
+  run(2, '--v2', '--write');
+  assert.equal(await readFile(file, 'utf8'), updated);
+});
+
 test('v2 init previews, applies, typechecks and builds real virtual bindings',async t=>{
   const f=await fixture(t);
   const before=await f.snapshot();
