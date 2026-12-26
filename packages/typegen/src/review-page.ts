@@ -139,7 +139,14 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch-checkpoint-status').hidden=!checkpointStatus;
  element('batch-approval').hidden=!state?.batchApprovalCount;
  element('batch-approve').disabled=busy||dirty||!state?.batchApprovalCount;
- for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
+}
+function syncSelection(){
+ const key=selected&&identity(selected);
+ for(const button of element('list').children){
+   const current=String(button.dataset.identity===key);
+   if(button.getAttribute('aria-current')!==current)button.setAttribute('aria-current',current);
+ }
+}
 const displayTranslation=text=>text===null?'Not translated':text;
 function part(tag,cls,text){
  const item=document.createElement(tag);item.className=cls;item.textContent=text;return item;
@@ -232,6 +239,7 @@ function showSelection(){clearValidation();sendPreview('saylo:reset');const row=
  setDraft(row?.originalTranslation??'');controls();}
 function select(row){if(busy||dirty&&!confirm('Discard this unsaved draft?'))return;
  selected=row;selectedRevision=state.revision;dirty=false;editGeneration++;
+ syncSelection();
  element('result').textContent='';feedback('',false);showSelection();return true;}
 function cancelRead(){const previous=activeRead;activeRead=undefined;previous?.controller.abort();}
 function setFacet(id,values){
@@ -278,6 +286,7 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  showNotices(result.diagnostics);
  for(const row of result.rows)element('list').append(messageButton(row));
  if(initial&&result.rows.length&&!dirty&&!locate)select(result.rows[0]);
+ else syncSelection();
  controls();
  if(locate&&editAtRequest===editGeneration&&!dirty&&!busy){
    const row=result.rows.find(r=>r.locale===locate.locale&&r.namespace+':'+r.id===locate.key);

@@ -67,6 +67,22 @@ test('review opens the first message, groups notices and keeps translation const
   assert.match(f.element('condition').textContent,/Save this draft/);
 });
 
+test('typing in a full review page leaves queue selection attributes untouched',async t=>{
+  const rows=Array.from({length:200},(_,i)=>row('title'+i));
+  const f=mount(t,reviewPage('fixture-nonce'),async()=>response(state('initial',rows)));
+  const list=f.element('list');
+  await wait(()=>list.children.length===rows.length);
+  list.lastChild.click();
+  const observer=new f.window.MutationObserver(()=>{});
+  observer.observe(list,{attributes:true,subtree:true,attributeFilter:['aria-current']});
+  for(const text of ['N','Ne','New'])f.input('draft',text);
+  assert.equal(observer.takeRecords().length,0);
+  observer.disconnect();
+  assert.deepEqual([...list.querySelectorAll('[aria-current=true]')],[list.lastChild]);
+  assert.equal(f.element('length').textContent,'3 characters');
+  assert.equal(f.protectedDraft(),true);
+});
+
 test('editing invalidates the validation report and the bound page preview',async t=>{
   const f=mount(t,reviewPage('fixture-nonce',new URL('http://localhost:5173/')),
     async (_,options)=>response(options.method==='GET'?state():{blocked:false}));
