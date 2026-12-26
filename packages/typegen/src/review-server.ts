@@ -54,6 +54,7 @@ interface ReviewState {
   work: TranslationWorkfile | undefined;
   impact:ReturnType<typeof import('./route-review.js').reviewImpactIndex>|undefined;
   impactStatus?:'matched'|'stale'|'unavailable'|'static';
+  impactIssue?:'read'|'validate';
   snapshot?:string;
   rows: ReturnType<typeof createReviewRows>;
   view?: ReturnType<typeof indexReviewRows>;
@@ -180,11 +181,16 @@ export async function startReviewServer(config: SayloProjectConfig,
     const {inspection,ledger,report,revision}=state;
     const next={...state};
     delete next.view;
+    delete next.impactIssue;
+    let issue:'read'|'validate'='read';
     const {reviewImpactIndex}=await import('./route-review.js');
     try{
       const data=await options.loadImpact(signal);
       signal.throwIfAborted();
-      const checked=checkSelectedApprovals(inspection,report,ledger.approvals.entries,ledger.approvals);
+      issue='validate';
+      // checkLocales limits the review queue, while the compiled release covers every locale.
+      const locales=[...inspection.localeDirectories.keys()];
+      const checked=checkSelectedApprovals(inspection,{...report,locales},ledger.approvals.entries,ledger.approvals);
       const reviewed=new Set(checked.entries.filter(entry=>entry.status==='approved').map(approvalIdentity));
       next.impact=reviewImpactIndex(data,config.baseLocale,inspection,ledger.managed?.registry,reviewed);
       next.impactStatus='matched';
@@ -192,8 +198,9 @@ export async function startReviewServer(config: SayloProjectConfig,
       signal.throwIfAborted();
       next.impact=cached?.impact;
       next.impactStatus=next.impact?'stale':'unavailable';
+      next.impactIssue=issue;
     }
-    next.snapshot=createHash('sha256').update(JSON.stringify([revision,next.impactStatus,
+    next.snapshot=createHash('sha256').update(JSON.stringify([revision,next.impactStatus,next.impactIssue,
       next.impact?[...next.impact]:null])).digest('hex');
     return next;
   }
@@ -278,7 +285,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       const view = current.view ??= indexReviewRows(current.rows, isResolved,current.impact);
       cached = current;
       canQueryCachedView = true;
-      return { revision: current.revision, snapshot:current.snapshot, impactStatus:current.impactStatus,
+      return { revision: current.revision, snapshot:current.snapshot, impactStatus:current.impactStatus, impactIssue:current.impactIssue,
         ...listReviewRows(view, current.report.diagnostics,
         url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength),
         ...(url.searchParams.get('facets') === '1' ? { facets: view.facets } : {}), ...(current.batch ? { batchAvailable: true } : {}),

@@ -1703,20 +1703,26 @@ test('last cancellation detaches the old index or descriptor before a retry',asy
 
 test('invalid index and shared descriptor failures are retriable and never cached',async()=>{
   let indexes=0,descriptors=0;
-  const {resolver}=await routeReads(({file})=>{
+  const {resolver}=await routeReads(({file},files)=>{
     if(file==='routes.json'){
       if(++indexes===1)return new Response('{}');
+      if(indexes===2){
+        const malformed=JSON.parse(files.get(file));
+        malformed.routes[0].variants=null;
+        return Response.json(malformed);
+      }
     }else if(++descriptors===1)return new Response(null,{status:503});
     else if(descriptors===2)return new Response('{}');
   });
   const {resolve}=resolver();
   const open=()=>resolve('/','fr',new AbortController().signal);
   await assert.rejects(open(),/route index/);
+  await assert.rejects(open(),/route index entry/);
   await Promise.all([assert.rejects(open(),/503/),assert.rejects(open(),/503/)]);
   await assert.rejects(open(),/route identity/);
   await open();
   await open();
-  assert.deepEqual([indexes,descriptors],[2,3]);
+  assert.deepEqual([indexes,descriptors],[3,3]);
 });
 
 test('descriptor LRU promotes hits and keeps the original index across evictions',async()=>{

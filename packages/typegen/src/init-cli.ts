@@ -15,14 +15,15 @@ Requires package.json, src/, and one vite.config.ts/mts/js/mjs for Vite apps. Dy
 and config spreads require manual integration. No dependencies are installed;
 the result lists package-manager commands and the remaining UI wiring steps.
 Each file is published atomically; failures report already written files.
+The following framework-specific pages apply to the standard preset without --v2.
 --framework sveltekit adds an isolated /saylo SSR route with context, hydration,
 locale selection and persistence. Requires standard src/routes and a server adapter.
-The SvelteKit preset is included in stable 0.1.0.
 --framework react adds /saylo.html, typed bindings, locale persistence and a separate demo build config.
 The React preset leaves the application's entry and router unchanged.
 --framework vue adds /saylo.html, typed Vue bindings, language selection and a separate demo build config.
 --framework astro connects astro.config.* and adds an isolated static demo and publication audit.
-Install @0disoft/saylo-typegen@latest for stable 0.1.0.`;
+With --v2, supported framework presets add a selector adapter to the Vite demo.
+Use --v2 --routes for route delivery. Astro requires the standard preset without --v2.`;
 
 export async function runInit(args: readonly string[]): Promise<void> {
   const { values } = parseArgs({ args: [...args], options: {

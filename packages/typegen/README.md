@@ -14,7 +14,9 @@ Regenerate the report externally at the same path, then choose **Refresh catalog
 
 Reports with `saylo-impact-inputs/v1` provenance include fingerprints of message content, effective approvals and route evidence for both builds. **Matched** covers the local catalog and effective approvals only. The server has no independent copy of the previous release or original route inputs. Fingerprints detect mismatches and do not authenticate the author.
 
-A missing, incomplete, invalid or outdated replacement leaves the last validated impact visible with a stale warning. Without a previous valid result, impact is unavailable. Restore or regenerate the file and refresh. Reports without provenance at launch remain static until restart. Refreshing impact alone does not change the catalog revision used for saves and approvals.
+The file must be readable JSON at startup. During refresh, a missing or incomplete replacement produces a read warning. A mismatched report produces a validation warning. The UI keeps the last verified result marked stale, or reports that impact is unavailable on first validation. Restore or regenerate the file and refresh. Reports without provenance at launch remain static until restart. Refreshing impact alone does not change the catalog revision used for saves and approvals.
+
+Approval comparison covers every compiled locale, including those outside the review queue selected by `checkLocales`. New route starters configure `reviews` as `.saylo-reviews.json` so builds see the same approvals as the review server. In an older project using the default review file, set `reviews` to that existing managed ledger in your project config before regenerating reports. Keep the ledger and registry together.
 
 ## Route demo for Vite
 
@@ -30,7 +32,7 @@ vite preview --config saylo.demo.config.mjs
 
 Install the dependencies listed by the CLI before building. Open `/saylo.html`. The default demo uses English and Korean. Korean base locales get English as the alternate. Other base locales start with English sample copy and a Korean alternate. Replace sample text with your own translations.
 
-The Vite dev server uses live updates with all demo messages available. In the production preview, open the network panel with browser caching disabled. Home should request the route index, home descriptor and shared and home translations. Choose **Prefetch detail**, then **Detail**. The second action should reuse the prefetched assets. Switch language and return home. The static estimates in `dist-saylo-demo/saylo/delivery-report.json` include resolver metadata and segments.
+The Vite dev server uses live updates and prepares the active page from the development bundle. **Prefetch detail** extends the current selection without leaving home. In the production preview, open the network panel with browser caching disabled. Home should request the route index, home descriptor and shared and home translations. Choose **Prefetch detail**, then **Detail**. The second action should reuse the prefetched assets. Switch language and return home. The static estimates in `dist-saylo-demo/saylo/delivery-report.json` include resolver metadata and segments.
 
 The demo uses logical pages from `src/saylo/routes.ts` and leaves the app router intact. Both client and server scopes use the same list. The generated page runs on the client. The production resolver caches four descriptors. Call `dispose()` on the object returned by `createAppI18n()` when unmounting.
 
@@ -45,7 +47,7 @@ saylo bindings --v2 --check
 
 Use exactly one mode. Add `--config path/to/saylo.config.json` to select a project or `--json` for machine-readable output. The target is always `src/saylo/generated.d.ts` relative to the config directory. Register new keys before regenerating. Reload the app after a message signature change.
 
-Check mode never writes. It exits 0 for current declarations, 1 for missing, stale or unmarked declarations, and 2 on errors. Write mode creates missing declarations and atomically replaces intact generated files. An older starter file can be adopted when its body matches the current generator. If an old file differs or a managed file was edited, move it aside first, regenerate and review the diff. Keep custom types in a separate file. Neither command updates the registry or standalone migration outputs.
+Check mode never writes. It exits 0 for current declarations, 1 for missing, stale or unmarked declarations, and 2 on errors. For existing files, check mode reports the first difference as a one-based line and column (JSON `difference.line` and `difference.column`). It skips the generated checksum when comparing body changes. Write mode creates missing declarations and atomically replaces intact generated files. An older starter file can be adopted when its body matches the current generator. If an old file differs or a managed file was edited, move it aside first, regenerate and review the diff. Keep custom types in a separate file. Neither command updates the registry or standalone migration outputs.
 
 ## Installation
 

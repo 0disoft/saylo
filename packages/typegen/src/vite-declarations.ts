@@ -5,7 +5,7 @@ export const declarationPath = 'src/saylo/generated.d.ts';
 export function viteDeclaration(types: string) {
   return `/// <reference types="vite/client" />
 declare module 'virtual:saylo/messages' {
-${types.replaceAll('export declare','export')}
+${types.replace(/^export declare /gm,'export ')}
   import type {Bundle,createLiveMessages} from '@0disoft/saylo-core/v2';
   export const developmentBundle:Bundle|undefined;
   export function connectMessages(runtime:ReturnType<typeof createLiveMessages>):()=>void;

@@ -132,14 +132,15 @@ export function createMessageBuildSession(configFile:string,projectId?:string,pr
 export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages, session?:{indexed?:CatalogInspection|undefined;capture?:(value:CatalogInspection)=>void;cache:ReturnType<typeof buildCache>;files:FileCache;collected:FileCache;config:ReturnType<typeof loadProjectConfig>}) {
   const config = session?.config??loadProjectConfig(configFile);
   const { inspection, report } = session?.indexed?{inspection:session.indexed,report:analyzeCatalogs(config,session.indexed,session.cache.validated)}:await inspectProject(config,session?{cachedFiles:session.files,collected:session.collected,validated:session.cache.validated}:{});
-  if (report.summary.errors || inspection.invalidCatalogs.length) throw new Error('Fix catalog errors before migrating.');
+  if (report.summary.errors || inspection.invalidCatalogs.length) throw new Error('Fix catalog errors before building messages. Run saylo check with the same config.');
   session?.capture?.(inspection);
   const { baseLocale } = config;
   const keys = catalogMessageKeys(inspection, baseLocale);
   const existing = config.messageRegistry ? await readMessageRegistry(config.messageRegistry, keys) : undefined;
   const identity = existing?.document.projectId ?? prior?.projectId ?? projectId;
-  if (!identity || projectId && projectId !== identity || prior && prior.projectId !== identity)
-    throw new Error('Supply a stable --project-id (64 lowercase hex digits) unless already registered.');
+  if (!identity) throw new Error('Configure messageRegistry in saylo.config.json or supply a stable project ID when migrating.');
+  if (projectId && projectId !== identity || prior && prior.projectId !== identity)
+    throw new Error('Conflicting project identities.');
   if (prior && prior.format !== 'saylo-message-registry/v2') throw new TypeError('Expected a v2 registry.');
   const registry: MessageRegistryV2 = prior ?? { ...(existing?.document ?? planMessageRegistry(identity,keys)),
     format: 'saylo-message-registry/v2' };

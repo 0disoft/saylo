@@ -420,6 +420,7 @@ test('v2 bindings check is read-only and write updates only generated declaratio
   await writeFile(file, original.slice(original.indexOf('\n') + 1));
   assert.deepEqual(planInit(f.root, 'en', { v2: true }).changes, []);
   assert.equal(check(1), 'unmarked');
+  assert.deepEqual(run(1,'--v2','--check').difference,{line:1,column:1});
   assert.equal(write(), 'written');
   assert.equal(await readFile(file, 'utf8'), original);
   await writeFile(file, original.replaceAll('\n', '\r\n'));
@@ -429,6 +430,8 @@ test('v2 bindings check is read-only and write updates only generated declaratio
   await writeFile(catalog, JSON.stringify({ greeting: 'Welcome {person}' }));
   const before = await f.snapshot();
   assert.equal(check(1), 'stale');
+  const position=run(1,'--v2','--check').difference;
+  assert.equal(original.split('\n')[position.line-1].slice(position.column-1,position.column+3),'name');
   assert.deepEqual(await f.snapshot(), before);
   assert.equal(write(), 'written');
   const updated = await readFile(file, 'utf8');
@@ -467,6 +470,22 @@ test('v2 routes starter builds typed pages and requests only the active route ov
   assert.equal(types.status,0,types.stdout+types.stderr);
 
   const options={root:f.root,configFile:path.join(f.root,'saylo.demo.config.mjs'),logLevel:'silent'};
+  const {createServer}=await import('vite');
+  const dev=await createServer({root:f.root,logLevel:'silent',server:{middlewareMode:true,hmr:false},
+    optimizeDeps:{noDiscovery:true}});
+  try{
+    const {createAppI18n,messages}=await dev.ssrLoadModule('/src/saylo/i18n.ts');
+    const app=await createAppI18n();
+    try{
+      assert.equal(app.runtime.getSnapshot().has(messages.detail.title),false);
+      await app.prefetch('/detail');
+      assert.equal(app.runtime.getSnapshot().t(messages.home.title),'Home page');
+      assert.equal(app.runtime.getSnapshot().t(messages.detail.title),'Detail page');
+      await app.navigate('/detail','ko');
+      assert.equal(app.runtime.getSnapshot().t(messages.detail.title),'상세 페이지');
+      assert.equal(app.runtime.getSnapshot().has(messages.home.title),false);
+    }finally{app.dispose();}
+  }finally{await dev.close();}
   await build(options);
   const dist=path.join(f.root,'dist-saylo-demo');
   const asset=async file=>JSON.parse(await readFile(path.join(dist,'saylo',file),'utf8'));
@@ -493,6 +512,21 @@ test('v2 routes starter builds typed pages and requests only the active route ov
     assert.deepEqual(initial.facets.routes,['/','/detail']);
     await saveImpact(scope);
     assert.deepEqual((await refresh()).facets.routes,[]);
+    const row=initial.rows.find(r=>r.locale==='ko'&&r.namespace==='detail'&&r.id==='title');
+    assert.ok(row);
+    const approval=await fetch(review.url+'/api/approve',{method:'POST',
+      headers:{...headers,'Content-Type':'application/json'},
+      body:JSON.stringify({revision:initial.revision,reviewer:'Reviewer',entry:{...row,translation:'상세 페이지'}})});
+    assert.equal(approval.status,200);
+    assert.equal((await approval.json()).blocked,false);
+    assert.equal((await refresh()).impactStatus,'stale');
+    const updated=await buildMessageProject(config);
+    assert.equal(updated.reviewed,1);
+    await writeFile(impact,JSON.stringify(routeReviewImpact(updated,scope,project,scope)));
+    const renewed=await refresh();
+    assert.equal(renewed.impactStatus,'matched');
+    assert.deepEqual(renewed.facets.routes,['/detail']);
+    assert.deepEqual(renewed.facets.reasons,['approval']);
   }finally{await review.close();}
   const descriptor=route=>index.routes.find(r=>r.route===route).variants.find(v=>v.locale==='en').file;
   const detail=await asset(descriptor('/detail')),home=await asset(descriptor('/'));

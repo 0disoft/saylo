@@ -32,11 +32,13 @@ async function approvalsBenchmark(root){
   const session=createMessageBuildSession(config,project);
   await session.build();
   const samples={add:[],revoke:[],source:[]};
+  const counts={};
   async function measure(kind,file,expected){
     const start=performance.now();
     const next=await session.enqueue(file);
     const ms=performance.now()-start;
-    assert.deepEqual(session.approvalStats(),expected);
+    counts[kind]=session.approvalStats();
+    assert.deepEqual(counts[kind],expected);
     samples[kind].push(ms);
     // A full build once per distinct state, outside the timed interval.
     if(samples[kind].length<=2){
@@ -57,7 +59,7 @@ async function approvalsBenchmark(root){
   for(const [kind,values] of Object.entries(samples)){
     const sorted=values.slice(2).sort((a,b)=>a-b);
     const percentile=p=>Number(sorted[Math.ceil(sorted.length*p)-1].toFixed(2));
-    console.log(JSON.stringify({kind,n:sorted.length,p50ms:percentile(.5),p95ms:percentile(.95)}));
+    console.log(JSON.stringify({kind,n:sorted.length,...counts[kind],p50ms:percentile(.5),p95ms:percentile(.95)}));
   }
 }
 const root=await mkdtemp(path.join(tmpdir(),'saylo-248-bench-'));

@@ -42,14 +42,14 @@ export {messages};
 export async function createAppI18n(locale=contract.baseLocale){
   if(developmentBundle){
     const runtime=createLiveMessages({source:bundleSource(developmentBundle),contract,locale});
-    const refs=[messages.saylo.greeting,...Object.values(pages).map(name=>messages[name].title)];
+    const refs=(page:Page)=>[messages.saylo.greeting,messages[pages[page]].title];
     try{
-      await runtime.prepare(refs,locale);
+      await runtime.prepare(refs('/'),locale);
       const disconnect=connectMessages(runtime);
       const dispose=()=>{disconnect();runtime.dispose();};
       import.meta.hot?.dispose(dispose);
-      return {runtime,dispose,prefetch:async (_page:Page)=>{},
-        navigate:async (_page:Page,next:string)=>{await runtime.prepare(refs,next);}};
+      return {runtime,dispose,prefetch:async (page:Page)=>{await runtime.extend(refs(page));},
+        navigate:async (page:Page,next:string)=>{await runtime.prepare(refs(page),next);}};
     }catch(error){runtime.dispose();throw error;}
   }
   const index=new URL(import.meta.env.BASE_URL+'saylo/routes.json',document.baseURI);

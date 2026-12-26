@@ -59,7 +59,7 @@ export function sayloMessages(input:string|MessagePluginOptions|RoutePlanOptions
       try {
         const project=session&&development?.indexed?await session.enqueue(file):await build(file);
         if(ticket!==serial) return [];
-        if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Regenerate bindings before reloading.');
+        if(identity!==digest(project.refs)) throw new Error('Message names or ABI changed. Update the registry if needed and regenerate bindings before reloading. For Vite starters run saylo bindings --v2 --write.');
         const previous=latest;
         latest=project.bundle;
         if(incremental==='patch' && previous){

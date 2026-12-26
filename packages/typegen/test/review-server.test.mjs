@@ -102,10 +102,12 @@ test('managed impact refresh replaces the view without changing write guards or 
   await writeFile(file,'{"changes":[');
   const failed=await refresh();
   assert.equal(failed.impactStatus,'stale');
+  assert.equal(failed.impactIssue,'read');
   assert.deepEqual(failed.facets.routes,['/second']);
   assert.equal((await f.post('preview',draft(first,'Preview {name}'))).status,200);
   assert.equal(reads,3);
   await save({...second,changes:[]});
+  assert.equal((await refresh()).impactIssue,'validate');
   assert.equal((await refresh()).impactStatus,'stale');
   await save(second);
   assert.equal((await refresh()).impactStatus,'matched');
@@ -119,6 +121,12 @@ test('managed impact refresh replaces the view without changing write guards or 
   await save(approved);
   assert.equal((await refresh()).impactStatus,'matched');
   assert.equal((await cold.state()).impactStatus,'matched');
+  const limited=await startReviewServer({localesDir:f.localesDir,baseLocale:'en',checkLocales:['en'],
+    messageRegistry:path.join(f.root,'registry.json'),reviews:path.join(f.root,'reviews.json')},await reviewImpactSource(file));
+  try{
+    const session=await connectReview(limited);
+    assert.equal((await session.state()).impactStatus,'matched');
+  }finally{await limited.close();}
   await approve(false);
   assert.equal((await refresh()).impactStatus,'stale');
   await save(await report('/updated'));

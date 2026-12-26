@@ -7,6 +7,19 @@ interface AssetIndex {
   format:string; app:string; parent:string;
   routes:{route:string;variants:{locale:string;file:string}[]}[];
 }
+function validateRoutes(routes:AssetIndex['routes']){
+  const names=new Set<string>();
+  for(const row of routes){
+    check(typeof row?.route==='string'&&!names.has(row.route)&&Array.isArray(row.variants),'route index entry');
+    names.add(row.route);
+    const locales=new Set<string>();
+    for(const variant of row.variants){
+      check(typeof variant?.locale==='string'&&!locales.has(variant.locale)&&typeof variant.file==='string'&&
+        /^routes\/[a-f0-9]{64}\.json$/.test(variant.file),'route index variant');
+      locales.add(variant.locale);
+    }
+  }
+}
 interface Descriptor {
   route:string;locale:string;release:Release;contract:MessageContract;policies:MessagePolicies;
   evidence:{format:string;app:string;parentRoot:string;route:string;locale:string;projectedRoot:string;projectedContract:string;policyDigest:string};
@@ -89,12 +102,15 @@ export function createRouteAssetResolver(options:RouteAssetOptions){
       check(next?.format==='saylo-route-assets/v1'&&typeof next.app==='string'&&
         /^[a-f0-9]{64}$/.test(next.parent)&&Array.isArray(next.routes)&&
         (!options.app||next.app===options.app)&&(!options.parentRoot||next.parent===options.parentRoot),'route index');
-      index??=next;
+      if(!index){
+        validateRoutes(next.routes);
+        index=next;
+      }
     }
     const rows=index.routes.filter(row=>row.route===route);
     const variants=rows.length===1?rows[0]!.variants.filter(item=>item.locale===locale):[];
     const file=variants[0]?.file;
-    check(variants.length===1&&typeof file==='string'&&/^routes\/[a-f0-9]{64}\.json$/.test(file),'route variant');
+    check(variants.length===1&&typeof file==='string','route variant');
     const data=descriptors.get(file)??await sharedRead(file,new URL(file,directory),signal) as Descriptor;
     signal.throwIfAborted();
     const {contract,release,policies,evidence:e}=data;

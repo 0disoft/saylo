@@ -155,9 +155,11 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  impact.textContent=({
    matched:'Impact matches local messages and approvals. Previous release and original route inputs are unverified.',
    static:'Static impact report. Freshness is unverified. Restart to load a replacement.',
-   stale:'Stale impact. Showing the last valid report. Check the file or regenerate it, then refresh.',
-   unavailable:'Impact unavailable. Check the report, registry and approvals, then refresh.'
+   stale:'Stale impact. Showing the last valid report.',
+   unavailable:'Impact unavailable.'
  })[result.impactStatus]??'';
+ if(result.impactIssue==='read')impact.textContent+=' Cannot read the report as JSON. Check the file and refresh.';
+ if(result.impactIssue==='validate')impact.textContent+=' Validation failed. Regenerate with the current registry, catalogs and approvals, then refresh.';
  if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);
  for(const name of ['route','reason'])if(result.facets[name+'s']){
    setFacet(name+'-filter',result.facets[name+'s']);element(name+'-filter').parentElement.hidden=false;

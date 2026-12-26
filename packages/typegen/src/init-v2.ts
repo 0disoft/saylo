@@ -16,8 +16,10 @@ export function v2Starter(root:string,base:string,catalog:string,previous:string
   const compiled=compileMessages(registry,base,catalogs);
   const types=generateBindings(compiled,catalogs).types;
   add('saylo.registry.json',JSON.stringify(registry,null,2)+'\n');
+  const reviews='.saylo-reviews.json';
+  if(demo)add(reviews,JSON.stringify({format:'saylo-review-approvals/v2',projectId,baseLocale:base,entries:[]},null,2)+'\n');
   add('saylo.config.json',JSON.stringify({format:'saylo-project/v1',localesDir:'locales',baseLocale:base,
-    messageRegistry:'saylo.registry.json',timeZone:'UTC'},null,2)+'\n');
+    messageRegistry:'saylo.registry.json',...(demo?{reviews}:{}),timeZone:'UTC'},null,2)+'\n');
   add('saylo.vite.mjs',`import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import {sayloMessages${demo?',routeEvidence':''}} from '@0disoft/saylo-vite/v2';

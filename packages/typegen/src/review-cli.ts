@@ -68,6 +68,8 @@ export async function reviewImpactSource(file:string) {
   const target=path.resolve(file);
   const loadImpact=async (signal?:AbortSignal):Promise<unknown>=>
     JSON.parse(await readFile(target,{encoding:'utf8',signal}));
-  const impact=await loadImpact();
+  let impact:unknown;
+  try{impact=await loadImpact();}
+  catch(cause){throw new Error(`Cannot open --impact ${target}. Supply a readable JSON report from routeReviewImpact.`,{cause});}
   return impact&&typeof impact==='object'&&'provenance' in impact?{loadImpact}:{impact};
 }
