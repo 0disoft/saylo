@@ -34,10 +34,17 @@ export default sayloMessages({config,registry,development:{updates:'patch'},
 });`};
 }
 
+export const starterFetch=`const fetchCatalog:typeof fetch=(input,init)=>{
+  const deadline=AbortSignal.timeout(5000);
+  const signal=init?.signal?AbortSignal.any([init.signal,deadline]):deadline;
+  return fetch(input,{...init,signal});
+};`;
+
 const runtime=`import {bundleSource,createLiveMessages,createMessageSession,createRouteAssetResolver} from '@0disoft/saylo-core/v2';
 import {contract,messages,developmentBundle,connectMessages} from 'virtual:saylo/messages';
 import {pages,type Page} from './routes';
 export {messages};
+${starterFetch}
 
 export async function createAppI18n(locale=contract.baseLocale){
   if(developmentBundle){
@@ -53,7 +60,7 @@ export async function createAppI18n(locale=contract.baseLocale){
     }catch(error){runtime.dispose();throw error;}
   }
   const index=new URL(import.meta.env.BASE_URL+'saylo/routes.json',document.baseURI);
-  const {resolve}=createRouteAssetResolver({index,app:'saylo-demo',projectId:contract.projectId,maxDescriptors:4});
+  const {resolve}=createRouteAssetResolver({index,fetch:fetchCatalog,app:'saylo-demo',projectId:contract.projectId,maxDescriptors:4});
   const runtime=await createMessageSession({route:'/',locale,resolve});
   return {runtime,dispose:runtime.dispose,prefetch:(page:Page)=>runtime.prefetch(page),
     navigate:async (page:Page,next:string)=>{await runtime.navigate(page,next);}};

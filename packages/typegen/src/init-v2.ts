@@ -2,7 +2,7 @@ import { declarationPath, markDeclaration, viteDeclaration } from './vite-declar
 import {digest,compileMessages} from '@0disoft/saylo-core/v2';
 import {parseCatalog} from '@0disoft/saylo-core';
 import {parseMessageRegistry,planMessageRegistry} from './message-registry.js';
-import {routeStarter} from './init-routes.js';
+import {routeStarter,starterFetch} from './init-routes.js';
 import {generateBindings} from './v2.js';
 
 export function v2Starter(root:string,base:string,catalog:string,previous:string|null,
@@ -31,12 +31,13 @@ ${demo?.plugin??"export default sayloMessages({config,registry,development:{upda
   if(!demo)add('src/saylo/i18n.ts',`import {bundleSource,createLiveMessages,httpMessageSource} from '@0disoft/saylo-core/v2';
 import {contract,messages,developmentBundle,connectMessages} from 'virtual:saylo/messages';
 export {messages};
+${starterFetch}
 export async function createAppI18n(locale=contract.baseLocale){
   async function production(){
     const dir=new URL(import.meta.env.BASE_URL+'saylo/',document.baseURI);
-    const response=await fetch(new URL('release.json',dir));
+    const response=await fetchCatalog(new URL('release.json',dir));
     if(!response.ok)throw new Error('Saylo release HTTP '+response.status);
-    return httpMessageSource(await response.json(),dir);
+    return httpMessageSource(await response.json(),dir,fetchCatalog);
   }
   const source=developmentBundle?bundleSource(developmentBundle):await production();
   const runtime=createLiveMessages({source,contract,locale});
@@ -68,6 +69,6 @@ async function start(){
   runtime.subscribe(render);
   window.addEventListener('pagehide',event=>{if(!event.persisted)dispose();});
 }
-void start();
+void start().catch(error=>{document.getElementById('greeting')!.textContent=String(error);});
 `);
 }

@@ -534,7 +534,18 @@ test('v2 routes starter builds typed pages and requests only the active route ov
   assert.ok(exclusive.length>0);
   const {preview:serve}=await import('vite');
   const {JSDOM}=await import('jsdom');
-  const server=await serve({...options,preview:{host:'127.0.0.1',port:0,open:false}});
+  let stallDetail=true;
+  const server=await serve({...options,preview:{host:'127.0.0.1',port:0,open:false},
+    plugins:[{name:'stall-first-detail',configurePreviewServer(server){
+      server.middlewares.use((req,res,next)=>{
+        if(!stallDetail||req.url!=='/saylo/'+descriptor('/detail'))return next();
+        stallDetail=false;
+        res.writeHead(200,{'Content-Type':'application/json'});
+        res.write('{');
+        const timer=setTimeout(()=>res.end('}'),10000);
+        res.once('close',()=>clearTimeout(timer));
+      });
+    }}]});
   const requests=[];
   server.httpServer.on('request',req=>requests.push(req.url));
   try{
@@ -562,6 +573,11 @@ test('v2 routes starter builds typed pages and requests only the active route ov
       assert.ok(!requests.includes('/saylo/'+descriptor('/detail')));
       const detailRequested=()=>requests.some(url=>exclusive.some(a=>url==='/saylo/'+a.segment+'.json'));
       assert.equal(detailRequested(),false);
+      await document.querySelector('#detail').onclick();
+      assert.equal(stallDetail,false);
+      assert.match(document.querySelector('output').textContent,/timeout|abort/i);
+      assert.equal(document.querySelector('#detail').disabled,false);
+      assert.equal(document.querySelector('h1').textContent,'Home page');
       await document.querySelector('#prefetch').onclick();
       assert.equal(document.querySelector('output').textContent,'Prefetched');
       assert.equal(detailRequested(),true);
