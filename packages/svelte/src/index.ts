@@ -126,18 +126,28 @@ export function createSayloSvelte<S extends Schema = Schema>(): SayloSvelteBindi
   });
 }
 
+function messageReadable<T>(source: { getSnapshot(): T; subscribe(listener: () => void): () => void }): Readable<T> {
+  const initial = source.getSnapshot();
+  return unwrapReadableResult(() => readable<ReadableResult<T>>({ kind: 'value', value: initial }, set => {
+    try {
+      let current = source.getSnapshot();
+      set({ kind: 'value', value: current });
+      return source.subscribe(() => {
+        const next = source.getSnapshot();
+        if (typeof next === 'string' && next === current) return;
+        current = next;
+        set({ kind: 'value', value: next });
+      });
+    } catch (error) {
+      set({ kind: 'error', error });
+    }
+  }));
+}
+
 export function messageStore(runtime: Pick<import('@0disoft/saylo-core/v2').MessageRuntime,'subscribe'|'getSnapshot'|'getServerSnapshot'>) {
-  return readable(runtime.getSnapshot(), set => {
-    set(runtime.getSnapshot());
-    return runtime.subscribe(() => set(runtime.getSnapshot()));
-  });
+  return messageReadable(runtime);
 }
 
 export function selectMessage<A extends Record<string,unknown>>(runtime:MessageReader,ref:MessageRef<A>,...args:Call<A>){
-  const selection=messageSelection(runtime,ref,...args);
-  return readable(selection.getSnapshot(),set=>{
-    const update=()=>set(selection.getSnapshot());
-    update();
-    return selection.subscribe(update);
-  });
+  return messageReadable(messageSelection(runtime,ref,...args));
 }

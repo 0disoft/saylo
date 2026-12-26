@@ -199,6 +199,33 @@ test('default reporting and a throwing reporter preserve the Svelte notification
   assert.deepEqual(second, first);
 });
 
+test('v2 selection retries after a first subscription outside prepared coverage',async t=>{
+  const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
+  const {live,title}=await messageFixture(t);
+  const {selectMessage}=await import('@0disoft/saylo-svelte');
+  const selection=selectMessage(live,title);
+  await live.prepare([]);
+  assert.throws(()=>selection.subscribe(()=>assert.fail('unprepared')),/unprepared message/);
+  await live.prepare([title],'fr');
+  const values=[];
+  const stop=selection.subscribe(value=>values.push(value));
+  await live.prepare([title],'en');
+  stop();
+  assert.deepEqual(values,['Bonjour','Hello']);
+});
+
+test('v2 message stores release subscribers that throw during initial delivery',async t=>{
+  const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
+  const {live,title,related}=await messageFixture(t);
+  const {messageStore,selectMessage}=await import('@0disoft/saylo-svelte');
+  let calls=0;
+  for(const store of [messageStore(live),selectMessage(live,title)]){
+    assert.throws(()=>store.subscribe(()=>{calls++;throw Error('initial delivery');}),/initial delivery/);
+  }
+  await related();
+  assert.equal(calls,2);
+});
+
 test('v2 message selection ignores unrelated language edits',async t=>{
   const {messageFixture}=await import('../../../scripts/test/helpers/message-selector.mjs');
   const {live,title,unrelated,related}=await messageFixture(t);
