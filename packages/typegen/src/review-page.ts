@@ -313,6 +313,12 @@ element('search').oninput=()=>{
    page=1;void load({reuseSnapshot:true,preserveSelection});
  },200);
 };
+function reloadAfterWrite(){
+ // A filter can supersede the read. Retire the previous revision before it starts.
+ selected=undefined;selectedRevision=undefined;dirty=false;
+ element('list').replaceChildren();showSelection();
+ return load();
+}
 async function action(kind,choice){if(!selected||busy)return;busy=true;clearTimeout(searchTimer);cancelRead();controls();
  const target=selected;
  if(validationVisible){clearValidation();sendPreview('saylo:reset');}
@@ -326,7 +332,7 @@ async function action(kind,choice){if(!selected||busy)return;busy=true;clearTime
    choice==='keep'?'Current translation kept.':'Translation saved.';
  feedback([outcome,...new Set(issues)].join('\\n'),!!result.blocked);
  if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',translation);
- if(kind!=='preview'&&!result.blocked){dirty=false;await load();}
+ if(kind!=='preview'&&!result.blocked)await reloadAfterWrite();
  }catch(error){
  if(kind==='preview'&&selected!==target)return;
  validationVisible=kind==='preview';
@@ -350,7 +356,7 @@ async function batchAction(apply){
  const applied=element('batch-applied');
  applied.textContent=[...result.changes.filter(change=>change.locale).map(change=>change.locale+' '+change.namespace+':'+change.id),
    ...moves,...result.writtenFiles].join('\\n');applied.hidden=!applied.textContent;
- await load();return;
+ await reloadAfterWrite();return;
  }
  if(state.revision!==result.revision){clearBatch('Catalogs or workfiles changed. Preview again.');return;}
  if(result.blocked){clearBatch([...moves,...result.diagnostics.map(issue=>issue.code+': '+issue.message)].join('\\n'));return;}
@@ -368,7 +374,7 @@ async function approveBatch(){
  const message=result.blocked?result.diagnostics.map(issue=>issue.code+': '+issue.message).join('\\n')
    :'Approved '+result.changes.length+' translation(s).';
  clearBatch(message);
- if(!result.blocked)await load();
+ if(!result.blocked)await reloadAfterWrite();
  }catch(error){clearBatch(String(error)+' Refresh catalogs before retrying.');}
  finally{busy=false;controls();}
 }

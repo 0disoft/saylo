@@ -285,6 +285,36 @@ for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits
   assert.equal(f.protectedDraft(), true);
 });
 
+test('a filter replacing the post-save read cannot leave the old revision available for approval',async t=>{
+  const writes=[];
+  let reads=0;
+  const f=mount(t,reviewPage('fixture-nonce'),async (url,options)=>{
+    if(options.method==='POST'){
+      writes.push([url,JSON.parse(options.body).revision]);
+      return response({blocked:false});
+    }
+    if(++reads===1)return response(state('before'));
+    if(reads===2)return new Promise((_,reject)=>{
+      options.signal.addEventListener('abort',()=>reject(options.signal.reason));
+    });
+    return response(state('after',[{...row(),originalTranslation:'Updated'}]));
+  });
+  await wait(()=>f.element('list').children.length===2);
+  f.input('draft','Updated');
+  f.element('save').click();
+  await wait(()=>reads===2);
+  f.element('filter').value='approval';
+  f.element('filter').dispatchEvent(new f.window.Event('change'));
+  await wait(()=>f.element('list').children.length===1);
+  assert.equal(f.element('original').textContent,'');
+  assert.equal(f.element('approve').disabled,true);
+  f.element('list').firstChild.click();
+  assert.equal(f.element('draft').value,'Updated');
+  f.element('approve').click();
+  await wait(()=>writes.length===2);
+  assert.deepEqual(writes,[['/api/save','before'],['/api/approve','after']]);
+});
+
 test('cached filters cannot dismiss a failed impact refresh warning',async t=>{
   const reads=[];
   const f=mount(t,reviewPage('fixture-nonce'),async url=>{
