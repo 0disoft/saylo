@@ -1623,6 +1623,121 @@ test('message options and positional plugin generate identical development modul
   }
 });
 
+async function routeReads(intercept=()=>{}){
+  const {createRouteAssetResolver}=await import('@0disoft/saylo-core/v2');
+  const f=fixture(),out=await api.buildRouteAssets(f,{...binding(f),locales:['en','fr']});
+  const calls=[];
+  const resolver=options=>createRouteAssetResolver({...options,index:'https://test/saylo/routes.json',
+    fetch:async (url,{signal})=>{
+      const file=url.pathname.slice(7);
+      const call={file,signal};
+      calls.push(call);
+      return await intercept(call,out.files)??new Response(out.files.get(file));
+    }});
+  return {resolver,calls};
+}
+
+test('ten concurrent resolutions share one index and descriptor even with retention disabled',async()=>{
+  const {resolver,calls}=await routeReads();
+  const {resolve}=resolver({maxDescriptors:0});
+  const targets=await Promise.all(Array.from({length:10},()=>resolve('/','fr',new AbortController().signal)));
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].file,'routes.json');
+  assert.match(calls[1].file,/^routes\//);
+  assert.ok(targets.every(t=>t.source.release.root===targets[0].source.release.root));
+  await resolve('/','fr',new AbortController().signal);
+  assert.deepEqual(calls.map(c=>c.file),['routes.json',calls[1].file,calls[1].file]);
+});
+
+test('prefetch cancellation keeps the descriptor alive for navigation',async()=>{
+  const {createMessageSession}=await import('@0disoft/saylo-core/v2');
+  const started=Promise.withResolvers(),gate=Promise.withResolvers();
+  let block=false;
+  const {resolver,calls}=await routeReads(call=>{
+    if(block&&call.file.startsWith('routes/')){started.resolve(call);return gate.promise;}
+  });
+  const session=await createMessageSession({route:'/',locale:'fr',...resolver()});
+  block=true;
+  const controller=new AbortController();
+  const prefetch=session.prefetch('/pay','fr',controller.signal);
+  const shared=await started.promise;
+  const navigation=session.navigate('/pay');
+  controller.abort();
+  await assert.rejects(prefetch,{name:'AbortError'});
+  assert.equal(shared.signal.aborted,false);
+  gate.resolve();
+  await navigation;
+  assert.equal(session.stats().route,'/pay');
+  assert.equal(calls.filter(c=>c.file===shared.file).length,1);
+  session.dispose();
+});
+
+test('last cancellation detaches the old index or descriptor before a retry',async()=>{
+  for(const index of [true,false]){
+    const started=Promise.withResolvers(),gate=Promise.withResolvers(),retry=Promise.withResolvers();
+    let attempts=0;
+    const {resolver}=await routeReads(call=>{
+      if((call.file==='routes.json')!==index)return;
+      if(++attempts===1){started.resolve(call);return gate.promise;}
+      return retry.promise;
+    });
+    const {resolve}=resolver();
+    const a=new AbortController(),b=new AbortController();
+    const first=resolve('/','fr',a.signal),second=resolve('/','fr',b.signal);
+    const shared=await started.promise;
+    a.abort();
+    await assert.rejects(first,{name:'AbortError'});
+    assert.equal(shared.signal.aborted,false);
+    b.abort();
+    await assert.rejects(second,{name:'AbortError'});
+    assert.equal(shared.signal.aborted,true);
+    const pending=resolve('/','fr',new AbortController().signal);
+    gate.resolve();
+    await new Promise(done=>setImmediate(done));
+    const joined=resolve('/','fr',new AbortController().signal);
+    retry.resolve();
+    await Promise.all([pending,joined]);
+    assert.equal(attempts,2);
+  }
+});
+
+test('invalid index and shared descriptor failures are retriable and never cached',async()=>{
+  let indexes=0,descriptors=0;
+  const {resolver}=await routeReads(({file})=>{
+    if(file==='routes.json'){
+      if(++indexes===1)return new Response('{}');
+    }else if(++descriptors===1)return new Response(null,{status:503});
+    else if(descriptors===2)return new Response('{}');
+  });
+  const {resolve}=resolver();
+  const open=()=>resolve('/','fr',new AbortController().signal);
+  await assert.rejects(open(),/route index/);
+  await Promise.all([assert.rejects(open(),/503/),assert.rejects(open(),/503/)]);
+  await assert.rejects(open(),/route identity/);
+  await open();
+  await open();
+  assert.deepEqual([indexes,descriptors],[2,3]);
+});
+
+test('descriptor LRU promotes hits and keeps the original index across evictions',async()=>{
+  const {resolver,calls}=await routeReads();
+  for(const maxDescriptors of [-1,1.5,Infinity,NaN,Number.MAX_SAFE_INTEGER+1])
+    assert.throws(()=>resolver({maxDescriptors}),RangeError);
+  const {resolve}=resolver({maxDescriptors:2});
+  const open=(path,locale)=>resolve(path,locale,new AbortController().signal);
+  await open('/','fr');
+  const pay=await open('/pay','fr');
+  await open('/','fr');
+  await open('/','en');
+  await open('/','fr');
+  assert.equal(calls.length,4);
+  const again=await open('/pay','fr');
+  assert.equal(again.source.release.root,pay.source.release.root);
+  assert.equal(calls.length,5);
+  assert.equal(calls[4].file,calls[2].file);
+  assert.equal(calls.filter(c=>c.file==='routes.json').length,1);
+});
+
 test('route asset resolver hydrates from emitted files, prefetches and rejects mixed releases',async()=>{
   const {createRouteAssetResolver,createMessageSession,renderMessageRequest}=await import('@0disoft/saylo-core/v2');
   const f=fixture(),out=await api.buildRouteAssets(f,{...binding(f),locales:['en','fr']});

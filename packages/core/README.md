@@ -2,6 +2,24 @@
 
 Framework-agnostic core for Saylo: ICU catalog parsing, base-schema validation, eager and lazy immutable stores, locale resolution, rich text parts, and SSR boot serialization.
 
+## V2 route metadata
+
+Reuse one resolver across navigation and prefetch calls for a single release.
+
+```ts
+import { createMessageSession, createRouteAssetResolver } from '@0disoft/saylo-core/v2';
+
+const { resolve } = createRouteAssetResolver({
+  index: 'https://example.org/saylo/routes.json',
+  maxDescriptors: 32,
+});
+const session = await createMessageSession({ route: '/', locale: 'fr', resolve });
+```
+
+The resolver pins the first validated index. Concurrent requests for the same descriptor share the transfer. Cancelling one caller leaves other callers active. The last cancellation aborts the transfer. A failed transfer can be retried on the next call.
+
+`maxDescriptors` limits the number of verified route descriptors retained in least-recently-used order. Omit it for unlimited retention or pass zero to share only in-flight reads. The index stays pinned even with zero retention. The session's segment limits (`maxEntries` and `maxBytes`) are separate. Create a new resolver to switch releases.
+
 ## Installation
 
 ```sh
