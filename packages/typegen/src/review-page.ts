@@ -1,11 +1,13 @@
+import {reviewStyles} from './review-styles.js';
 export function reviewPage(nonce: string,preview?:URL): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Saylo translation review</title><style nonce="${nonce}">
-body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#fafafa}button,input,textarea{font:inherit;padding:.55rem}button{cursor:pointer}button:disabled{cursor:default}header,nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}main{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:1.5rem;margin-top:1rem}#list{max-height:70vh;overflow:auto}#list button{display:block;width:100%;text-align:left;margin-bottom:.3rem}textarea{box-sizing:border-box;width:100%;min-height:8rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{white-space:pre-wrap}label{display:block;margin:.8rem 0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4464db}@media(max-width:650px){main{grid-template-columns:1fr}#list{max-height:30vh}}</style></head>
-<body><header><h1>Translation review</h1><button id="reload" disabled>Refresh catalogs</button></header>
+<title>Saylo translation review</title><style nonce="${nonce}">${reviewStyles}</style></head>
+<body><header class="bar"><div class="brand">
+<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#76c9a4" d="M6 14h24v17l-6-4H11a5 5 0 0 1-5-5z"/><path fill="#086756" d="M1 8a6 6 0 0 1 6-6h13a6 6 0 0 1 6 6v7a6 6 0 0 1-6 6h-9L1 27z"/><path stroke="white" stroke-width="2.5" stroke-linecap="round" d="M8 9h11M8 14h6"/></svg>
+Saylo<h1>Translation review</h1></div>
+<button id="reload" disabled><svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M20 9a8.5 8.5 0 0 0-16-1m0 7a8.5 8.5 0 0 0 16 1"/></svg>Refresh catalogs</button></header>
 <p id="impact-status" role="status" hidden></p>
-<p>Changes stay local. Saving a translation and approving it are separate actions.</p>
-${preview?'<section><h2>Page preview</h2><p>Alt-click a bound message to inspect it. Validate a draft to preview it.</p><nav><input aria-label="Page path" id="page-path"><button id="open-page">Open page</button><button id="locate">Locate message</button><button id="restore-page">Reset preview</button></nav><p id="page-context" role="status"></p><iframe title="Development page" id="preview-page" width="100%" height="360" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></section>':''}
+${preview?'<section class="preview"><h2>Page preview</h2><p>Alt-click a bound message to inspect it. Validate a draft to preview it.</p><nav><input aria-label="Page path" id="page-path"><button id="open-page">Open page</button><button id="locate">Locate message</button><button id="restore-page">Reset preview</button></nav><p id="page-context" role="status"></p><iframe title="Development page" id="preview-page" width="100%" height="360" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></section>':''}
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
 <nav><button id="batch-preview" disabled>Preview batch</button><button id="batch-apply" disabled>Apply preview</button></nav>
 <pre id="batch-status" role="status" aria-live="polite"></pre><pre id="batch-diff" hidden></pre>
@@ -13,30 +15,52 @@ ${preview?'<section><h2>Page preview</h2><p>Alt-click a bound message to inspect
 <pre id="batch-applied" hidden></pre>
 <div id="batch-approval" hidden><label>Batch reviewer <input id="batch-reviewer" value="Local operator" maxlength="200"></label>
 <button id="batch-approve" disabled>Approve applied translations</button></div></section>
-<header><label>Search <input id="search" type="search" placeholder="Key, source or translation"></label>
+<div class="filters"><label class="search">Search<svg aria-hidden="true" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" placeholder="Key, source or translation"></label>
 <label><span id="queue-label">Queue</span> <select id="filter" aria-labelledby="queue-label"><option value="all">All messages</option><option value="changed">Source changes</option>
 <option value="approval">Needs approval</option><option value="conflict">Work-file conflicts</option></select></label>
 <label>Language <select id="locale-filter"><option value="">All languages</option></select></label>
 <label>Namespace <select id="namespace-filter"><option value="">All namespaces</option></select></label>
 <label hidden>Route <select id="route-filter"><option value="">All routes</option></select></label>
-<label hidden>Reason <select id="reason-filter"><option value="">All reasons</option></select></label></header>
-<p id="status" role="status" aria-live="polite"></p><main><section aria-label="Translation queue">
-<nav aria-label="Pages"><button id="previous" disabled>Previous</button><span id="page"></span><button id="next" disabled>Next</button></nav>
-<nav id="list" aria-label="Translation tasks"></nav></section>
-<section aria-label="Selected translation"><h2 id="identity">Select a message</h2><pre id="context"></pre>
-<h3>Current source</h3><pre id="source"></pre><h3>Current translation</h3><pre id="original"></pre>
-<div id="comparison" hidden><p id="conflict"></p><section id="checkpoint" aria-label="Work-file checkpoint" hidden>
-<h3>Work-file source</h3><pre id="previous-source"></pre><h3>Work-file saved translation</h3><pre id="previous-translation"></pre></section>
-<section aria-label="Work-file draft"><h3>Work-file draft</h3><pre id="work-draft"></pre>
+<label hidden>Reason <select id="reason-filter"><option value="">All reasons</option></select></label></div>
+<div id="notices" class="notice" role="status" hidden></div>
+<dialog id="report" aria-label="Action report"><div class="line"><h2>Action report</h2><form method="dialog"><button>Close</button></form></div><pre id="result"></pre></dialog>
+<main><section class="queue" aria-label="Translation queue">
+<div class="line queue-head"><h2>Translation queue</h2><p id="status" role="status" aria-live="polite"></p></div>
+<nav id="list" aria-label="Translation tasks"></nav>
+<p id="empty" hidden>No messages match these filters. Try a different search or queue.</p>
+<nav id="pages" aria-label="Pages" hidden><button id="previous" disabled>Previous</button><span id="page"></span><button id="next" disabled>Next</button></nav>
+</section>
+<section class="editor" aria-label="Selected translation">
+<div id="feedback" role="status"></div>
+<h2 id="identity">Select a message</h2>
+<div id="selection" hidden>
+<pre id="context"></pre>
+<div class="pair">
+<section><h3>Source<span id="base-language"></span></h3><pre dir="auto" id="source"></pre></section>
+<section><h3>Saved translation<span id="language"></span></h3><pre dir="auto" id="original"></pre></section>
+</div>
+<div id="comparison" hidden><p id="conflict"></p><section id="checkpoint" class="pair" aria-label="Work-file checkpoint" hidden>
+<section><h3>Work-file source</h3><pre dir="auto" id="previous-source"></pre></section>
+<section><h3>Work-file saved translation</h3><pre dir="auto" id="previous-translation"></pre></section></section>
+<section aria-label="Work-file draft"><h3>Work-file draft</h3><pre dir="auto" id="work-draft"></pre>
 <nav><button id="use-draft" disabled>Use work-file draft</button><button id="keep-current" disabled>Keep current translation</button></nav></section></div>
+<div class="line"><label class="draft-label" for="draft">Draft translation</label><p id="draft-status" role="status"></p></div>
+<textarea id="draft" dir="auto" placeholder="Enter a translation" disabled></textarea>
+<nav class="actions"><span id="length"></span><button id="validate" disabled>Validate draft</button><button id="save" disabled>Save translation</button></nav>
+<div class="approval"><label>Reviewer<input id="reviewer" value="Local operator" maxlength="200"></label>
+<button id="approve" aria-describedby="condition" disabled>Approve saved translation</button>
+<p id="condition"></p></div>
 <pre id="usages" hidden></pre>
-<label>Draft translation<textarea id="draft" disabled></textarea></label><p id="draft-status" role="status" aria-live="polite"></p>
-<label>Reviewer <input id="reviewer" value="Local operator" maxlength="200"></label>
-<nav><button id="validate" disabled>Validate draft</button><button id="save" disabled>Save translation</button><button id="approve" disabled>Approve saved translation</button></nav>
-<pre id="result" role="status" aria-live="polite"></pre></section></main>
+</div>
+<p class="hint">Changes stay local. Saving and approving are separate actions.</p>
+</section></main>
 <script nonce="${nonce}">
 const token=location.hash.slice(1);
 const element=id=>document.getElementById(id);
+const compact=window.matchMedia?.('(max-width:560px)');
+function updateSearchHint(){element('search').placeholder=compact?.matches?'Key or text':'Key, source or translation';}
+compact?.addEventListener('change',updateSearchHint);
+updateSearchHint();
 let state,selected,selectedRevision,activeRead,searchTimer,dirty=false,busy=false,editGeneration=0,page=1;
 let batchPreview;
 const previewUrl=${preview?JSON.stringify(preview.href).replaceAll('<','\\u003c'):'null'};
@@ -87,6 +111,11 @@ function setDraft(text){
 }
 const canResumeBatch=()=>['partially-applied','not-applied'].includes(state?.batchCheckpointStatus);
 function controls(){for(const id of ['validate','save','draft'])element(id).disabled=busy||!editable();
+ const size=Array.from(element('draft').value).length;
+ element('length').textContent=size+' character'+(size===1?'':'s');
+ element('condition').textContent=!editable()?'This message is read-only.':selected.conflict?'Resolve the work-file conflict before approval.':
+   dirty?'Save this draft before approving it.':selected.originalTranslation===null?'Save a translation to enable approval.':
+   'Approval applies to the saved translation.';
  element('approve').disabled=busy||!editable()||dirty||selected.originalTranslation===null||!!selected.conflict;
  element('use-draft').disabled=busy||!editable()||typeof importedDraft()!=='string';
  element('keep-current').disabled=busy||!selected?.conflict;element('keep-current').hidden=!selected?.conflict;
@@ -112,10 +141,80 @@ function controls(){for(const id of ['validate','save','draft'])element(id).disa
  element('batch-approve').disabled=busy||dirty||!state?.batchApprovalCount;
  for(const button of element('list').children)button.setAttribute('aria-current',String(!!selected&&button.dataset.identity===identity(selected)));}
 const displayTranslation=text=>text===null?'Not translated':text;
+function part(tag,cls,text){
+ const item=document.createElement(tag);item.className=cls;item.textContent=text;return item;
+}
+function language(locale){
+ if(!locale)return '';
+ try{return new Intl.DisplayNames(['en'],{type:'language'}).of(locale)||locale;}catch{return locale;}
+}
+function statusLabel(row){
+ if(row.conflict)return 'Conflict';
+ return ({REVIEW_REQUIRED:'Needs approval',untranslated:'Untranslated',approved:'Approved'})[row.status]
+   ??row.status.toLowerCase().replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase());
+}
+function messageButton(row){
+ const button=document.createElement('button');
+ button.dataset.identity=identity(row);
+ button.dataset.state=row.conflict?'conflict':row.status;
+ button.setAttribute('aria-label',row.locale+' '+row.namespace+':'+row.id+' — '+row.status+(row.conflict?' — Conflict':''));
+ const key=part('span','key',row.namespace+':'+row.id);
+ const sample=part('span','sample',row.source??'Source removed');sample.dir='auto';sample.lang=state.baseLocale||'';
+ button.append(key,part('span','locale',row.locale+' · '+statusLabel(row).toLowerCase()),sample);
+ button.onclick=()=>{
+   if(select(row)&&window.matchMedia?.('(max-width:850px)').matches)
+     element('identity').scrollIntoView({block:'start'});
+ };
+ return button;
+}
+function displayContext(context){
+ if(!context)return '';
+ const notes=context.metadata;
+ const args=Object.entries(context.arguments??{}).map(([name,types])=>'{'+name+'} ('+types.join(' or ')+')');
+ return [notes?.description,notes?.maxLength&&'Suggested limit: '+notes.maxLength+' rendered characters',
+  args.length?'Keep placeholders: '+args.join(', '):'',
+  context.richTextTags?'Allowed tags: '+(context.richTextTags.map(tag=>'<'+tag+'>').join(', ')||'none'):'',
+  ...Object.entries(notes?.glossary??{}).map(([term,definition])=>term+' — '+definition),
+  ...(notes?.screenshots??[])].filter(Boolean).join('\\n');
+}
+function showNotices(issues){
+ const groups=new Map();
+ let approvals=0;
+ for(const issue of issues){
+   if(issue.code==='REVIEW_REQUIRED'){approvals++;continue;}
+   const text=issue.code+' — '+issue.message;
+   groups.set(text,(groups.get(text)??0)+1);
+ }
+ const notice=element('notices');
+ const lines=[...groups].map(([text,count])=>count>1?count+' × '+text:text);
+ if(approvals)lines.push(approvals===1?'1 saved translation needs approval.':approvals+' saved translations need approval.');
+ notice.hidden=!lines.length;
+ notice.textContent=lines.join('\\n');
+}
+function feedback(message,warning){
+ const box=element('feedback');
+ box.replaceChildren();
+ box.toggleAttribute('data-warning',warning);
+ if(!message)return;
+ const more=part('button','','View report');
+ more.onclick=()=>element('report').showModal();
+ box.append(part('span','',message),more);
+}
 function showSelection(){sendPreview('saylo:reset');const row=selected,previous=row?.conflict?.previous;
  const moved=row?.movedFrom?' (moved from '+row.movedFrom+')':'';
- element('identity').textContent=row?row.locale+' '+row.namespace+':'+row.id+' — '+row.status+moved:'Select a message';
- element('context').textContent=JSON.stringify(row?.context,null,2)??'';
+ const heading=element('identity');
+ element('selection').hidden=!row;
+ heading.textContent=row?'':'Select a message';
+ if(row){
+   heading.dataset.state=row.status;
+   heading.append(part('span','lang',row.locale+' '),part('span','namespace',row.namespace+':'),
+     row.id+' ',part('span','state',statusLabel(row)),moved);
+ }
+ element('base-language').textContent=language(state?.baseLocale);
+ element('language').textContent=language(row?.locale);
+ for(const id of ['source','previous-source'])element(id).lang=state?.baseLocale||'';
+ for(const id of ['original','previous-translation','work-draft','draft'])element(id).lang=row?.locale||'';
+ element('context').textContent=displayContext(row?.context);
  element('source').textContent=row?.sourceChange==='removed'?'Source removed':row?.source??'';
  element('original').textContent=row?displayTranslation(row.originalTranslation):'';
  element('comparison').hidden=!previous&&typeof importedDraft()!=='string';element('checkpoint').hidden=!previous;
@@ -128,7 +227,7 @@ function showSelection(){sendPreview('saylo:reset');const row=selected,previous=
  setDraft(row?.originalTranslation??'');controls();}
 function select(row){if(busy||dirty&&!confirm('Discard this unsaved draft?'))return;
  selected=row;selectedRevision=state.revision;dirty=false;editGeneration++;
- element('result').textContent='';showSelection();}
+ element('result').textContent='';feedback('',false);showSelection();return true;}
 function cancelRead(){const previous=activeRead;activeRead=undefined;previous?.controller.abort();}
 function setFacet(id,values){
  const select=element(id),selectedValue=select.value;
@@ -149,9 +248,9 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  query.set('q',element('search').value);
  if(locate)query.set('locate',locate.key);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
- state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
+ const initial=!state;state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
  const impact=element('impact-status');
- impact.hidden=!result.impactStatus;
+ impact.hidden=!result.impactStatus;impact.toggleAttribute('data-warning',['stale','unavailable'].includes(result.impactStatus));
  impact.textContent=({
    matched:'Impact matches local messages and approvals. Previous release and original route inputs are unverified.',
    static:'Static impact report. Freshness is unverified. Restart to load a replacement.',
@@ -166,8 +265,13 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  }}
  if(!preserveSelection&&editAtRequest===editGeneration){selected=undefined;selectedRevision=undefined;dirty=false;showSelection();}element('list').replaceChildren();
  element('page').textContent='Page '+page+' of '+(result.pages??1);
- element('status').textContent=result.total+' messages; showing '+result.rows.length+'. '+result.diagnostics.map(x=>x.code+': '+x.message).join('\\n');
- for(const row of result.rows){const button=document.createElement('button');button.dataset.identity=identity(row);button.textContent=row.locale+' '+row.namespace+':'+row.id+' — '+row.status;button.onclick=()=>select(row);element('list').append(button);}controls();
+ element('pages').hidden=!(result.pages>1);
+ element('empty').hidden=!!result.rows.length;
+ element('status').textContent=result.total+(result.total===1?' message':' messages')+(result.total>result.rows.length?' · '+result.rows.length+' shown':'');
+ showNotices(result.diagnostics);
+ for(const row of result.rows)element('list').append(messageButton(row));
+ if(initial&&result.rows.length&&!dirty&&!locate)select(result.rows[0]);
+ controls();
  if(locate&&editAtRequest===editGeneration&&!dirty&&!busy){
    const row=result.rows.find(r=>r.locale===locate.locale&&r.namespace+':'+r.id===locate.key);
    if(row)select(row);
@@ -199,9 +303,13 @@ async function action(kind,choice){if(!selected||busy)return;busy=true;clearTime
  const translation=uneditedDraft??element('draft').value;
  try{const result=await request(kind,{revision:selectedRevision,entry:{locale:selected.locale,namespace:selected.namespace,id:selected.id,translation},reviewer:element('reviewer').value,...(choice?{choice}:{})});
  element('result').textContent=JSON.stringify(result,null,2);
+ const issues=(result.diagnostics??[]).map(issue=>issue.message||issue.code);
+ const outcome=result.blocked?'Action blocked.':kind==='preview'?'Draft validated.':kind==='approve'?'Translation approved.':
+   choice==='keep'?'Current translation kept.':'Translation saved.';
+ feedback([outcome,...new Set(issues)].join('\\n'),!!result.blocked);
  if(kind==='preview'&&!result.blocked)sendPreview('saylo:preview',translation);
  if(kind!=='preview'&&!result.blocked){dirty=false;await load();}
- }catch(error){element('result').textContent=String(error)+'; refresh before retrying a stale draft.';}
+ }catch(error){element('result').textContent=String(error)+'; refresh before retrying a stale draft.';feedback(element('result').textContent,true);}
  finally{busy=false;controls();}}
 element('validate').onclick=()=>void action('preview');
 element('save').onclick=()=>selected?.conflict?void action('resolve','save'):void action('save');

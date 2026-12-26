@@ -285,7 +285,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       const view = current.view ??= indexReviewRows(current.rows, isResolved,current.impact);
       cached = current;
       canQueryCachedView = true;
-      return { revision: current.revision, snapshot:current.snapshot, impactStatus:current.impactStatus, impactIssue:current.impactIssue,
+      return { revision: current.revision, baseLocale:config.baseLocale, snapshot:current.snapshot, impactStatus:current.impactStatus, impactIssue:current.impactIssue,
         ...listReviewRows(view, current.report.diagnostics,
         url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength),
         ...(url.searchParams.get('facets') === '1' ? { facets: view.facets } : {}), ...(current.batch ? { batchAvailable: true } : {}),

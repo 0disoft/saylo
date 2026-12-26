@@ -2,6 +2,12 @@
 
 TypeScript declaration generator (`AppSchema`, `AppRichTextSchema`) and `saylo` catalog workflow CLI (initialization, validation, migration, PO/XLIFF exchange, workfiles, and review approvals).
 
+## Translation review workspace
+
+Run `saylo review --config saylo.config.json` and open the full local link printed by the CLI. The first message opens automatically. Search by key or text and narrow the queue by language, namespace or review state. Identical diagnostics are grouped with their occurrence count.
+
+Compare the source and saved translation before editing the draft. Placeholder types, permitted tags, glossary entries and suggested length limits appear when supplied. **Validate draft** checks the text without saving it. **Save translation** writes the edit locally. Select the saved entry and confirm the reviewer before using **Approve saved translation**. **View report** shows the complete action response. Use **Refresh catalogs** to reread changes made outside the editor.
+
 ## Refresh route impact in the review UI
 
 Save the entire result of `routeReviewImpact(current, currentEvidence, previous, previousEvidence)` from `@0disoft/saylo-typegen/v2` as JSON. Build the current project with the same managed registry, catalogs and approval file used for review.

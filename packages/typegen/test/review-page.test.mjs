@@ -44,6 +44,29 @@ function mount(t, html, fetch, clock, url = fixtureLaunchUrl) {
   return { window, element, input, protectedDraft };
 }
 
+test('review opens the first message, groups notices and keeps translation constraints visible as text',async t=>{
+  const entry={...row(),status:'REVIEW_REQUIRED',context:{arguments:{name:['string']},richTextTags:['strong'],
+    metadata:{description:'<img src=x> Title',maxLength:80,glossary:{home:'Home screen'}}}};
+  const issue={code:'REVIEW_REQUIRED',message:'Approval required'};
+  const f=mount(t,reviewPage('fixture-nonce'),async()=>response({...state('initial',[entry,row('other')]),
+    baseLocale:'en',diagnostics:[issue,issue,{code:'WARNING',message:'Check placeholders'}]}));
+  await wait(()=>f.element('list').children.length===2);
+  assert.equal(f.element('notices').textContent,'WARNING — Check placeholders\n2 saved translations need approval.');
+  assert.equal(f.element('source').lang,'en');
+  assert.equal(f.element('draft').lang,'ko');
+  assert.equal(f.element('list').firstChild.getAttribute('aria-current'),'true');
+  assert.equal(f.element('base-language').textContent,'English');
+  assert.equal(f.element('language').textContent,'Korean');
+  assert.equal(f.element('context').childElementCount,0);
+  for(const detail of ['<img src=x> Title','80','{name}','<strong>','home — Home screen'])
+    assert.ok(f.element('context').textContent.includes(detail));
+  assert.equal(f.element('original').textContent,'Saved title');
+  f.input('draft','New');
+  assert.equal(f.element('length').textContent,'3 characters');
+  assert.equal(f.element('approve').disabled,true);
+  assert.match(f.element('condition').textContent,/Save this draft/);
+});
+
 test('the review shell opened without a launch fragment does not request catalogs', async t => {
   const f = mount(t, reviewPage('fixture-nonce'), () => assert.fail('Unexpected review request'), undefined, 'http://localhost/');
   await settle();
@@ -347,7 +370,7 @@ test('a new search cancels the previous read at the debounce boundary', async t 
   assert.equal(reads[0].signal.aborted, true);
   reads[1].resolve(state('latest', [row('other')]));
   await settle();
-  assert.match(f.element('status').textContent, /^1 messages/);
+  assert.equal(f.element('status').textContent, '1 message');
   assert.equal(active, 0);
 });
 
