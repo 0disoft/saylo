@@ -290,6 +290,54 @@ test('approved recovery changes one app and locale and leaves the other app pinn
 
 import { build } from 'vite';
 import { buildMessageProject } from '@0disoft/saylo-typegen/v2';
+test('approval cache isolates locale and namespace and stays equivalent to cold builds',async t=>{
+  const {createMessageBuildSession}=await import('@0disoft/saylo-typegen/v2');
+  const root=await mkdtemp(path.join(tmpdir(),'saylo-approval-cache-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const config=path.join(root,'saylo.config.json'),ledger=path.join(root,'reviews.json');
+  const write=(file,value)=>writeFile(file,JSON.stringify(value));
+  const catalog=(locale,ns)=>path.join(root,'locales',locale,ns+'.json');
+  await write(config,{baseLocale:'en',localesDir:'locales',reviews:'reviews.json',messageRegistry:'registry.json'});
+  await write(path.join(root,'registry.json'),{...registry,entries:['shop:x','shop:y','blog:x'].map(key=>({key,messageId:digest(key)}))});
+  for(const locale of ['en','fr','de']){
+    await mkdir(path.dirname(catalog(locale,'shop')),{recursive:true});
+    await write(catalog(locale,'shop'),{x:locale,y:locale});
+    await write(catalog(locale,'blog'),{x:locale});
+  }
+  const hash=text=>digest([text,null]);
+  const approval=(locale,key)=>({locale,messageId:digest(key),sourceHash:hash('en'),translationHash:hash(locale)});
+  const a=approval('fr','shop:x'),b=approval('fr','shop:y'),c=approval('de','shop:x'),d=approval('fr','blog:x');
+  const session=createMessageBuildSession(config);
+  async function verify(file,groups,checks,count){
+    const next=await session.enqueue(file);
+    assert.deepEqual(session.approvalStats(),{groups,checks});
+    assert.equal(next.reviewed,count);
+    const full=await buildMessageProject(config);
+    assert.deepEqual(next.managed,full.managed);
+    assert.deepEqual(next.bundle,full.bundle);
+    assert.deepEqual(next.bindings,full.bindings);
+    return next;
+  }
+  async function update(entries,groups,checks,count=entries.length){
+    await write(ledger,{format:'saylo-review-approvals/v2',projectId,baseLocale:'en',entries});
+    return verify(ledger,groups,checks,count);
+  }
+  await update([a,c,d],3,3);
+  await update([a,b,c,d],1,2);
+  const attributed={...a,reviewer:'Reviewer',reviewedAt:'2026-01-01T00:00:00.000Z'};
+  const reordered=await update([b,attributed,c,d],0,0);
+  assert.ok(reordered.managed.entries.some(e=>e.reviewer==='Reviewer'));
+  await update([{...a,translationHash:hash('old')},c,d],1,1,2);
+  await update([a,c,d],1,1);
+  await write(catalog('fr','shop'),{x:'new',y:'fr'});
+  await verify(catalog('fr','shop'),1,1,2);
+  await write(catalog('en','shop'),{x:'changed',y:'en'});
+  await verify(catalog('en','shop'),2,2,1);
+  await update([c,d],0,0,1);
+  await update([],0,0);
+  await update([d],1,1);
+});
+
 test('real Vite bundle emits v4 segments and preserves v2 registry and approved IDs',async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'saylo-v2-build-'));
   t.after(()=>rm(root,{recursive:true,force:true}));

@@ -1,8 +1,8 @@
 import { createIncrementalCompiler,digest,registryKeys, compileMessages, type MessageRegistryV2 } from '@0disoft/saylo-core/v2';
 import type { ParsedCatalog } from '@0disoft/saylo-core';
 import { catalogMessageKeys, planMessageRegistry, readMessageRegistry } from './message-registry.js';
-import { approvalIdentity, readReviewApprovals, reviewApprovalStatus } from './catalog-approvals.js';
-import { catalogSourceHashes,createCatalogWorkIndex } from './catalog-work-index.js';
+import { approvalIdentity, readReviewApprovals, reviewApprovalStatus, type ReviewApproval } from './catalog-approvals.js';
+import { catalogPairKey,catalogSourceHashes,createCatalogWorkIndex } from './catalog-work-index.js';
 import {createHash} from 'node:crypto';
 import { stat,realpath } from 'node:fs/promises';
 import {readCatalogFile,type CatalogInspection} from './catalog-files.js';
@@ -39,10 +39,22 @@ export function generateBindings(compiled: ReturnType<typeof compileMessages>, c
   return { types, code };
 }
 
+function approvalGroups(entries: readonly ReviewApproval[]) {
+  const groups = new Map<string, ReviewApproval[]>();
+  for (const entry of entries) {
+    const pair = catalogPairKey(entry.locale, entry.namespace);
+    const group = groups.get(pair) ?? [];
+    group.push(entry);
+    groups.set(pair, group);
+  }
+  return groups;
+}
+
 function buildCache(){
   const hashes=new WeakMap<ParsedCatalog,ReturnType<typeof catalogSourceHashes>>();
   return {
     validated:new WeakMap<ParsedCatalog,ParsedCatalog>(),
+    approvalStats:{groups:0,checks:0},
     approvals:new WeakMap<ParsedCatalog,{base:ParsedCatalog;ledger:string;ids:string[]}>(),
     hash(catalog:ParsedCatalog){
       const value=hashes.get(catalog)??catalogSourceHashes(catalog);
@@ -113,7 +125,8 @@ export function createMessageBuildSession(configFile:string,projectId?:string,pr
     const task=tail.then(()=>scan(changed));
     tail=task.then(()=>{},()=>{});
     return task;
-  },stats:()=>({parsed,files:files.size,reusedNamespaces:compiler.reused()})};
+  },approvalStats:()=>({...cache.approvalStats}),
+    stats:()=>({parsed,files:files.size,reusedNamespaces:compiler.reused()})};
 }
 
 export async function buildMessageProject(configFile: string, projectId?: string, prior?: MessageRegistryV2, options:import('@0disoft/saylo-core/v2').CompilePolicy = {}, compile:typeof compileMessages=compileMessages, session?:{indexed?:CatalogInspection|undefined;capture?:(value:CatalogInspection)=>void;cache:ReturnType<typeof buildCache>;files:FileCache;collected:FileCache;config:ReturnType<typeof loadProjectConfig>}) {
@@ -133,23 +146,35 @@ export async function buildMessageProject(configFile: string, projectId?: string
   if (existing && (registry.entries.length !== existing.byId.size || registry.entries.some(e => existing.byId.get(e.messageId) !== e.key)))
     throw new Error('Conflicting project identities.');
   const approvals = config.reviews ? (await readReviewApprovals(config.reviews, baseLocale, false, existing)).approvals.entries : [];
-  const ledger = new Map(approvals.map(a => [approvalIdentity(a),a]));
+  const groups = approvalGroups(approvals);
+  const stats = {groups:0,checks:0};
   const hashes = !approvals.length?{}:createCatalogWorkIndex(inspection.files,baseLocale,session?.cache.hash).sourceHashes();
   const catalogs = inspection.files.map(f => f.catalog);
   const reviewed = new Set<string>();
   const bases=new Map(catalogs.filter(c=>c.locale===baseLocale).map(c=>[c.namespace,c]));
-  const ledgerId=digest(approvals);
-  if(approvals.length&&(!prior||existing||!prior.entries.some(e=>e.key===null)))for(const catalog of catalogs){
+  if(config.reviews&&(!prior||existing||!prior.entries.some(e=>e.key===null)))for(const catalog of catalogs){
     const {locale,namespace}=catalog,base=bases.get(namespace)!;
+    const group=groups.get(catalogPairKey(locale,namespace));
+    if(!group){
+      session?.cache.approvals.delete(catalog);
+      continue;
+    }
+    // Attribution is copied from the current ledger below and does not affect approval status.
+    const ledgerId = session ? digest([identity, group.map(({id, sourceHash, translationHash}) =>
+      [id, sourceHash, translationHash] as const).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) : '';
     const hit=session?.cache.approvals.get(catalog);
     if(hit && hit.base===base && hit.ledger===ledgerId){
       for(const key of hit.ids)reviewed.add(key);
       continue;
     }
     const ids:string[]=[];
-    for(const [id,message] of Object.entries(catalog.messages)){
-      const key=approvalIdentity({locale,namespace,id});
-      if(reviewApprovalStatus(ledger.get(key),hashes[namespace+':'+id]!,message)==='approved'){
+    stats.groups++;
+    for(const entry of group){
+      const {id}=entry;
+      if(!Object.hasOwn(catalog.messages,id))continue;
+      stats.checks++;
+      if(reviewApprovalStatus(entry,hashes[namespace+':'+id]!,catalog.messages[id]!)==='approved'){
+        const key=approvalIdentity(entry);
         reviewed.add(key);ids.push(key);
       }
     }
@@ -173,6 +198,7 @@ export async function buildMessageProject(configFile: string, projectId?: string
   const bindings=session?.cache.bindings.get(signature)??generateBindings(compiled,catalogs);
   session?.cache.bindings.clear();
   session?.cache.bindings.set(signature,Object.freeze(bindings));
+  if(session)session.cache.approvalStats=stats;
   return { ...compiled, registry, managed, bindings, reviewed: reviewed.size };
 }
 
