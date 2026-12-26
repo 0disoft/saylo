@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { analyzeCatalogs } from './catalog-audit.js';
 import { inspectCatalogs } from './catalog-files.js';
-import { applyReviewApprovals, readReviewApprovals } from './catalog-approvals.js';
+import { applyReviewApprovals, readReviewApprovals, checkSelectedApprovals, approvalIdentity } from './catalog-approvals.js';
 import { readTranslationWorkfile } from './catalog-workfile.js';
 import { readTranslationBatchManifest } from './catalog-work-batch.js';
 import { prepareTranslationImportInputs } from './catalog-import-inputs.js';
@@ -53,6 +53,8 @@ interface ReviewState {
   ledger: Awaited<ReturnType<typeof readReviewApprovals>>;
   work: TranslationWorkfile | undefined;
   impact:ReturnType<typeof import('./route-review.js').reviewImpactIndex>|undefined;
+  impactStatus?:'matched'|'stale'|'unavailable'|'static';
+  snapshot?:string;
   rows: ReturnType<typeof createReviewRows>;
   view?: ReturnType<typeof indexReviewRows>;
   resolutions: ReviewResolutionsSnapshot | undefined;
@@ -118,6 +120,7 @@ function prepareReviewDraft({ key, translation }: ReturnType<typeof readDraft>, 
 /** Loopback-only, authenticated local editor; all writes reuse guarded CLI import/approval plans. */
 export async function startReviewServer(config: SayloProjectConfig,
   options: { readonly impact?:unknown;readonly page?:string; readonly port?: number; readonly metadataFile?: string; readonly signal?: AbortSignal;
+    readonly loadImpact?:(signal:AbortSignal)=>Promise<unknown>;
     readonly workFile?: string; readonly keyUsageFile?: string; readonly readCatalog?: CatalogScanOptions['read'];
     readonly batchFiles?: readonly string[]; readonly batchSelectionFile?: string; readonly batchManifest?: string;
     readonly batchCheckpointFile?: string; readonly replaceBatchImport?: NonNullable<TranslationApplyOptions['replace']>;
@@ -172,6 +175,28 @@ export async function startReviewServer(config: SayloProjectConfig,
     canQueryCachedView = false;
     return writeReviewApproval(plan, { signal, ...(assertInputs ? { assertInputs } : {}) });
   }
+  async function refreshImpact(state:ReviewState,signal:AbortSignal):Promise<ReviewState>{
+    if(!options.loadImpact)return state;
+    const {inspection,ledger,report,revision}=state;
+    const next={...state};
+    delete next.view;
+    const {reviewImpactIndex}=await import('./route-review.js');
+    try{
+      const data=await options.loadImpact(signal);
+      signal.throwIfAborted();
+      const checked=checkSelectedApprovals(inspection,report,ledger.approvals.entries,ledger.approvals);
+      const reviewed=new Set(checked.entries.filter(entry=>entry.status==='approved').map(approvalIdentity));
+      next.impact=reviewImpactIndex(data,config.baseLocale,inspection,ledger.managed?.registry,reviewed);
+      next.impactStatus='matched';
+    }catch{
+      signal.throwIfAborted();
+      next.impact=cached?.impact;
+      next.impactStatus=next.impact?'stale':'unavailable';
+    }
+    next.snapshot=createHash('sha256').update(JSON.stringify([revision,next.impactStatus,
+      next.impact?[...next.impact]:null])).digest('hex');
+    return next;
+  }
   async function buildState(signal: AbortSignal, reuse: boolean): Promise<ReviewState> {
     signal.throwIfAborted();
     const inspection = await inspectCatalogs(config.localesDir, config.richText, { signal,
@@ -200,7 +225,7 @@ export async function startReviewServer(config: SayloProjectConfig,
       ...(batchCheckpoint ? [batchCheckpoint.source, batch?.checkpoint?.fingerprint] : []),
       ...(batch ? [[batch.workfiles, batch.selection ? [...batch.selection].sort() : null,
         ...(batch.fingerprint === undefined ? [] : [batch.fingerprint])]] : [])])).digest('hex');
-    if (reuse && cached?.revision === revision) return cached;
+    if (reuse && cached?.revision === revision) return refreshImpact(cached,signal);
     const analyzed = analyzeCatalogs(config, inspection);
     const index = reuse ? preparation.index(inspection, config.baseLocale) : createCatalogWorkIndex(inspection.files, config.baseLocale);
     const report = reuse ? preparation.report(inspection, analyzed, ledger, index, baseline)
@@ -218,7 +243,9 @@ export async function startReviewServer(config: SayloProjectConfig,
     }
     const impact=options.impact===undefined?undefined:
       (await import('./route-review.js')).reviewImpactIndex(options.impact,config.baseLocale,inspection,registry);
-    return { impact,inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
+    const state:ReviewState={ impact,inspection, report, ledger, work, rows, catalogs, revision, resolutions, batch, batchCheckpoint, batchRecovery };
+    if(impact)state.impactStatus='static';
+    return reuse?refreshImpact(state,signal):state;
   }
 
   const runReviewAction = async (action: ReviewAction, body: Record<string, unknown> | undefined,
@@ -232,7 +259,7 @@ export async function startReviewServer(config: SayloProjectConfig,
     if (viewRevision === null) {
       current = await buildState(signal, action === 'state');
     } else {
-      if (!canQueryCachedView || cached?.revision !== viewRevision)
+      if (!canQueryCachedView || !cached || (cached.snapshot??cached.revision) !== viewRevision)
         throw new RequestError(409, 'Review snapshot expired. Refresh to read the current catalogs.');
       current = cached;
     }
@@ -247,10 +274,12 @@ export async function startReviewServer(config: SayloProjectConfig,
     const pendingApproval = batchPersistence ? recovered
       : appliedBatch?.fingerprint === current.batch?.fingerprint ? appliedBatch : undefined;
     if (action === 'state') {
+      signal.throwIfAborted();
       const view = current.view ??= indexReviewRows(current.rows, isResolved,current.impact);
       cached = current;
       canQueryCachedView = true;
-      return { revision: current.revision, ...listReviewRows(view, current.report.diagnostics,
+      return { revision: current.revision, snapshot:current.snapshot, impactStatus:current.impactStatus,
+        ...listReviewRows(view, current.report.diagnostics,
         url.searchParams, REVIEW_LIMITS.pageSize, REVIEW_LIMITS.queryLength),
         ...(url.searchParams.get('facets') === '1' ? { facets: view.facets } : {}), ...(current.batch ? { batchAvailable: true } : {}),
         ...(pendingApproval ? { batchApprovalCount: pendingApproval.work.entries.length } : {}),

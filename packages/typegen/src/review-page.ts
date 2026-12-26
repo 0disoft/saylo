@@ -3,6 +3,7 @@ export function reviewPage(nonce: string,preview?:URL): string {
 <title>Saylo translation review</title><style nonce="${nonce}">
 body{font:16px system-ui;margin:2rem;max-width:1100px;color:#18212f;background:#fafafa}button,input,textarea{font:inherit;padding:.55rem}button{cursor:pointer}button:disabled{cursor:default}header,nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}main{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:1.5rem;margin-top:1rem}#list{max-height:70vh;overflow:auto}#list button{display:block;width:100%;text-align:left;margin-bottom:.3rem}textarea{box-sizing:border-box;width:100%;min-height:8rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{white-space:pre-wrap}label{display:block;margin:.8rem 0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4464db}@media(max-width:650px){main{grid-template-columns:1fr}#list{max-height:30vh}}</style></head>
 <body><header><h1>Translation review</h1><button id="reload" disabled>Refresh catalogs</button></header>
+<p id="impact-status" role="status" hidden></p>
 <p>Changes stay local. Saving a translation and approving it are separate actions.</p>
 ${preview?'<section><h2>Page preview</h2><p>Alt-click a bound message to inspect it. Validate a draft to preview it.</p><nav><input aria-label="Page path" id="page-path"><button id="open-page">Open page</button><button id="locate">Locate message</button><button id="restore-page">Reset preview</button></nav><p id="page-context" role="status"></p><iframe title="Development page" id="preview-page" width="100%" height="360" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></section>':''}
 <section id="batch" aria-labelledby="batch-heading" hidden><h2 id="batch-heading">Import translation workfiles</h2>
@@ -142,13 +143,21 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  const read={controller:new AbortController(),refresh},editAtRequest=editGeneration;
  activeRead=read;
  const query=new URLSearchParams();if(page!==1)query.set('page',page);const filter=element('filter').value;
- if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.revision);
+ if(filter!=='all')query.set('filter',filter);if(!refresh)query.set('snapshot',state.snapshot??state.revision);
  if(refresh)query.set('facets','1');
  for(const name of ['locale','namespace','route','reason']){const value=element(name+'-filter').value;if(value)query.set(name,value);}
  query.set('q',element('search').value);
  if(locate)query.set('locate',locate.key);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
+ const impact=element('impact-status');
+ impact.hidden=!result.impactStatus;
+ impact.textContent=({
+   matched:'Impact matches local messages and approvals. Previous release and original route inputs are unverified.',
+   static:'Static impact report. Freshness is unverified. Restart to load a replacement.',
+   stale:'Stale impact. Showing the last valid report. Check the file or regenerate it, then refresh.',
+   unavailable:'Impact unavailable. Check the report, registry and approvals, then refresh.'
+ })[result.impactStatus]??'';
  if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);
  for(const name of ['route','reason'])if(result.facets[name+'s']){
    setFacet(name+'-filter',result.facets[name+'s']);element(name+'-filter').parentElement.hidden=false;
@@ -161,7 +170,10 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
    const row=result.rows.find(r=>r.locale===locate.locale&&r.namespace+':'+r.id===locate.key);
    if(row)select(row);
  }
- }catch(error){if(activeRead===read)element('status').textContent=String(error);}
+ }catch(error){if(activeRead===read){
+   element('status').textContent=String(error);
+   if(refresh&&state?.impactStatus)element('impact-status').textContent='Impact refresh failed. The displayed report may be stale.';
+ }}
  finally{if(activeRead===read)activeRead=undefined;}}
 function markDirty(){dirty=true;editGeneration++;controls();}
 element('draft').oninput=()=>{uneditedDraft=undefined;markDirty();};

@@ -472,6 +472,28 @@ test('v2 routes starter builds typed pages and requests only the active route ov
   const asset=async file=>JSON.parse(await readFile(path.join(dist,'saylo',file),'utf8'));
   assert.equal((await asset('delivery-report.json')).scope,'resolver');
   const index=await asset('routes.json');
+  const {buildMessageProject,routeReviewImpact}=await import('../dist/v2.js');
+  const {routeEvidence}=await import('@0disoft/saylo-vite/v2');
+  const {startReviewServer}=await import('../dist/review-server.js');
+  const {reviewImpactSource}=await import('../dist/review-cli.js');
+  const {loadProjectConfig}=await import('../dist/config.js');
+  const config=path.join(f.root,'saylo.config.json');
+  const project=await buildMessageProject(config);
+  const scope=routeEvidence(project.contract,Object.fromEntries(index.routes.map(row=>
+    [row.route,row.bindings.map(key=>project.refs[key])])));
+  const impact=path.join(f.root,'impact.json');
+  const saveImpact=previous=>writeFile(impact,JSON.stringify(routeReviewImpact(project,scope,project,previous)));
+  await saveImpact(routeEvidence(project.contract,{}));
+  const review=await startReviewServer(loadProjectConfig(config),await reviewImpactSource(impact));
+  try{
+    const headers={Authorization:'Bearer '+new URL(review.launchUrl).hash.slice(1),Origin:review.url};
+    const refresh=async()=> (await fetch(review.url+'/api/state?facets=1',{headers})).json();
+    const initial=await refresh();
+    assert.equal(initial.impactStatus,'matched');
+    assert.deepEqual(initial.facets.routes,['/','/detail']);
+    await saveImpact(scope);
+    assert.deepEqual((await refresh()).facets.routes,[]);
+  }finally{await review.close();}
   const descriptor=route=>index.routes.find(r=>r.route===route).variants.find(v=>v.locale==='en').file;
   const detail=await asset(descriptor('/detail')),home=await asset(descriptor('/'));
   const exclusive=detail.release.assets.filter(a=>!home.release.assets.some(b=>a.segment===b.segment));

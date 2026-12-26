@@ -2,6 +2,20 @@
 
 TypeScript declaration generator (`AppSchema`, `AppRichTextSchema`) and `saylo` catalog workflow CLI (initialization, validation, migration, PO/XLIFF exchange, workfiles, and review approvals).
 
+## Refresh route impact in the review UI
+
+Save the entire result of `routeReviewImpact(current, currentEvidence, previous, previousEvidence)` from `@0disoft/saylo-typegen/v2` as JSON. Build the current project with the same managed registry, catalogs and approval file used for review.
+
+```sh
+saylo review --config saylo.config.json --impact impact.json
+```
+
+Regenerate the report externally at the same path, then choose **Refresh catalogs**. The server reads the selected report during refresh. Searches and filters reuse the in-memory view. The review server does not watch files or regenerate comparisons.
+
+Reports with `saylo-impact-inputs/v1` provenance include fingerprints of message content, effective approvals and route evidence for both builds. **Matched** covers the local catalog and effective approvals only. The server has no independent copy of the previous release or original route inputs. Fingerprints detect mismatches and do not authenticate the author.
+
+A missing, incomplete, invalid or outdated replacement leaves the last validated impact visible with a stale warning. Without a previous valid result, impact is unavailable. Restore or regenerate the file and refresh. Reports without provenance at launch remain static until restart. Refreshing impact alone does not change the catalog revision used for saves and approvals.
+
 ## Route demo for Vite
 
 In an existing Vite app with a static ESM config and an unused Saylo integration path, preview the changes first. Use the project-local CLI and Vite binaries.

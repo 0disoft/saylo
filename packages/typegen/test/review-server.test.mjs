@@ -54,6 +54,85 @@ async function fixture(t, options) {
   });
   return { root, localesDir, open, ...await open() };
 }
+test('managed impact refresh replaces the view without changing write guards or reading during search',async t=>{
+  const {reviewImpactSource}=await import('../dist/review-cli.js');
+  const {routeReviewImpact,buildMessageProject}=await import('../dist/v2.js');
+  const {digest,slotOf}=await import('@0disoft/saylo-core/v2');
+  const projectId='a'.repeat(64),messageId=digest('common:title');
+  let reads=0,file,report,save,translate,approve;
+  const f=await fixture(t,async(root,config)=>{
+    file=path.join(root,'impact.json');
+    config.messageRegistry=path.join(root,'registry.json');
+    config.reviews=path.join(root,'reviews.json');
+    const json=(path,value)=>writeFile(path,JSON.stringify(value));
+    save=data=>json(file,data);
+    translate=title=>json(path.join(root,'locales/ko/common.json'),{title});
+    approve=enabled=>json(config.reviews,{format:'saylo-review-approvals/v2',baseLocale:'en',projectId,
+      entries:enabled?[{locale:'ko',messageId,sourceHash:digest(['Hello {name}',null]),translationHash:digest(['New {name}',null])}]:[]});
+    await json(config.messageRegistry,{format:'saylo-message-registry/v2',projectId,entries:[{key:'common:title',messageId}]});
+    await approve(false);
+    const cfg=path.join(root,'saylo.config.json');
+    await json(cfg,{baseLocale:'en',localesDir:'locales',messageRegistry:'registry.json',reviews:'reviews.json'});
+    await translate('Previous {name}');
+    const before=await buildMessageProject(cfg);
+    const scope=(p,routes)=>({format:'saylo-route-scope-evidence/v2',contract:digest(p.contract),routes});
+    report=async route=>{
+      const p=await buildMessageProject(cfg);
+      return routeReviewImpact(p,scope(p,{[route]:[slotOf(p.refs['common:title'],projectId)]}),before,scope(before,{}));
+    };
+    await translate('First {name}');
+    await save(await report('/first'));
+    const source=await reviewImpactSource(file);
+    return {loadImpact:signal=>{reads++;return source.loadImpact(signal);}};
+  });
+  const refresh=()=>f.state({facets:1});
+  const first=await refresh();
+  assert.equal(first.impactStatus,'matched');
+  assert.deepEqual(first.facets.routes,['/first']);
+  const second=await report('/second');
+  await save(second);
+  const search=await f.state({route:'/first',snapshot:first.snapshot});
+  assert.equal(search.total,1);
+  assert.equal(reads,1);
+  const next=await refresh();
+  assert.equal(next.revision,first.revision);
+  assert.notEqual(next.snapshot,first.snapshot);
+  assert.deepEqual(next.facets.routes,['/second']);
+  assert.equal((await fetch(f.server.url+'/api/state?snapshot='+first.snapshot,{headers:f.headers})).status,409);
+  await writeFile(file,'{"changes":[');
+  const failed=await refresh();
+  assert.equal(failed.impactStatus,'stale');
+  assert.deepEqual(failed.facets.routes,['/second']);
+  assert.equal((await f.post('preview',draft(first,'Preview {name}'))).status,200);
+  assert.equal(reads,3);
+  await save({...second,changes:[]});
+  assert.equal((await refresh()).impactStatus,'stale');
+  await save(second);
+  assert.equal((await refresh()).impactStatus,'matched');
+  await translate('New {name}');
+  assert.equal((await refresh()).impactStatus,'stale');
+  assert.equal((await f.post('preview',draft(first,'Preview {name}'))).status,409);
+  const cold=await f.open();
+  assert.equal((await cold.state()).impactStatus,'unavailable');
+  await approve(true);
+  const approved=await report('/approved');
+  await save(approved);
+  assert.equal((await refresh()).impactStatus,'matched');
+  assert.equal((await cold.state()).impactStatus,'matched');
+  await approve(false);
+  assert.equal((await refresh()).impactStatus,'stale');
+  await save(await report('/updated'));
+  assert.equal((await refresh()).impactStatus,'matched');
+  const {changes,evidence}=approved;
+  await save({changes,evidence});
+  assert.equal((await refresh()).impactStatus,'stale');
+  const legacy=await f.open({loadImpact:undefined,...await reviewImpactSource(file)});
+  await save(second);
+  const fixed=await legacy.state({facets:1});
+  assert.equal(fixed.impactStatus,'static');
+  assert.deepEqual(fixed.facets.routes,['/approved']);
+});
+
 const draft = (state, translation) => ({ revision: state.revision, entry: { ...state.rows[0], translation }, reviewer: 'Reviewer' });
 
 async function resolutionFixture(t, options = {}) {

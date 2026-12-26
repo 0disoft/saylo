@@ -246,6 +246,30 @@ for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits
   assert.equal(f.protectedDraft(), true);
 });
 
+test('late impact responses cannot replace newer facets, warnings or search snapshots',async t=>{
+  const reads=[];
+  const f=mount(t,reviewPage('fixture-nonce'),url=>new Promise(resolve=>{
+    reads.push({url:String(url),send:value=>resolve(response(value))});
+  }));
+  const view=(route,impactStatus)=>({...state(),impactStatus,snapshot:route,
+    facets:{routes:[route],reasons:['translation'],locales:['ko'],namespaces:['common']}});
+  await wait(()=>reads.length===1);
+  reads[0].send(view('initial','matched'));
+  await wait(()=>f.element('impact-status').textContent.includes('unverified'));
+  f.element('reload').click();
+  f.element('reload').click();
+  reads[2].send(view('latest','stale'));
+  await settle();
+  reads[1].send(view('older','matched'));
+  await settle();
+  assert.match(f.element('impact-status').textContent,/Stale impact/);
+  assert.equal(f.element('route-filter').options[1].value,'latest');
+  f.input('search','title');
+  await wait(()=>reads.length===4);
+  assert.match(reads[3].url,/snapshot=latest/);
+  reads[3].send(view('latest','stale'));
+});
+
 test('selection changes during a read survive its response and older errors cannot replace newer results', async t => {
   let initial = true;
   const reads = [];

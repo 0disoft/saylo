@@ -22,6 +22,16 @@ function meanings(project:Compiled){
   }
   return rows;
 }
+function fingerprints(project:Compiled, rows:ReturnType<typeof meanings>, evidence:Evidence) {
+  const messages:string[]=[], approvals:string[]=[];
+  for(const [slot,locales] of rows)for(const [locale,row] of locales){
+    messages.push(row.value);
+    if(row.approved)approvals.push(JSON.stringify([slot,locale]));
+  }
+  return {catalog:digest([project.contract.projectId,project.contract.baseLocale,messages.sort()]),
+    approvals:digest(approvals.sort()),routes:digest(evidence)};
+}
+
 export function routeReviewImpact(project:Compiled,current:Evidence,previous:Compiled,prior:Evidence,targets:readonly string[]=[]){
   validate(current,project.contract);
   validate(prior,previous.contract);
@@ -48,7 +58,10 @@ export function routeReviewImpact(project:Compiled,current:Evidence,previous:Com
       return changed;
     })];
   }));
-  return {changes,evidence:{...current,routes}};
+  const evidence={...current,routes};
+  const inputs={format:'saylo-impact-inputs/v1',current:fingerprints(project,after,current),
+    previous:fingerprints(previous,before,prior)};
+  return {changes,evidence,provenance:{...inputs,report:digest([inputs,changes,evidence])}};
 }
 export function routeReviewChanges(...args:Parameters<typeof routeReviewImpact>){
   return routeReviewImpact(...args).evidence;
@@ -73,12 +86,24 @@ export function managedRouteKeys(data:unknown,ids:readonly string[],base:string,
   const project=compileMessages(doc,base,inspection.files.map(f=>f.catalog));
   return routeReviewKeys(project,parseEvidence(data),ids);
 }
-export function reviewImpactIndex(data:unknown,base:string,inspection:CatalogInspection,registry?:MessageRegistry){
+export function reviewImpactIndex(data:unknown,base:string,inspection:CatalogInspection,registry?:MessageRegistry,
+  reviewed?:ReadonlySet<string>){
   if(!registry||!data||typeof data!=='object'||!('changes' in data)||!Array.isArray(data.changes)||!('evidence' in data))
     throw new Error('Expected managed route review impact.');
-  const project=compileMessages({...registry.document,format:'saylo-message-registry/v2'},base,inspection.files.map(f=>f.catalog));
+  const project=compileMessages({...registry.document,format:'saylo-message-registry/v2'},base,inspection.files.map(f=>f.catalog),reviewed);
   const evidence=parseEvidence(data.evidence);
   validate(evidence,project.contract);
+  if(reviewed){
+    const p='provenance' in data?data.provenance:undefined;
+    if(!p||typeof p!=='object'||!('format' in p)||p.format!=='saylo-impact-inputs/v1'||
+      !('current' in p)||!('previous' in p)||!('report' in p))throw new Error('Missing impact provenance.');
+    const {format,current,previous,report}=p;
+    if(!validInputs(current)||!validInputs(previous)||report!==digest([{format,current,previous},data.changes,data.evidence]))
+      throw new Error('Invalid impact provenance.');
+    const actual=fingerprints(project,meanings(project),evidence);
+    if(actual.catalog!==current.catalog||actual.approvals!==current.approvals||inspection.invalidCatalogs.length)
+      throw new Error('Catalog or approval mismatch.');
+  }
   const index=new Map<string,{route:string;reason:string}[]>();
   for(const row of data.changes){
     const ref=row&&Object.hasOwn(project.refs,row.key)?project.refs[row.key]:undefined;
@@ -92,6 +117,10 @@ export function reviewImpactIndex(data:unknown,base:string,inspection:CatalogIns
     index.set(key,group);
   }
   return index;
+}
+function validInputs(value:unknown):value is ReturnType<typeof fingerprints>{
+  return !!value&&typeof value==='object'&&'catalog' in value&&'approvals' in value&&'routes' in value&&
+    [value.catalog,value.approvals,value.routes].every(hash=>typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash));
 }
 function parseEvidence(value:unknown):Evidence{
   if(!value||typeof value!=='object'||!('format' in value)||typeof value.format!=='string'||

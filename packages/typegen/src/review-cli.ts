@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { loadProjectConfig } from './config.js';
 import { createCliCancellation } from './cli-cancellation.js';
 import { startReviewServer } from './review-server.js';
@@ -14,6 +15,7 @@ export async function runReview(args: readonly string[]): Promise<void> {
   if (values.help) {
     console.log('Usage: saylo review [--impact impact.json] [--page http://127.0.0.1:5173/] [--config saylo.config.json] [--metadata notes.json] [--port 0]\n'
       + '  --baseline <file.json>  Compare source changes with a saved snapshot.\n'
+      + '  --impact <file.json>    Reload versioned reports on Refresh catalogs. Legacy reports stay static.\n'
       + '  --file <workfile>      Compare JSON, PO or XLIFF drafts with current catalogs.\n'
       + '  --batch-file <workfile>  Preview and apply a batch from disk. Repeat for each workfile.\n'
       + '  --batch-manifest <file.json>  Preview, apply and approve an explicit batch with optional XLIFF checkpoints.\n'
@@ -43,7 +45,7 @@ export async function runReview(args: readonly string[]): Promise<void> {
   let server: Awaited<ReturnType<typeof startReviewServer>> | undefined;
   try {
     server = await startReviewServer(config, { port, signal: cancellation.signal,
-      ...(values.impact?{impact:JSON.parse(await (await import('node:fs/promises')).readFile(values.impact,'utf8'))}:{}),
+      ...(values.impact?await reviewImpactSource(values.impact):{}),
       ...(values.page?{page:values.page}:{}),
       ...(values.metadata === undefined ? {} : { metadataFile: values.metadata }),
       ...(values.file === undefined ? {} : { workFile: values.file }),
@@ -60,4 +62,12 @@ export async function runReview(args: readonly string[]): Promise<void> {
     });
     cancellation.throwIfCancelled();
   } finally { await server?.close(); cancellation.dispose(); }
+}
+
+export async function reviewImpactSource(file:string) {
+  const target=path.resolve(file);
+  const loadImpact=async (signal?:AbortSignal):Promise<unknown>=>
+    JSON.parse(await readFile(target,{encoding:'utf8',signal}));
+  const impact=await loadImpact();
+  return impact&&typeof impact==='object'&&'provenance' in impact?{loadImpact}:{impact};
 }
