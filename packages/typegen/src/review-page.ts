@@ -254,6 +254,7 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  if(locate)query.set('locate',locate.key);
  try{const result=await request('state?'+query,undefined,read.controller.signal);if(activeRead!==read)return;
  const initial=!state;state=result;page=result.page??1;if(batchPreview&&batchPreview.revision!==state.revision)clearBatch('Catalogs or workfiles changed. Preview again.');
+ if(refresh){
  const impact=element('impact-status');
  impact.hidden=!result.impactStatus;impact.toggleAttribute('data-warning',['stale','unavailable'].includes(result.impactStatus));
  impact.textContent=({
@@ -264,6 +265,7 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  })[result.impactStatus]??'';
  if(result.impactIssue==='read')impact.textContent+=' Cannot read the report as JSON. Check the file and refresh.';
  if(result.impactIssue==='validate')impact.textContent+=' Validation failed. Regenerate with the current registry, catalogs and approvals, then refresh.';
+ }
  if(result.facets){setFacet('locale-filter',result.facets.locales);setFacet('namespace-filter',result.facets.namespaces);
  for(const name of ['route','reason'])if(result.facets[name+'s']){
    setFacet(name+'-filter',result.facets[name+'s']);element(name+'-filter').parentElement.hidden=false;
@@ -283,7 +285,11 @@ async function load({preserveSelection=false,reuseSnapshot=false,locate}={}){
  }
  }catch(error){if(activeRead===read){
    element('status').textContent=String(error);
-   if(refresh&&state?.impactStatus)element('impact-status').textContent='Impact refresh failed. The displayed report may be stale.';
+   if(refresh&&state?.impactStatus){
+     const impact=element('impact-status');
+     impact.toggleAttribute('data-warning',true);
+     impact.textContent='Impact refresh failed. The displayed report may be stale.';
+   }
  }}
  finally{if(activeRead===read)activeRead=undefined;}}
 function markDirty(){

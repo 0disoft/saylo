@@ -285,6 +285,28 @@ for (const mode of ['refresh', 'search']) test(`${mode} responses preserve edits
   assert.equal(f.protectedDraft(), true);
 });
 
+test('cached filters cannot dismiss a failed impact refresh warning',async t=>{
+  const reads=[];
+  const f=mount(t,reviewPage('fixture-nonce'),async url=>{
+    reads.push(String(url));
+    if(reads.length===2)return {ok:false,json:async()=>({error:'Cannot read registry'})};
+    return response({...state(),snapshot:'cached',impactStatus:'matched',total:reads.length===3?1:2});
+  });
+  const impact=f.element('impact-status');
+  await wait(()=>impact.textContent.includes('Impact matches'));
+  f.element('reload').click();
+  await wait(()=>impact.textContent.includes('refresh failed'));
+  f.element('filter').dispatchEvent(new f.window.Event('change'));
+  await wait(()=>f.element('status').textContent==='1 message');
+  assert.match(reads[2],/snapshot=cached/);
+  assert.match(impact.textContent,/refresh failed/);
+  assert.ok(impact.hasAttribute('data-warning'));
+  f.element('reload').click();
+  await wait(()=>impact.textContent.includes('Impact matches'));
+  assert.doesNotMatch(reads[3],/snapshot=/);
+  assert.equal(impact.hasAttribute('data-warning'),false);
+});
+
 test('late impact responses cannot replace newer facets, warnings or search snapshots',async t=>{
   const reads=[];
   const f=mount(t,reviewPage('fixture-nonce'),url=>new Promise(resolve=>{
